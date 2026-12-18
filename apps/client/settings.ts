@@ -12,12 +12,15 @@ export function slugFor(name: string) {
   return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
 }
 
-function choice(value: unknown, catalog: ModelCatalog): ModelChoice | undefined {
+function choice(value: unknown, catalog: ModelCatalog, parent?: ModelChoice): ModelChoice | undefined {
   if (value == null) return;
-  const { modelId, thinking } = value as ModelChoice;
-  const model = catalog.models.find(entry => entry.id === modelId);
-  if (!model || (thinking !== '' && !model.levels.includes(thinking))) throw new Error('Unsupported model or thinking level');
-  return { modelId, thinking };
+  const { provider, modelId, thinking } = value as ModelChoice;
+  const inherit = parent && modelId === '' && provider === '';
+  const selected = inherit ? parent : { provider, modelId };
+  const model = catalog.models.find(entry => entry.id === selected.modelId && entry.provider === selected.provider);
+  const level = thinking === '' && parent ? parent.thinking : thinking;
+  if (!model || (level !== '' && !model.levels.includes(level))) throw new Error('Unsupported model or thinking level');
+  return { provider, modelId, thinking };
 }
 
 function store() {
@@ -93,7 +96,8 @@ export function updateSettings(body: unknown): Settings {
     if ('orchestrator' in body && 'worker' in body) {
       const catalog = catalogs.get(id);
       if (!catalog) throw new Error('Reconnect the runner before changing models');
-      choices = JSON.stringify({ orchestrator: choice(body.orchestrator, catalog), worker: choice(body.worker, catalog) });
+      const orchestrator = choice(body.orchestrator, catalog);
+      choices = JSON.stringify({ orchestrator, worker: choice(body.worker, catalog, orchestrator) });
     }
     const result = db.prepare('UPDATE agents SET name = ?, profile = ?, instructions = ?, choices = coalesce(?, choices) WHERE id = ?')
       .run(title, profile, instructions, choices, id);

@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   CompactionTask,
@@ -15,14 +16,15 @@ import {
   hook,
   InboxDoc,
   LiveDoc,
+  type ContextView,
   type InboxState,
   type LiveState,
   type ModelRef,
   type TranscriptView,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { RunnerConfig, View } from '../../packages/protocol/index.ts';
-import { makeModelSelection, makeRealModels } from './models.ts';
+import type { ProviderRequest, ProviderEvent, RunnerConfig, View } from '../../packages/protocol/index.ts';
+import { authorize, makeModelSelection, makeRealModels } from './models.ts';
 import { makeProfile } from './profiles.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
@@ -65,6 +67,22 @@ function makeDemoModels() {
     },
   });
   return models;
+}
+
+function contextTokens(view: ContextView) {
+  // Model usage includes the prompt. Only estimate messages added since that measurement.
+  const head = view.head?.id ?? -Infinity;
+  let total = 0;
+  let start = 0;
+  for (let i = view.entries.length - 1; i >= 0 && view.entries[i].id > head; i--) {
+    const answer = view.contributions[i].findLast(m => m.role === 'assistant' && calculateContextTokens(m.usage) > 0);
+    if (answer?.role !== 'assistant') continue;
+    total = calculateContextTokens(answer.usage);
+    start = view.messages.lastIndexOf(answer) + 1;
+    break;
+  }
+  for (let i = start; i < view.messages.length; i++) total += estimateMessageTokens(view.messages[i]);
+  return total;
 }
 
 function makeView({ docs, items }: TranscriptView): View {
@@ -121,6 +139,8 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const model = modelConfig ?? demoModel;
   const models = modelConfig ? await makeRealModels(modelConfig) : makeDemoModels();
   const { catalog, select } = await makeModelSelection(models, model);
+  const providerModels = modelConfig ? models : await makeRealModels();
+  const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
   const profile = makeProfile(initialConfig, select);
   const registry = createRegistry();
   const coding = codingTools ? (await import('./tools.ts')).makeCodingTools() : undefined;
@@ -151,9 +171,9 @@ export async function openSession(path: string, publish: (view: View) => void, m
     harness = await Harness.open(await openNodeSqliteStorage(path), {
       models,
       registry,
-      env: () => profile.coding ? coding?.env() : undefined,
+      env: coding?.env,
       settings: () => ({
-        extensions: coding && profile.coding ? [...extensions, coding.extension] : extensions,
+        extensions: coding ? [...extensions, coding.extension] : extensions,
         afterFailedRun: 'continue',
         ...(modelConfig ? {} : { compaction: { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 } }),
       }),
@@ -168,18 +188,36 @@ export async function openSession(path: string, publish: (view: View) => void, m
     let snapshot = transcript.merge(watch.value);
     while (snapshot.items[0]?.kind === 'earlier') snapshot = await transcript.loadEarlier(context);
     let current = makeView(snapshot);
+    let usedTokens = contextTokens(await root.context(context));
+    let tail = watch.value.entries.at(-1)?.id;
     let git: View['git'];
+    function publishView() {
+      const { model, thinkingLevel } = profile.orchestrator;
+      const { provider, modelId } = model!;
+      const contextWindow = models.getModel(provider, modelId)!.contextWindow;
+      publish({
+        ...current,
+        context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
+        directory: profile.coding ? coding?.cwd : undefined,
+        git: profile.coding ? git : undefined,
+      });
+    }
     async function refreshGit() {
       git = coding && profile.coding ? await coding.gitStatus() : undefined;
-      publish({ ...current, git });
+      publishView();
     }
     await refreshGit();
     watch.start(async call => {
       if (call.kind !== 'value') return;
       const wasRunning = current.status === 'running';
+      const last = call.value.entries.at(-1)?.id;
+      if (tail !== last) {
+        usedTokens = contextTokens(await root.context(context, { at: last }));
+        tail = last;
+      }
       current = makeView(transcript.merge(call.value));
-      publish({ ...current, git });
       if (wasRunning && current.status !== 'running') await refreshGit();
+      else publishView();
     });
     void watch.closed.then(end => {
       if (end.kind === 'failed') publish({ ...makeView(transcript.merge(watch.value)), status: 'error' });
@@ -187,7 +225,10 @@ export async function openSession(path: string, publish: (view: View) => void, m
     harness.resume();
 
     return {
-      catalog,
+      catalog: providerCatalog,
+      authorize(request: ProviderRequest, notify: (event: ProviderEvent) => void, signal: AbortSignal) {
+        return authorize(providerModels, providerCatalog, request, notify, signal);
+      },
       async submit(id: string, author: string, text: string) {
         await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);
       },

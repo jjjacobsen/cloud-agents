@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
@@ -14,6 +15,8 @@ const files = new Map([
   ['/', ['text/html', asset('index.html')]],
   ['/theme.js', ['text/javascript', asset('theme.js')]],
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
+  ['/controls.css', ['text/css', asset('controls.css')]],
+  ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
   ['/style.css', ['text/css', asset('style.css')]],
   ['/app.ts', ['text/javascript', stripTypeScriptTypes(asset('app.ts'))]],
 ]);
@@ -23,6 +26,32 @@ const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
 type Registration = { info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string }>();
+
+const authorizations = new Map<string, { peer: WebSocket; runner: WebSocket }>();
+
+function authorize(peer: WebSocket, runner: WebSocket | undefined) {
+  if (!runner || runner.readyState !== WebSocket.OPEN) return peer.close(4004);
+  const id = randomUUID();
+  authorizations.set(id, { peer, runner });
+  peer.once('message', data => {
+    if (!clients.has(peer) || data.toString().length > 16384) return peer.close(1008);
+    let request;
+    try {
+      request = JSON.parse(data.toString());
+    } catch {
+      return peer.close(1007);
+    }
+    if (!request || typeof request.provider !== 'string' ||
+        !['api_key', 'oauth'].includes(request.method) ||
+        (request.method === 'api_key' && typeof request.key !== 'string')) return peer.close(1008);
+    runner.send(JSON.stringify({ type: 'authorize', id, request }));
+  });
+  peer.on('close', () => {
+    if (authorizations.delete(id) && runner.readyState === WebSocket.OPEN) {
+      runner.send(JSON.stringify({ type: 'cancelAuth', id }));
+    }
+  });
+}
 
 function sendDirectory(peer: WebSocket, device: Device) {
   const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id));
@@ -101,8 +130,8 @@ for (const port of [4310, 4312]) {
   const http = createServer(serve);
   http.on('upgrade', (req, socket, head) => {
     const list = req.url === '/agents';
-    const [, route, id] = req.url?.match(/^\/(runner|live)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
-    const browser = (list || route === 'live') && sameOrigin(req);
+    const [, route, id] = req.url?.match(/^\/(runner|live|authorize)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
+    const browser = (list || route === 'live' || route === 'authorize') && sameOrigin(req);
     const runner = port === 4310 && route === 'runner' && !req.headers.origin && !agents.get(id)?.runner;
     if (!browser && !runner) return socket.destroy();
 
@@ -111,9 +140,11 @@ for (const port of [4310, 4312]) {
       if (runner) return register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
+      if (route === 'authorize' && !device.admin) return peer.close(4003);
       if (!list && !allowed(device, id)) return peer.close(4003);
-      clients.set(peer, { device, agent: id });
+      clients.set(peer, { device, agent: route === 'authorize' ? '/authorize' : id });
       peer.on('close', () => clients.delete(peer));
+      if (route === 'authorize') return authorize(peer, agents.get(id)?.runner);
       if (list) return sendDirectory(peer, device);
       peer.send(agents.get(id)?.latest ?? offline);
       peer.on('message', data => {
@@ -158,6 +189,13 @@ function register(peer: WebSocket, id: string) {
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
+    if (parsed.type === 'authorization') {
+      const pending = authorizations.get(parsed.id);
+      if (pending?.runner !== peer) return;
+      if (parsed.event.status !== 'code') authorizations.delete(parsed.id);
+      if (pending.peer.readyState === WebSocket.OPEN) pending.peer.send(JSON.stringify(parsed.event));
+      return;
+    }
     if (parsed.type === 'catalog') {
       catalogs.set(id, parsed.catalog);
       return;
@@ -169,6 +207,9 @@ function register(peer: WebSocket, id: string) {
     broadcast(message);
   });
   peer.on('close', () => {
+    for (const pending of authorizations.values()) {
+      if (pending.runner === peer) pending.peer.close(4004);
+    }
     entry.runner = undefined;
     entry.latest = offline;
     setStatus('offline');

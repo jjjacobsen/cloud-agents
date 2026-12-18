@@ -18,10 +18,15 @@ type AgentResolver = {
 
 export function makeProfile(initialConfig: RunnerConfig, selectModel: (choice?: ModelChoice) => AgentChange) {
   function resolve(config: RunnerConfig) {
+    const orchestrator = selectModel(config.orchestrator);
+    const worker = config.worker;
     return {
-      config,
-      orchestrator: selectModel(config.orchestrator),
-      worker: config.worker && selectModel(config.worker),
+      config, orchestrator,
+      worker: worker && selectModel({
+        provider: worker.modelId ? worker.provider : orchestrator.model!.provider,
+        modelId: worker.modelId || orchestrator.model!.modelId,
+        thinking: worker.thinking || config.orchestrator?.thinking || '',
+      }),
     };
   }
 
@@ -45,6 +50,7 @@ export function makeProfile(initialConfig: RunnerConfig, selectModel: (choice?: 
       sections: [{ key: 'cloud-profile', tag: false, render: () => `Your agent name is ${active.config.name}.\n\n${active.config.instructions}` }],
     }),
     get coding() { return active.config.coding; },
+    get orchestrator() { return active.orchestrator; },
     get worker() { return active.worker; },
     async attach(harness: Harness, root: Conversation) {
       let pending: Promise<void> | undefined;

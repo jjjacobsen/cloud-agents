@@ -1,3 +1,4 @@
+import { enhanceSelect, refreshSelect, modelChoices, modelFields } from './controls.ts';
 import { renderMarkdown } from './markdown.ts';
 import type { Agent, View, ClientMessage, ServerMessage, Settings } from '../../../packages/protocol/index.ts';
 
@@ -44,18 +45,18 @@ const inviteQr = document.querySelector<HTMLCanvasElement>('#invite-qr')!;
 const agentList = document.querySelector('#agents')!;
 const agentLink = document.querySelector<HTMLTemplateElement>('#agent-link')!;
 const agentSelect = document.querySelector<HTMLSelectElement>('#agent-select')!;
-const agentName = document.querySelector('#agent-name')!;
+const home = document.querySelector<HTMLElement>('#home')!;
+const workspace = document.querySelector<HTMLElement>('#workspace')!;
+const directory = document.querySelector('#directory')!;
+const context = document.querySelector<HTMLElement>('#context')!;
+const modelInfo = document.querySelector('#model-info')!;
 const git = document.querySelector<HTMLDetailsElement>('#git')!;
-const badge = document.querySelector<HTMLElement>('#badge')!;
-const status = document.querySelector('#status')!;
-const statusDot = document.querySelector<HTMLElement>('#status-dot')!;
 const timeline = document.querySelector<HTMLElement>('#timeline')!;
 const empty = document.querySelector<HTMLElement>('#empty')!;
 const emptyAvatar = document.querySelector('#empty-avatar')!;
 const emptyName = document.querySelector('#empty-name')!;
 const messages = document.querySelector('#messages')!;
 const activityTemplate = document.querySelector<HTMLTemplateElement>('#activity-template')!;
-const working = document.querySelector<HTMLElement>('#working')!;
 const queue = document.querySelector<HTMLElement>('#queue')!;
 const queueCount = document.querySelector('#queue-count')!;
 const queuedPrompts = document.querySelector('#queued-prompts')!;
@@ -112,6 +113,8 @@ function renderAgents() {
     const state = listState ?? agent.status;
     const link = links.get(path) ?? agentLink.content.firstElementChild!.cloneNode(true) as HTMLAnchorElement;
     link.href = path;
+    link.title = agent.name;
+    link.setAttribute('aria-label', `${agent.name}: ${statusLabels[state]}`);
     link.setAttribute('aria-current', String(agent.id === selected?.id));
     link.querySelector('.avatar')!.textContent = agent.name.charAt(0).toUpperCase();
     link.querySelector('strong')!.textContent = agent.name;
@@ -124,12 +127,12 @@ function renderAgents() {
   agentSelect.replaceChildren(...options);
   agentSelect.disabled = !agents.length;
   agentSelect.value = selected ? agentPath(selected) : '';
+  refreshSelect(agentSelect);
 }
 
 function renderAgent() {
   const name = selected?.name ?? '';
   const initial = name.charAt(0).toUpperCase();
-  agentName.textContent = selected ? name : 'Agents';
   if (!settingsSection) document.title = selected ? `${name} · Cloud Agents` : 'Cloud Agents';
   emptyName.textContent = name;
   emptyAvatar.textContent = initial;
@@ -140,12 +143,10 @@ function renderAgent() {
   }
 }
 
-function renderStatus(state?: keyof typeof statusLabels) {
-  badge.hidden = !state;
-  if (state && status.textContent !== statusLabels[state]) status.textContent = statusLabels[state];
-  statusDot.dataset.state = state ?? '';
-  working.hidden = state !== 'running';
-  updateSend();
+function resizePrompt() {
+  if (CSS.supports('field-sizing', 'content')) return;
+  prompt.style.height = 'auto';
+  prompt.style.height = `${prompt.scrollHeight}px`;
 }
 
 function updateSend() {
@@ -207,21 +208,63 @@ function updateMessage(row: Element, message: Message, previous?: Message) {
   if (!details) row.querySelector('.message-content')!.append(activity);
 }
 
-function renderView(next: View) {
-  const atBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
-  git.hidden = !selected?.coding || !next.git;
-  if (next.git) {
+function renderMetadata(next: View) {
+  workspace.hidden = !selected?.coding || !next.directory;
+  git.hidden = !next.git;
+  if (directory.textContent !== (next.directory ?? '')) directory.textContent = next.directory ?? '';
+  if (next.git && JSON.stringify(next.git) !== JSON.stringify(view?.git)) {
     const { branch, changes } = next.git;
-    git.querySelector('summary')!.textContent = `${branch} · ${changes.length} changed`;
+    const counts = new Map<string, number>();
+    for (const line of changes) {
+      const flags = line.slice(0, 2);
+      const kind = flags === '??' || flags.includes('A') ? 'new'
+        : flags.includes('D') ? 'deleted' : flags.includes('R') ? 'renamed' : 'modified';
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    const summary = Array.from(counts, ([kind, count]) => `${count} ${kind}`);
+    git.querySelector('summary')!.textContent = [branch, ...summary].join(' · ');
     git.querySelector('pre')!.textContent = changes.join('\n');
   }
+  if (next.context && JSON.stringify(next.context) !== JSON.stringify(view?.context)) {
+    const { usedTokens, contextWindow, provider, modelId, thinking } = next.context;
+    const limit = contextWindow % 1000 === 0 ? `${contextWindow / 1000}k` : contextWindow.toLocaleString();
+    context.textContent = `${usedTokens.toLocaleString()}/${limit}`;
+    context.dataset.warning = String(usedTokens >= 100000);
+    modelInfo.textContent = `(${provider}) ${modelId} · ${thinking}`;
+  }
+}
+
+let frame = 0;
+let latest: View;
+function scheduleView(next: View) {
+  latest = next;
+  if (!frame) frame = requestAnimationFrame(() => {
+    frame = 0;
+    renderView(latest);
+  });
+}
+
+function renderView(next: View) {
+  const atBottom = !view || timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
+  renderMetadata(next);
+  // Most streamed frames change only the last row.
+  let first = 0;
+  while (first < next.messages.length) {
+    const a = view?.messages[first];
+    const b = next.messages[first];
+    if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author ||
+        a.role !== b.role || (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
+    first++;
+  }
   const rows = new Map<string, { message: Message; row: Element }[]>();
-  view?.messages.forEach((message, index) => {
+  for (let index = first; index < (view?.messages.length ?? 0); index++) {
+    const message = view!.messages[index];
     const list = rows.get(message.id) ?? [];
     list.push({ message, row: messages.children[index] });
     rows.set(message.id, list);
-  });
-  for (const [index, message] of next.messages.entries()) {
+  }
+  for (let index = first; index < next.messages.length; index++) {
+    const message = next.messages[index];
     const previous = rows.get(message.id)?.shift();
     const reuse = previous && previous.message.role === message.role && previous.message.author === message.author;
     const row = reuse ? previous.row : renderMessage(message);
@@ -241,7 +284,7 @@ function renderView(next: View) {
     queue.hidden = !next.queue.length;
   }
   view = next;
-  renderStatus(view.status);
+  updateSend();
   if (atBottom) timeline.scrollTop = timeline.scrollHeight;
 }
 
@@ -285,13 +328,13 @@ function receiveLive(data: string, socket: WebSocket) {
     case 'view': {
       const retry = !live;
       live = socket;
-      renderView(message.view);
+      scheduleView(message.view);
       if (retry) for (const request of outbox.pending) socket.send(JSON.stringify(request));
       break;
     }
     case 'offline':
       live = undefined;
-      renderStatus('offline');
+      updateSend();
       break;
     case 'ack':
     case 'error': {
@@ -300,6 +343,7 @@ function receiveLive(data: string, socket: WebSocket) {
       const [request] = outbox.pending.splice(index, 1);
       if (message.type === 'error') {
         if (!prompt.value) prompt.value = request.text;
+        resizePrompt();
         outbox.error = message.message;
       }
       saveOutbox();
@@ -315,14 +359,18 @@ function selectAgent(agent: Agent | undefined) {
   selected = agent;
   if (previous?.id === agent?.id) {
     if (previous?.name !== agent?.name) renderAgent();
-    if (agent?.coding !== previous?.coding) git.hidden = !agent?.coding || !view?.git;
+    if (agent?.coding !== previous?.coding && view) renderMetadata(view);
     return;
   }
 
   stopLive?.();
   stopLive = undefined;
   live = undefined;
+  cancelAnimationFrame(frame);
+  frame = 0;
   view = undefined;
+  workspace.hidden = true;
+  context.textContent = modelInfo.textContent = '';
   git.open = false;
   git.hidden = true;
   messages.replaceChildren();
@@ -330,14 +378,15 @@ function selectAgent(agent: Agent | undefined) {
   queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
   prompt.value = outbox.draft;
+  resizePrompt();
   prompt.disabled = !agent;
   renderAgent();
   renderFeedback();
   if (agent) {
-    renderStatus(agent.status);
+    updateSend();
     stopLive = connect(`/live/${encodeURIComponent(agent.id)}`, receiveLive, () => {
       live = undefined;
-      renderStatus('reconnecting');
+      updateSend();
     });
   }
 }
@@ -345,10 +394,14 @@ function selectAgent(agent: Agent | undefined) {
 function syncAgents(navigate = false) {
   const current = agents.find(agent => agent.id === selected?.id);
   const requested = agents.find(agent => agentPath(agent) === location.pathname);
-  const next = (navigate ? requested ?? current : current ?? requested) ?? agents[0];
+  const next = settingsSection ? current : navigate ? requested : current ?? requested;
+  home.hidden = Boolean(settingsSection || next);
+  conversation.hidden = Boolean(settingsSection || !next);
   selectAgent(next);
-  if (!next) renderStatus(listState);
-  else if (!settingsSection && location.pathname !== agentPath(next)) history.replaceState(null, '', agentPath(next));
+  if (!settingsSection && !listState) {
+    const path = next ? agentPath(next) : '/';
+    if (location.pathname !== path) history.replaceState(null, '', path);
+  }
   settingsBack.href = next ? agentPath(next) : '/';
   renderAgents();
 }
@@ -419,7 +472,7 @@ function showPairing(error = '') {
   inviteResult.hidden = true;
   inviteUrl.value = '';
   inviteQr.width = 0;
-  sidebar.hidden = conversation.hidden = openSettings.hidden = settingsPage.hidden = true;
+  home.hidden = sidebar.hidden = conversation.hidden = openSettings.hidden = settingsPage.hidden = true;
   document.body.classList.add('pairing');
   document.title = 'Cloud Agents';
   device.textContent = '';
@@ -467,39 +520,6 @@ function updatePreview(form: HTMLFormElement) {
   });
 }
 
-function modelFields(form: HTMLFormElement, agent: Settings['agents'][number]) {
-  const catalog = agent.catalog;
-  if (!catalog?.models.length) return;
-  const container = form.querySelector('.model-settings')!;
-  const template = document.querySelector<HTMLTemplateElement>('#model-editor')!;
-  for (const role of ['orchestrator', 'worker'] as const) {
-    const section = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
-    section.querySelector('h3')!.textContent = role === 'worker' ? 'Subagents' : 'Orchestrator';
-    const [model, thinking] = section.querySelectorAll('select');
-    model.name = role;
-    thinking.name = role + 'Thinking';
-    if (role === 'worker') model.add(new Option('Same as orchestrator', ''));
-    for (const option of catalog.models) model.add(new Option(option.id, option.id));
-    model.value = agent[role]?.modelId ?? (role === 'worker' ? '' : catalog.defaultModel);
-    const levels = () => {
-      const supported = catalog.models.find(entry => entry.id === model.value)?.levels ?? [];
-      thinking.replaceChildren(new Option(model.value ? 'Pi default' : 'Same as orchestrator', ''),
-        ...supported.map(level => new Option(level, level)));
-      thinking.disabled = !model.value;
-    };
-    levels();
-    thinking.value = agent[role]?.thinking ?? '';
-    model.addEventListener('change', levels);
-    container.append(section);
-  }
-}
-
-function modelChoices(data: FormData) {
-  if (!data.has('orchestrator')) return {};
-  const choice = (role: string) => data.get(role) ? { modelId: data.get(role), thinking: data.get(role + 'Thinking') } : null;
-  return { orchestrator: choice('orchestrator'), worker: choice('worker') };
-}
-
 async function loadSettings(device: Device) {
   loadingSettings = true;
   settingsStatus.removeAttribute('data-error');
@@ -515,8 +535,8 @@ async function loadSettings(device: Device) {
       const form = profileEditor.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
       form.dataset.id = profile.id;
       form.querySelector('h3')!.textContent = profile.name;
-      const tools = ['Shared and agent instructions', 'Subagents'];
-      if (profile.coding) tools.push('Shell and file tools', 'Git branch and changed files');
+      const tools = ['Shared and agent instructions', 'Subagents', 'Shell and file tools'];
+      if (profile.coding) tools.push('Workspace and Git status');
       for (const tool of tools) {
         const item = document.createElement('li');
         item.textContent = tool;
@@ -536,6 +556,7 @@ async function loadSettings(device: Device) {
       const select = form.querySelector('select')!;
       select.replaceChildren(...next.profiles.map(profile => new Option(profile.name, profile.id)));
       select.value = agent.profile;
+      enhanceSelect(select);
       modelFields(form, agent);
       form.querySelector('textarea')!.value = agent.instructions;
       updatePreview(form);
@@ -740,6 +761,7 @@ copyInvite.addEventListener('click', async () => {
 });
 
 prompt.addEventListener('input', () => {
+  resizePrompt();
   saveOutbox();
   updateSend();
 });
@@ -755,6 +777,7 @@ composer.addEventListener('submit', event => {
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text };
   outbox.pending.push(request);
   prompt.value = '';
+  resizePrompt();
   outbox.error = '';
   saveOutbox();
   live.send(JSON.stringify(request));
@@ -767,10 +790,11 @@ function navigate(path: string) {
   syncRoute();
 }
 
+enhanceSelect(agentSelect);
 agentSelect.addEventListener('change', () => navigate(agentSelect.value));
 document.addEventListener('click', event => {
   if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const link = (event.target as Element).closest<HTMLAnchorElement>('#agents a, #settings-nav a, #settings-back, #open-settings');
+  const link = (event.target as Element).closest<HTMLAnchorElement>('#brand, #agents a, #settings-nav a, #settings-back, #open-settings');
   if (!link) return;
   event.preventDefault();
   navigate(link.pathname);

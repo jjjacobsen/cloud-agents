@@ -1,48 +1,11 @@
 import { existsSync } from 'node:fs';
-import { readFile, rename, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { InMemoryCredentialStore, type AuthOperationOptions, type Credential, type Model, type Api } from '@earendil-works/pi-ai';
-import { getSupportedThinkingLevels, type Models } from '@earendil-works/pi-ai/models';
+import type { Api, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
+import { getSupportedThinkingLevels, type Models, type Provider } from '@earendil-works/pi-ai/models';
 import type { ModelRef } from '@earendil-works/pi-durable';
-import type { ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
-
-const configDir = join(homedir(), '.config/cloud-agents');
-const authPath = join(configDir, 'auth.json');
-
-async function readAuth(): Promise<Record<string, Credential>> {
-  const text = await readFile(authPath, 'utf8');
-  try {
-    return JSON.parse(text);
-  } catch {
-    // JSON parse errors can include part of the credential file.
-    throw new Error(`Invalid JSON in ${authPath}`);
-  }
-}
-
-// Keep Pi's per-provider serialization and persist refreshed OAuth tokens.
-class AgentCredentials extends InMemoryCredentialStore {
-  async load(provider: string) {
-    const credential = (await readAuth())[provider];
-    if (!credential) throw new Error(`No credentials for ${provider} in ${authPath}`);
-    await super.modify(provider, async () => credential);
-    return credential;
-  }
-
-  override modify(provider: string, update: (current?: Credential) => Promise<Credential | undefined>, options?: AuthOperationOptions) {
-    return super.modify(provider, async current => {
-      const next = await update(current);
-      if (next) {
-        const auth = await readAuth();
-        auth[provider] = next;
-        const temp = `${authPath}.tmp`;
-        await writeFile(temp, JSON.stringify(auth, null, 2), { mode: 0o600 });
-        await rename(temp, authPath);
-      }
-      return next;
-    }, options);
-  }
-}
+import type { ModelCatalog, ModelChoice, ProviderEvent, ProviderRequest } from '../../packages/protocol/index.ts';
+import { AgentCredentials, configDir, loginProvider, providerMethods } from './providers.ts';
 
 export async function loadModelConfig(): Promise<ModelRef | undefined> {
   const path = join(configDir, 'model.json');
@@ -57,44 +20,74 @@ function supportsIsolatedAuth(model: Model<Api>) {
   return model.api !== 'bedrock-converse-stream' && model.api !== 'google-vertex';
 }
 
+async function describeProvider(models: Models, provider: Provider) {
+  const { id, name } = provider;
+  const available = (await models.getAvailable(id)).filter(supportsIsolatedAuth);
+  return {
+    provider: { id, name, ...providerMethods(provider), connected: available.length > 0 || Boolean(await models.checkAuth(id)) },
+    models: available.map(model => ({
+      provider: id,
+      id: model.id,
+      levels: getSupportedThinkingLevels(model),
+      contextWindow: model.contextWindow,
+    })),
+  };
+}
+
 export async function makeModelSelection(models: Models, { provider, modelId: defaultModel }: ModelRef) {
-  const catalog = {
+  const entries = await Promise.all(models.getProviders()
+    .filter(item => item.refreshModels || item.getModels().some(supportsIsolatedAuth))
+    .map(item => describeProvider(models, item)));
+  const catalog: ModelCatalog = {
     provider,
     defaultModel,
-    models: (await models.getAvailable(provider)).filter(supportsIsolatedAuth)
-      .map(model => ({ id: model.id, levels: getSupportedThinkingLevels(model) })),
-  } satisfies ModelCatalog;
+    models: entries.flatMap(entry => entry.models),
+    providers: entries.map(entry => entry.provider).filter(p => p.apiKey || p.oauth || p.connected),
+  };
 
   return {
     catalog,
     select(choice?: ModelChoice) {
       if (!choice) return { model: { provider, modelId: defaultModel }, thinkingLevel: null };
-      const { modelId, thinking } = choice;
-      const model = catalog.models.find(item => item.id === modelId);
+      const { provider: selectedProvider = provider, modelId, thinking } = choice;
+      const model = catalog.models.find(item => item.provider === selectedProvider && item.id === modelId);
       if (!model) throw new Error('Model selection is not in the runner catalog');
-      const thinkingLevel = model.levels.find(level => level === thinking);
-      if (thinking !== '' && !thinkingLevel) throw new Error('Thinking level is not supported by the selected model');
-      return { model: { provider, modelId }, thinkingLevel: thinkingLevel ?? null };
+      if (thinking !== '' && !model.levels.includes(thinking)) throw new Error('Thinking level is not supported by the selected model');
+      return { model: { provider: selectedProvider, modelId }, thinkingLevel: thinking === '' ? null : thinking as ModelThinkingLevel };
     },
   };
 }
 
-export async function makeRealModels({ provider, modelId }: ModelRef) {
+export async function authorize(models: Models, catalog: ModelCatalog, request: ProviderRequest, notify: (event: ProviderEvent) => void, signal: AbortSignal): Promise<void> {
+  const { provider: id, method } = request;
+  const index = catalog.providers.findIndex(entry => entry.id === id);
+  const provider = models.getProvider(id);
+  if (index < 0 || !provider) throw new Error('Provider is not in the runner catalog');
+  const { apiKey, oauth } = catalog.providers[index];
+  if (!(method === 'api_key' && apiKey || method === 'oauth' && oauth)) throw new Error('Sign-in method is not supported by this provider');
+  await loginProvider(models, request, notify, signal);
+  try {
+    // Dynamic discovery is best effort. A failed fetch does not undo login.
+    await models.refresh({ providers: [id], force: true, signal: AbortSignal.timeout(15_000) });
+    const entry = await describeProvider(models, provider);
+    catalog.providers[index] = entry.provider;
+    catalog.models = [...catalog.models.filter(model => model.provider !== id), ...entry.models];
+  } catch {
+    throw new Error('Credentials saved, but the model catalog did not update');
+  }
+}
+
+export async function makeRealModels(ref?: ModelRef) {
   const { builtinModels } = await import('@earendil-works/pi-ai/providers/all');
-  const credentials = new AgentCredentials();
   const models = builtinModels({
-    credentials,
+    credentials: new AgentCredentials(),
     authContext: { env: async () => undefined, fileExists: async () => false },
   });
+  await models.refresh({ signal: AbortSignal.timeout(15_000) });
+  if (!ref) return models;
+  const { provider, modelId } = ref;
   const model = models.getModel(provider, modelId);
   if (!model) throw new Error(`Unknown Pi chat model: ${provider}/${modelId}`);
-  if (!supportsIsolatedAuth(model)) {
-    throw new Error(`Isolated credentials are not supported for ${provider}`);
-  }
-  const credential = await credentials.load(provider);
-  const auth = await models.getAuth(model);
-  if (!auth || (credential.type === 'api_key' && (!credential.key || auth.auth.apiKey !== credential.key))) {
-    throw new Error(`Check credentials for ${provider} in ${authPath}`);
-  }
+  if (!supportsIsolatedAuth(model)) throw new Error(`Isolated credentials are not supported for ${provider}`);
   return models;
 }

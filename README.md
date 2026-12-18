@@ -26,21 +26,23 @@ Never expose port 4310. It accepts trusted runner connections without authentica
 
 In **Settings → Agents**, choose a display name and profile. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Profile → Agent. Administrators edit the last three layers. Changes apply on the next turn or after an offline runner reconnects
 
-Both profiles can delegate work to temporary subagents with a real model. **Coding** also enables shell and file tools in provisioned VMs. Expand the Git status under the agent name to see changed files when the workspace is a repository. **General** has no shell or file tools. Switching profiles does not erase history
+With a real model, both profiles can delegate work to temporary subagents. Both have shell and file tools in provisioned VMs. **Coding** also shows the workspace and Git status under the composer. **General** does not restrict tool access. Switching profiles does not erase history
 
 ## Connect a model
 
 Each runner registers with a unique lowercase ID. The standalone default is `atlas`. Use `node server.ts --agent nova` in `apps/runner` to name a runner on another host. Open `/c/nova` to select it by display name
 
-Without a model selection the runner uses a simulated counter. On the agent host, stop active work before changing models. In `apps/runner`, run this example for Codex OAuth:
+In **Settings → Agents → Provider connections**, sign in to OpenAI Codex with a device code or save a supported provider's API key. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
+
+Select the orchestrator and subagent providers, models and Thinking levels, then save. Subagents can inherit the model and Thinking independently. **Provider default** sends no explicit Thinking level. The first model selection replaces the counter demo with a separate real conversation. Subsequent changes apply on the next turn
+
+For manual setup instead, run this in `apps/runner` on the agent host:
 
 ```sh
 node login.ts openai-codex gpt-6.3-astra
 ```
 
 Choose device code for a remote host. Login saves credentials and selects the initial model. Restart the runner
-
-In **Settings → Agents**, select the orchestrator and subagent models and Thinking levels for the connected provider. Subagents inherit the orchestrator settings until you select their own model. Changes take effect on the next turn
 
 For API keys, create a private directory `~/.config/cloud-agents` (mode `0700`). Add one entry per provider to `auth.json` (mode `0600`), preserving existing entries:
 

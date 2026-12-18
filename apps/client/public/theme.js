@@ -1,59 +1,107 @@
 (() => {
-  const key = 'cloud-agents-theme';
+  const themeKey = 'cloud-agents-theme';
+  const sidebarKey = 'cloud-agents-sidebar-mode';
   const system = matchMedia('(prefers-color-scheme: dark)');
-  let theme = 'system';
-  let select;
+  const root = document.documentElement;
+  const themeColor = document.querySelector('meta[name="theme-color"]');
+  let theme = preference(themeKey, ['system', 'light', 'dark']);
+  const mode = preference(sidebarKey, ['expanded', 'collapsed', 'hover']);
 
-  try {
-    const saved = localStorage.getItem(key);
-    if (saved === 'light' || saved === 'dark') theme = saved;
-  } catch {
-    // The picker still works if this browser blocks storage.
+  function preference(key, choices) {
+    try {
+      const saved = localStorage.getItem(key);
+      if (choices.includes(saved)) return saved;
+    } catch {
+      // Storage can be blocked by the browser.
+    }
+    return choices[0];
   }
 
   function applyTheme() {
-    const systemTheme = system.matches ? 'dark' : 'light';
-    const effective = theme === 'system' ? systemTheme : theme;
-    document.documentElement.dataset.theme = effective;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', effective === 'dark' ? '#171b19' : '#edf0ed');
-    if (select) {
-      select.options[0].text = `System (${systemTheme})`;
-      select.title = `Color theme: ${select.selectedOptions[0].text}`;
-    }
+    const effective = theme === 'system' ? (system.matches ? 'dark' : 'light') : theme;
+    root.dataset.theme = effective;
+    themeColor.content = effective === 'dark' ? '#171b19' : '#edf0ed';
   }
 
   applyTheme();
+  root.dataset.sidebarMode = mode;
   system.addEventListener('change', applyTheme);
 
-  document.addEventListener('DOMContentLoaded', () => {
-    const picker = document.getElementById('theme-picker');
-    picker.innerHTML = `
-      <svg class="theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="4"/>
-        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/>
-      </svg>
-      <svg class="theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
-        <path d="M21 13.4A9.1 9.1 0 0 1 10.6 3 9.1 9.1 0 1 0 21 13.4Z"/>
-      </svg>
-      <svg class="theme-caret" viewBox="0 0 12 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="m2 2 4 4 4-4"/>
-      </svg>
-      <select aria-label="Color theme">
-        <option value="system">System</option>
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-      </select>`;
-    select = picker.querySelector('select');
-    select.value = theme;
-    applyTheme();
-    select.addEventListener('change', () => {
-      theme = select.value;
-      applyTheme();
-      try {
-        localStorage.setItem(key, theme);
-      } catch {
-        // Keep the current choice even if it cannot be saved.
+  function setupPicker(id, key, value, change) {
+    const picker = document.getElementById(id);
+    const trigger = picker.querySelector('.picker-trigger');
+    const menu = picker.querySelector('.picker-menu');
+    const options = Array.from(menu.querySelectorAll('button'));
+    const label = menu.getAttribute('aria-label');
+
+    function select(value) {
+      for (const option of options) {
+        const checked = option.value === value;
+        option.setAttribute('aria-checked', String(checked));
+        if (checked) {
+          trigger.title = `${label}: ${option.textContent}`;
+          trigger.setAttribute('aria-label', trigger.title);
+        }
       }
+    }
+
+    function setOpen(open) {
+      menu.hidden = !open;
+      trigger.setAttribute('aria-expanded', String(open));
+      if (open) menu.querySelector('[aria-checked="true"]').focus();
+    }
+
+    select(value);
+    trigger.addEventListener('click', () => setOpen(menu.hidden));
+    for (const option of options) {
+      option.addEventListener('click', () => {
+        select(option.value);
+        change(option.value);
+        trigger.focus();
+        setOpen(false);
+        try {
+          localStorage.setItem(key, option.value);
+        } catch {
+          // Keep the current choice if it cannot be saved.
+        }
+      });
+    }
+
+    function dismiss(event) {
+      if (!menu.hidden && !picker.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+
+    picker.addEventListener('keydown', event => {
+      const { key } = event;
+      if (menu.hidden) {
+        if (key === 'ArrowDown' || key === 'ArrowUp') {
+          event.preventDefault();
+          setOpen(true);
+        }
+        return;
+      }
+      if (key === 'Escape' || key === 'Tab') {
+        if (key === 'Escape') event.preventDefault();
+        trigger.focus();
+        setOpen(false);
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
+      event.preventDefault();
+      const index = options.indexOf(document.activeElement);
+      const next = key === 'Home' ? 0 : key === 'End' ? options.length - 1
+        : (index + (key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+      options[next].focus();
     });
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    setupPicker('theme-picker', themeKey, theme, value => {
+      theme = value;
+      applyTheme();
+    });
+    setupPicker('sidebar-picker', sidebarKey, mode, value => { root.dataset.sidebarMode = value; });
   });
 })();

@@ -1,0 +1,113 @@
+.select-field { display: grid; gap: 4px; min-width: 0; }
+select.select-native {
+  position: absolute;
+  width: 1px !important;
+  height: 1px;
+  min-height: 0 !important;
+  padding: 0 !important;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+.select-control { display: block; min-width: 0; }
+.select-trigger {
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 7px 15px 7px 10px;
+  border: 1px solid var(--control);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  text-align: start;
+}
+.select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-trigger::after {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-top: -4px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  content: '';
+}
+.select-trigger:hover:not(:disabled), .select-trigger[aria-expanded="true"] { background: var(--subtle); }
+.select-trigger[aria-expanded="true"] { border-color: var(--accent); }
+.select-popup {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 28px var(--shadow);
+}
+.select-popup:popover-open { display: flex; flex-direction: column; gap: 4px; }
+.select-popup.above { transform: translateY(-100%); }
+.select-popup > input {
+  flex: none;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--subtle);
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+.select-popup > input:focus { outline: 0; border-color: var(--accent); }
+.select-options { display: block; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.select-options > [role="option"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.select-options > [aria-selected="true"] { color: var(--accent); font-weight: 600; }
+.select-options > [aria-selected="true"]::after {
+  width: 8px;
+  height: 5px;
+  flex: none;
+  margin: -3px 2px 0;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg);
+  content: '';
+}
+.select-options > [data-active], .select-options > :not([aria-disabled]):hover { background: var(--accent-wash); }
+.select-options > [aria-disabled] { color: var(--muted); cursor: default; }
+.select-empty { padding: 5px 8px; color: var(--muted); }
+
+.model-roles { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.model-roles .model-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
+.provider-login {
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+.provider-login > summary { width: fit-content; font-weight: 600; cursor: pointer; }
+.provider-login-fields { display: grid; gap: 8px; margin-top: 8px; }
+.provider-login-key { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.provider-login-key > button { min-height: 42px; }
+.provider-login-actions, .provider-login-code { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.provider-login-code > code {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  font: 600 16px var(--mono);
+  user-select: all;
+}
