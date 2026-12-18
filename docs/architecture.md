@@ -11,6 +11,23 @@ Phone or desktop ── HTTPS/WSS ──► Web client ◄── outbound WSS �
 
 The **web client** is a self-hosted web server and browser UI. It pairs devices and agents, routes live messages, and transcribes speech. The **agent server** runs Pi Durable, owns the conversation, and executes tools. If the web client restarts, agents keep working. If an agent goes offline, show its status and disable submission rather than accept work it cannot confirm
 
+## What runs inside a VM
+
+```text
+Mac host
+└── Lima (Apple Virtualization Framework)
+    └── Linux VM
+        ├── cloud-runner.service (cloud-runner user)
+        │   └── Node.js runner
+        │       ├── Pi Durable and SQLite conversation
+        │       ├── Model authentication
+        │       └── WebSocket connection to the web client
+        └── Pi execution daemon (agent user)
+            └── Workspace, shell, Git and file tools
+```
+
+Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. Lima manages the guest on macOS. The runner uses Linux services, not a macOS API
+
 ## First milestone
 
 Connect two browser windows to one local runner with a harmless sample tool. Bind to loopback only. No real credentials, VM automation, or changes to an existing Pi installation required for the first pass. Use a simulated model for the initial transport check
@@ -46,6 +63,8 @@ Keep Pi types and storage formats inside the runner. The protocol needs agent st
 - A future terminal client can use the same runner API through an authenticated connection. Never open a second writer. A separate maintenance shell in the same VM is not a privacy boundary
 
 ## Access without accounts
+
+Networking determines which devices can reach the host. HTTPS authenticates the host and encrypts traffic. Pairing authorizes a browser profile, not the whole physical device. The [web client](../README.md#pair-a-browser) stores credential hashes and grants in its own SQLite database. Only the browser listener goes behind the HTTPS proxy. Runner links still depend on trusted SSH tunnels
 
 Each installation has its own trust records. No central login, organization directory, or private network required. Before internet access:
 

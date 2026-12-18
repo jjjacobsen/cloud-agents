@@ -1,0 +1,216 @@
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+
+export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
+
+let database: DatabaseSync | undefined;
+
+function store() {
+  if (database) return database;
+  const dir = join(homedir(), '.local', 'state', 'cloud-agents-client');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, 'auth.sqlite');
+  closeSync(openSync(path, 'a', 0o600));
+  const db = new DatabaseSync(path, { timeout: 1000 });
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS devices (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, admin INTEGER NOT NULL,
+      agents TEXT NOT NULL, last_active INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS invites (
+      code_hash TEXT PRIMARY KEY, admin INTEGER NOT NULL, agents TEXT NOT NULL, expires INTEGER NOT NULL
+    );
+  `);
+  return database = db;
+}
+
+function transaction<T>(db: DatabaseSync, run: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = run();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function hash(secret: string) {
+  return createHash('sha256').update(secret).digest('hex');
+}
+
+function toDevice(row: Record<string, SQLOutputValue>): Device {
+  return {
+    id: row.id as string,
+    name: row.name as string,
+    admin: row.admin === 1,
+    agents: JSON.parse(row.agents as string),
+    lastActive: row.last_active as number,
+  };
+}
+
+export function identify(req: IncomingMessage): Device | undefined {
+  const token = req.headers.cookie?.match(/(?:^|;\s*)cloud_agents_device=([\w-]{43})(?=;|$)/)?.[1];
+  if (!token) return;
+  const row = store().prepare(`
+    UPDATE devices SET last_active = ? WHERE token_hash = ?
+    RETURNING id, name, admin, agents, last_active
+  `).get(Date.now(), hash(token));
+  return row && toDevice(row);
+}
+
+export function allowed(device: Device, id: string): boolean {
+  return device.admin || device.agents.includes(id);
+}
+
+function invite(db: DatabaseSync, admin: boolean, agents: string[]) {
+  const code = randomBytes(18).toString('base64url');
+  const now = Date.now();
+  const expires = now + 600_000;
+  db.prepare('DELETE FROM invites WHERE expires <= ?').run(now);
+  db.prepare('INSERT INTO invites VALUES (?, ?, ?, ?)').run(hash(code), Number(admin), JSON.stringify(agents), expires);
+  return { code, expires };
+}
+
+function pair(code: string, name: string) {
+  const db = store();
+  return transaction(db, () => {
+    const lastActive = Date.now();
+    const grant = db.prepare('DELETE FROM invites WHERE code_hash = ? AND expires > ? RETURNING admin, agents')
+      .get(hash(code), lastActive);
+    if (!grant) return;
+    const id = randomUUID();
+    const token = randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, name, grant.admin, grant.agents, lastActive, hash(token));
+    return { device: toDevice({ ...grant, id, name, last_active: lastActive }), token };
+  });
+}
+
+function json(res: ServerResponse, status: number, value: unknown) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+
+function fail(res: ServerResponse, status: number, error: string) {
+  json(res, status, { error });
+}
+
+async function readBody(req: IncomingMessage, res: ServerResponse) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 16_384) {
+      req.resume();
+      return fail(res, 413, 'Request body too large');
+    }
+    chunks.push(chunk);
+  }
+  try {
+    const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  fail(res, 400, 'Expected a JSON object');
+}
+
+const slug = /^(?=[a-z0-9-]{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export async function api(
+  req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string) => void,
+): Promise<void> {
+  const path = req.url?.split('?', 1)[0];
+  const method = path === '/api/me' || path === '/api/devices' ? 'GET'
+    : path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
+  if (!method) return fail(res, 404, 'Not found');
+  if (req.method !== method) {
+    res.setHeader('Allow', method);
+    return fail(res, 405, 'Method not allowed');
+  }
+  if (path === '/api/me') return json(res, 200, device ?? null);
+  if (path !== '/api/pair' && !device?.admin) {
+    return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
+  }
+  if (path === '/api/devices') {
+    return json(res, 200, store().prepare('SELECT id, name, admin, agents, last_active FROM devices ORDER BY last_active DESC')
+      .all().map(toDevice));
+  }
+
+  const body = await readBody(req, res);
+  if (!body) return;
+  if (path === '/api/pair') {
+    const { code } = body;
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (typeof code !== 'string' || !/^[\w-]{24}$/.test(code) || !name || name.length > 80) {
+      return fail(res, 400, 'Invalid code or device name');
+    }
+    const paired = pair(code, name);
+    if (!paired) return fail(res, 403, 'Invalid or expired code');
+    const secure = req.headers.origin?.startsWith('https://') ? '; Secure' : '';
+    res.setHeader('Set-Cookie', `cloud_agents_device=${paired.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000${secure}`);
+    return json(res, 200, paired.device);
+  }
+
+  const db = store();
+  // A device can be revoked while this request reads its body.
+  if (!device || !db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)) {
+    return fail(res, 401, 'Pair this device first');
+  }
+  if (path === '/api/qr') {
+    const { url } = body;
+    if (typeof url !== 'string' || !url.startsWith(`${req.headers.origin}/#pair=`) || !/#[^#]*pair=[\w-]{24}$/.test(url)) {
+      return fail(res, 400, 'Invalid pairing URL');
+    }
+    const qr = spawnSync('qrencode', ['-o', '-', '-s', '6'], { input: url });
+    if (qr.status !== 0) return fail(res, 503, 'QR encoding unavailable');
+    res.writeHead(200, { 'Content-Type': 'image/png' });
+    res.end(qr.stdout);
+    return;
+  }
+  if (path === '/api/invite') {
+    const { admin, agents } = body;
+    if (typeof admin !== 'boolean' || !Array.isArray(agents) || (!admin && !agents.length)
+      || agents.some(id => typeof id !== 'string' || !slug.test(id))) {
+      return fail(res, 400, 'Invalid admin flag or agent list');
+    }
+    return json(res, 200, invite(db, admin, agents));
+  }
+
+  const { id } = body;
+  if (typeof id !== 'string' || !id) return fail(res, 400, 'Invalid device ID');
+  if (id === device.id) return fail(res, 403, 'Cannot revoke this device');
+  if (!db.prepare('DELETE FROM devices WHERE id = ?').run(id).changes) return fail(res, 404, 'Device not found');
+  revoke(id);
+  json(res, 200, {});
+}
+
+function bootstrap() {
+  const db = store();
+  return transaction(db, () => {
+    if (db.prepare('SELECT 1 FROM devices WHERE admin = 1 LIMIT 1').get()) return;
+    db.exec('DELETE FROM invites');
+    return invite(db, true, []);
+  });
+}
+
+if (import.meta.main) {
+  if (process.argv.length === 3 && process.argv[2] === 'bootstrap') {
+    const entry = bootstrap();
+    if (entry) console.log(entry.code);
+    else {
+      console.error('An admin device is already paired');
+      process.exitCode = 1;
+    }
+  } else {
+    console.error('Usage: node auth.ts bootstrap');
+    process.exitCode = 1;
+  }
+}

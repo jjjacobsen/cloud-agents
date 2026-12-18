@@ -9,7 +9,18 @@
     <script type="module" src="/app.ts"></script>
   </head>
   <body>
-    <aside class="sidebar" aria-label="Agents">
+    <main class="pair-screen" id="pair-screen" hidden>
+      <section class="pair-card" aria-labelledby="pair-title">
+        <h1 id="pair-title">Pair this device</h1>
+        <form id="pair-form" method="post">
+          <label>Pairing code<input id="pair-code" required autocomplete="one-time-code" autocapitalize="none" spellcheck="false"></label>
+          <label>Device name<input id="pair-name" required autocomplete="off"></label>
+          <button id="pair-submit" type="submit">Pair device</button>
+          <p class="error" id="pair-error" role="alert"></p>
+        </form>
+      </section>
+    </main>
+    <aside class="sidebar" id="sidebar" aria-label="Agents" hidden>
       <div class="brand">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Zm0 9 8-4m-8 4L4 8m8 4v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
         <span>Cloud Agents</span>
@@ -25,12 +36,15 @@
         </a>
       </template>
     </aside>
-    <main>
+    <main id="conversation" hidden>
       <header class="conversation-header">
         <h1 id="agent-name">Agents</h1>
-        <div class="badge" id="badge" role="status">
-          <span class="dot" id="status-dot" data-state="connecting" aria-hidden="true"></span>
-          <span id="status">Connecting</span>
+        <div class="header-actions">
+          <div class="badge" id="badge" role="status">
+            <span class="dot" id="status-dot" data-state="connecting" aria-hidden="true"></span>
+            <span id="status">Connecting</span>
+          </div>
+          <button class="secondary" id="open-devices" type="button" hidden>Devices</button>
         </div>
       </header>
       <div class="timeline" id="timeline">
@@ -63,5 +77,39 @@
         </form>
       </footer>
     </main>
+    <dialog id="devices" aria-labelledby="devices-title">
+      <header class="panel-header">
+        <h1 id="devices-title">Devices</h1>
+        <form method="dialog"><button class="secondary">Close</button></form>
+      </header>
+      <p class="error" id="devices-error" role="alert"></p>
+      <ul id="device-list"></ul>
+      <template id="device-row">
+        <li>
+          <div><strong class="device-name"></strong><p class="device-access"></p><p class="device-active"></p></div>
+          <button class="secondary revoke" type="button">Revoke</button>
+        </li>
+      </template>
+      <form id="invite-form" method="post">
+        <h2>Invite a device</h2>
+        <label class="choice"><input id="invite-admin" type="checkbox">Admin access</label>
+        <fieldset id="invite-agents">
+          <legend>Agents</legend>
+          <div id="invite-agent-list"></div>
+          <p id="no-invite-agents" hidden>No agents available</p>
+        </fieldset>
+        <button id="invite-submit" type="submit">Create invite</button>
+        <p class="error" id="invite-error" role="alert"></p>
+      </form>
+      <section id="invite-result" hidden>
+        <label for="invite-url">Pairing URL</label>
+        <div class="invite-link">
+          <input id="invite-url" readonly>
+          <button class="secondary" id="copy-invite" type="button">Copy</button>
+        </div>
+        <p id="invite-expires"></p>
+        <canvas id="invite-qr" role="img" aria-label="Pairing QR code" hidden></canvas>
+      </section>
+    </dialog>
   </body>
 </html>

@@ -1,5 +1,33 @@
 import type { Agent, View, ClientMessage, ServerMessage } from '../../../packages/protocol/index.ts';
 
+type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
+type Submission = Omit<ClientMessage, 'author'>;
+
+const pairScreen = document.querySelector<HTMLElement>('#pair-screen')!;
+const pairForm = document.querySelector<HTMLFormElement>('#pair-form')!;
+const pairCode = document.querySelector<HTMLInputElement>('#pair-code')!;
+const pairName = document.querySelector<HTMLInputElement>('#pair-name')!;
+const pairSubmit = document.querySelector<HTMLButtonElement>('#pair-submit')!;
+const pairError = document.querySelector('#pair-error')!;
+const sidebar = document.querySelector<HTMLElement>('#sidebar')!;
+const conversation = document.querySelector<HTMLElement>('#conversation')!;
+const openDevices = document.querySelector<HTMLButtonElement>('#open-devices')!;
+const devicesDialog = document.querySelector<HTMLDialogElement>('#devices')!;
+const deviceList = document.querySelector('#device-list')!;
+const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
+const devicesError = document.querySelector('#devices-error')!;
+const inviteForm = document.querySelector<HTMLFormElement>('#invite-form')!;
+const inviteAdmin = document.querySelector<HTMLInputElement>('#invite-admin')!;
+const inviteAgents = document.querySelector<HTMLFieldSetElement>('#invite-agents')!;
+const inviteAgentList = document.querySelector('#invite-agent-list')!;
+const noInviteAgents = document.querySelector<HTMLElement>('#no-invite-agents')!;
+const inviteSubmit = document.querySelector<HTMLButtonElement>('#invite-submit')!;
+const inviteError = document.querySelector('#invite-error')!;
+const inviteResult = document.querySelector<HTMLElement>('#invite-result')!;
+const inviteUrl = document.querySelector<HTMLInputElement>('#invite-url')!;
+const copyInvite = document.querySelector<HTMLButtonElement>('#copy-invite')!;
+const inviteExpires = document.querySelector('#invite-expires')!;
+const inviteQr = document.querySelector<HTMLCanvasElement>('#invite-qr')!;
 const agentList = document.querySelector('#agents')!;
 const agentLink = document.querySelector<HTMLTemplateElement>('#agent-link')!;
 const agentSelect = document.querySelector<HTMLSelectElement>('#agent-select')!;
@@ -22,15 +50,13 @@ const send = document.querySelector<HTMLButtonElement>('#send')!;
 const feedback = document.querySelector('#feedback')!;
 const device = document.querySelector('#device')!;
 
-const deviceKey = 'cloud-agents-device';
-const author = sessionStorage.getItem(deviceKey) ?? `Device ${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
-sessionStorage.setItem(deviceKey, author);
-device.textContent = author;
-
 const statusLabels = { idle: 'Idle', running: 'Running', finished: 'Finished', error: 'Error', offline: 'Offline', connecting: 'Connecting', reconnecting: 'Reconnecting' };
 let agents: Agent[] = [];
 let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
 let selected: Agent | undefined;
+let currentDevice: Device | undefined;
+let creatingInvite = false;
+let stopDirectory: (() => void) | undefined;
 let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
 let view: View | undefined;
@@ -44,7 +70,7 @@ function outboxKey(agent: Agent) {
   return `cloud-agents-outbox:${agent.id}`;
 }
 
-function loadOutbox(agent?: Agent): { draft: string; pending: ClientMessage[]; error: string } {
+function loadOutbox(agent?: Agent): { draft: string; pending: Submission[]; error: string } {
   const saved = agent && sessionStorage.getItem(outboxKey(agent));
   return saved ? JSON.parse(saved) : { draft: '', pending: [], error: '' };
 }
@@ -173,8 +199,12 @@ function connect(path: string, receive: (data: string, socket: WebSocket) => voi
     connection.onmessage = event => {
       if (!stopped) receive(event.data, connection);
     };
-    connection.onclose = () => {
+    connection.onclose = event => {
       if (stopped) return;
+      if (event.code === 4001) {
+        showPairing('Pair this device again');
+        return;
+      }
       disconnected();
       setTimeout(open, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 5000);
@@ -255,6 +285,210 @@ function syncAgents() {
   renderAgents();
 }
 
+async function api<T>(path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, body === undefined ? undefined : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+
+function readPairLink() {
+  if (!location.hash.startsWith('#pair=')) return;
+  const params = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, '', selected ? agentHash(selected) : location.pathname + location.search);
+  if (!currentDevice) pairCode.value = params.get('pair')!;
+}
+
+function showPairing(error = '') {
+  stopDirectory?.();
+  stopDirectory = undefined;
+  currentDevice = undefined;
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const key = sessionStorage.key(i)!;
+    if (key.startsWith('cloud-agents-')) sessionStorage.removeItem(key);
+  }
+  agents = [];
+  listState = 'connecting';
+  syncAgents();
+  devicesDialog.close();
+  deviceList.replaceChildren();
+  inviteAgentList.replaceChildren();
+  inviteError.textContent = '';
+  inviteForm.reset();
+  inviteResult.hidden = true;
+  inviteUrl.value = '';
+  inviteQr.width = 0;
+  sidebar.hidden = conversation.hidden = openDevices.hidden = true;
+  device.textContent = '';
+  pairError.textContent = error;
+  pairScreen.hidden = false;
+  (pairCode.value ? pairName : pairCode).focus();
+}
+
+function startSession(profile: Device) {
+  currentDevice = profile;
+  device.textContent = profile.name;
+  pairForm.reset();
+  pairScreen.hidden = true;
+  sidebar.hidden = conversation.hidden = false;
+  openDevices.hidden = !profile.admin;
+  stopDirectory = connect('/agents', data => {
+    const message: { type: 'agents'; agents: Agent[] } = JSON.parse(data);
+    const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
+      agent.id !== agents[i].id || agent.name !== agents[i].name);
+    agents = message.agents;
+    listState = undefined;
+    syncAgents();
+    if (changed && devicesDialog.open) renderInviteAgents();
+  }, () => {
+    listState = 'reconnecting';
+    syncAgents();
+  });
+}
+
+function renderDevices(devices: Device[], profile: Device) {
+  deviceList.replaceChildren(...devices.map(entry => {
+    const row = deviceRow.content.firstElementChild!.cloneNode(true) as HTMLElement;
+    const self = entry.id === profile.id;
+    row.querySelector('.device-name')!.textContent = self ? `${entry.name} (this device)` : entry.name;
+    const access = entry.agents.map(id => agents.find(agent => agent.id === id)?.name ?? id);
+    row.querySelector('.device-access')!.textContent = entry.admin ? 'Admin access' : `Agents: ${access.join(', ') || 'None'}`;
+    row.querySelector('.device-active')!.textContent = `Last active: ${new Date(entry.lastActive).toLocaleString()}`;
+    const revoke = row.querySelector<HTMLButtonElement>('.revoke')!;
+    revoke.hidden = self;
+    revoke.setAttribute('aria-label', `Revoke ${entry.name}`);
+    revoke.addEventListener('click', async () => {
+      if (!confirm(`Revoke access for ${entry.name}?`)) return;
+      revoke.disabled = true;
+      devicesError.textContent = '';
+      try {
+        await api('/api/revoke', { id: entry.id });
+        row.remove();
+      } catch (error) {
+        if (currentDevice === profile) devicesError.textContent = (error as Error).message;
+        revoke.disabled = false;
+      }
+    });
+    return row;
+  }));
+}
+
+function selectedGrants() {
+  return Array.from(inviteAgentList.querySelectorAll<HTMLInputElement>('input:checked'), input => input.value);
+}
+
+function updateInvite() {
+  inviteAgents.hidden = inviteAdmin.checked;
+  inviteSubmit.disabled = creatingInvite || (!inviteAdmin.checked && !selectedGrants().length);
+}
+
+function renderInviteAgents() {
+  const checked = new Set(selectedGrants());
+  inviteAgentList.replaceChildren(...agents.map(agent => {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    label.className = 'choice';
+    input.type = 'checkbox';
+    input.value = agent.id;
+    input.checked = checked.has(agent.id);
+    label.append(input, agent.name);
+    return label;
+  }));
+  noInviteAgents.hidden = agents.length > 0;
+  updateInvite();
+}
+
+pairForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const code = pairCode.value.trim();
+  const name = pairName.value.trim();
+  if (!code || !name) {
+    pairError.textContent = 'Enter a pairing code and device name';
+    return;
+  }
+  pairSubmit.disabled = true;
+  pairError.textContent = '';
+  try {
+    startSession(await api<Device>('/api/pair', { code, name }));
+  } catch (error) {
+    pairError.textContent = (error as Error).message;
+  } finally {
+    pairSubmit.disabled = false;
+  }
+});
+
+openDevices.addEventListener('click', async () => {
+  const profile = currentDevice!;
+  devicesError.textContent = '';
+  deviceList.replaceChildren();
+  renderInviteAgents();
+  devicesDialog.showModal();
+  try {
+    const devices = await api<Device[]>('/api/devices');
+    if (currentDevice === profile) renderDevices(devices, profile);
+  } catch (error) {
+    if (currentDevice === profile) devicesError.textContent = (error as Error).message;
+  }
+});
+
+inviteForm.addEventListener('change', updateInvite);
+inviteForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const profile = currentDevice!;
+  const admin = inviteAdmin.checked;
+  const grants = admin ? [] : selectedGrants();
+  creatingInvite = true;
+  updateInvite();
+  inviteResult.hidden = inviteQr.hidden = true;
+  inviteError.textContent = '';
+  try {
+    const { code, expires } = await api<{ code: string; expires: number }>('/api/invite', { admin, agents: grants });
+    if (currentDevice !== profile) return;
+    const url = new URL('/', location.origin);
+    url.hash = `pair=${encodeURIComponent(code)}`;
+    inviteUrl.value = url.href;
+    copyInvite.textContent = 'Copy';
+    inviteExpires.textContent = `Expires: ${new Date(expires).toLocaleString()}`;
+    inviteResult.hidden = false;
+
+    const response = await fetch('/api/qr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: url.href }),
+    });
+    if (response.status === 503) return;
+    if (!response.ok) throw new Error((await response.json()).error);
+    const image = await createImageBitmap(await response.blob());
+    if (currentDevice === profile) {
+      inviteQr.width = image.width;
+      inviteQr.height = image.height;
+      inviteQr.getContext('2d')!.drawImage(image, 0, 0);
+      inviteQr.hidden = false;
+    }
+    image.close();
+  } catch (error) {
+    if (currentDevice === profile) inviteError.textContent = (error as Error).message;
+  } finally {
+    creatingInvite = false;
+    updateInvite();
+  }
+});
+
+copyInvite.addEventListener('click', async () => {
+  inviteUrl.focus();
+  inviteUrl.select();
+  try {
+    await navigator.clipboard.writeText(inviteUrl.value);
+    copyInvite.textContent = 'Copied';
+  } catch {
+    inviteError.textContent = 'Copy the selected URL';
+  }
+});
+
 prompt.addEventListener('input', () => {
   saveOutbox();
   updateSend();
@@ -268,7 +502,7 @@ composer.addEventListener('submit', event => {
   event.preventDefault();
   const text = prompt.value.trim();
   if (live?.readyState !== WebSocket.OPEN || !text) return;
-  const request: ClientMessage = { type: 'submit', id: crypto.randomUUID(), author, text };
+  const request: Submission = { type: 'submit', id: crypto.randomUUID(), text };
   outbox.pending.push(request);
   prompt.value = '';
   outbox.error = '';
@@ -279,13 +513,17 @@ composer.addEventListener('submit', event => {
 });
 
 agentSelect.addEventListener('change', () => { location.hash = agentSelect.value; });
-window.addEventListener('hashchange', syncAgents);
-connect('/agents', data => {
-  const message: { type: 'agents'; agents: Agent[] } = JSON.parse(data);
-  agents = message.agents;
-  listState = undefined;
-  syncAgents();
-}, () => {
-  listState = 'reconnecting';
-  syncAgents();
+window.addEventListener('hashchange', () => {
+  readPairLink();
+  if (currentDevice) syncAgents();
 });
+
+readPairLink();
+try {
+  const profile = await api<Device | null>('/api/me');
+  if (profile) startSession(profile);
+  else showPairing();
+} catch (error) {
+  pairError.textContent = (error as Error).message;
+  pairScreen.hidden = false;
+}

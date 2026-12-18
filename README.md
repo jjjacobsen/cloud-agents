@@ -2,7 +2,7 @@
 
 A self-hosted web app for working with Pi agents from a phone or computer. Each agent runs in its own virtual machine and keeps one conversation. People with access can join at any time, send prompts, and follow tool calls and replies together
 
-**Prototype:** Select an agent in the sidebar to open its shared conversation. Each agent has its own Pi model and history. The standalone runner has a sample counter. The [ARM64 development VM](docs/arm64.md) adds shell and file tools. No browser authentication. Use loopback and SSH forwarding only
+**Prototype:** Select an agent in the sidebar to open its shared conversation. Each agent has its own Pi model and history. The standalone runner has a sample counter. The [ARM64 development VM](docs/arm64.md) adds shell and file tools. Pair each browser profile and grant access to specific agents
 
 [Architecture and build plan](docs/architecture.md)
 
@@ -13,6 +13,14 @@ Use Node 24.22.1 through mise. Install dependencies in `apps/client` on the web 
 - Web host: `mise run client`
 - Agent host: keep `ssh -NT -L 127.0.0.1:4311:127.0.0.1:4310 WEB_HOST` open, then run `mise run runner`
 - Browser device: keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` open and visit <http://127.0.0.1:4310>
+
+## Pair a browser
+
+On the web host, run `node apps/client/auth.ts bootstrap`. Enter the one-time code and a device name in the browser within 10 minutes. This first device is an administrator. Use **Devices** to invite other browsers, select agents, or revoke access. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
+
+For direct browser access without an SSH tunnel, forward a private HTTPS reverse proxy to **`http://127.0.0.1:4312`**. Preserve the Host header and support WebSocket upgrades. For example, run `tailscale serve --bg http://127.0.0.1:4312` on the web host. Pair at the HTTPS address, not localhost. Browser credentials do not transfer between hosts
+
+Never expose port 4310. It accepts trusted runner connections without authentication. Keep the web host and runner tunnels private
 
 ## Connect a model
 
