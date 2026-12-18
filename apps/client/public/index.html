@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#171725">
+    <title>Atlas · Cloud Agents</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/app.ts"></script>
+  </head>
+  <body>
+    <aside class="sidebar" aria-label="Agents">
+      <div class="brand">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Zm0 9 8-4m-8 4L4 8m8 4v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        <span>Cloud Agents</span>
+      </div>
+      <h2>Agents</h2>
+      <div class="agent">
+        <span class="avatar atlas" aria-hidden="true">A</span>
+        <div><strong>Atlas</strong><span id="agent-status">Connecting</span></div>
+        <span class="dot" id="agent-dot" data-state="connecting" aria-hidden="true"></span>
+      </div>
+    </aside>
+    <main>
+      <header class="conversation-header">
+        <h1>Atlas</h1>
+        <div class="badge" role="status">
+          <span class="dot" id="status-dot" data-state="connecting" aria-hidden="true"></span>
+          <span id="status">Connecting</span>
+        </div>
+      </header>
+      <div class="timeline" id="timeline">
+        <div class="thread column">
+          <div class="empty" id="empty">
+            <span class="avatar atlas" aria-hidden="true">A</span>
+            <h2>Meet Atlas</h2>
+            <p>Send a prompt to start the shared conversation</p>
+          </div>
+          <div id="messages" role="log" aria-label="Conversation"></div>
+          <div class="working" id="working" hidden><span class="dot" data-state="running"></span>Atlas is working</div>
+        </div>
+      </div>
+      <footer class="column">
+        <section class="queue" id="queue" aria-labelledby="queue-heading" hidden>
+          <h2 id="queue-heading">Queue <span id="queue-count"></span></h2>
+          <ol id="queued-prompts"></ol>
+        </section>
+        <form id="composer">
+          <div class="compose-box">
+            <textarea id="prompt" rows="1" placeholder="Message Atlas…" aria-label="Message Atlas" required></textarea>
+            <button id="send" type="submit" disabled>
+              Send
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h11m-4-4 4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <div class="composer-meta">
+            <span id="feedback" role="status"></span>
+            <span id="device"></span>
+          </div>
+        </form>
+      </footer>
+    </main>
+  </body>
+</html>

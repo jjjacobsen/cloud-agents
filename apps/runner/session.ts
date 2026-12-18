@@ -1,0 +1,162 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
+import {
+  CompactionTask,
+  ConversationTranscript,
+  createRegistry,
+  defineEntry,
+  defineExtension,
+  defineTool,
+  Harness,
+  hook,
+  InboxDoc,
+  LiveDoc,
+  type InboxState,
+  type LiveState,
+  type ModelRef,
+  type TranscriptView,
+} from '@earendil-works/pi-durable';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import type { View } from '../../packages/protocol/index.ts';
+import { makeRealModels } from './models.ts';
+
+export { loadModelConfig } from './models.ts';
+
+const demoModel = { provider: 'faux', modelId: 'faux-1' };
+
+const Prompt = defineEntry<{ author: string }>('cloud.prompt');
+const count = defineTool({
+  name: 'sample_count',
+  description: 'Count from one to five',
+  parameters: { type: 'object', properties: {}, additionalProperties: false },
+  replay: 'safe',
+  async execute(_args, api, { abortSignal }) {
+    for (let n = 1; n <= 5; n++) {
+      await delay(250, undefined, { signal: abortSignal });
+      api.output(`${n}\n`);
+    }
+    return {};
+  },
+});
+
+function makeDemoModels() {
+  const models = createModels();
+  const faux = fauxProvider({
+    models: [{ id: demoModel.modelId, contextWindow: 2048, maxTokens: 256 }],
+    tokensPerSecond: 12,
+    tokenSize: { min: 1, max: 1 },
+  });
+  models.setProvider({
+    ...faux.provider,
+    streamSimple(model, request, options) {
+      // Derive each reply from stored history, not a script position lost on restart.
+      const last = request.messages.findLast(message => message.role !== 'system');
+      const reply = last?.role === 'toolResult'
+        ? fauxAssistantMessage(last.isError ? 'The sample counter did not finish.' : 'The sample counter finished. It counted from one to five.')
+        : fauxAssistantMessage([fauxText('I will run the sample counter.'), fauxToolCall(count.name, {})], { stopReason: 'toolUse' });
+      faux.setResponses([reply]);
+      return faux.provider.streamSimple(model, request, options);
+    },
+  });
+  return models;
+}
+
+function makeView({ docs, items }: TranscriptView): View {
+  const live = docs[LiveDoc.definition.kind] as LiveState;
+  const inbox = docs[InboxDoc.definition.kind] as InboxState;
+  const messages: View['messages'] = [];
+  for (const item of items) {
+    if (item.kind !== 'entry') continue;
+    const { entry } = item;
+    const message = entry.model?.[0];
+    if (Prompt.is(entry) && message?.role === 'user') {
+      messages.push({ id: `user:${entry.id}`, role: 'user', text: contentText(message.content), author: entry.data.author });
+    } else if (message?.role === 'assistant' && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
+      const text = contentText(message.content);
+      if (text) messages.push({ id: `assistant:${entry.byTaskId}`, role: 'assistant', text });
+    } else if (message?.role === 'toolResult') {
+      messages.push({ id: `tool:${message.toolCallId}`, role: 'tool', text: `${message.toolName}:\n${contentText(message.content)}` });
+    }
+  }
+  for (const tool of live.tools ?? []) {
+    if (tool.status !== 'done') {
+      const text = tool.output ? `${tool.name}: ${tool.status}\n${tool.output}` : `${tool.name}: ${tool.status}`;
+      messages.push({ id: `tool:${tool.callId}`, role: 'tool', text });
+    }
+  }
+  if (live.run && live.generation?.message) {
+    const text = contentText(live.generation.message.content);
+    if (text) messages.push({ id: `assistant:${live.run.taskId}`, role: 'assistant', text });
+  }
+  const queue = inbox.items.flatMap(item => {
+    if (item.mode === 'write' || item.entry?.kind !== Prompt.kind) return [];
+    const { author } = item.entry.data as { author: string };
+    return [`${author}: ${contentText(item.content)}`];
+  });
+  const status = live.runFailure || live.compactionFailure ? 'error'
+    : live.run || live.compactions?.length ? 'running'
+    : messages.length ? 'finished' : 'idle';
+  return { status, messages, queue };
+}
+
+export async function openSession(path: string, publish: (view: View) => void, modelConfig?: ModelRef) {
+  const model = modelConfig ?? demoModel;
+  const models = modelConfig ? await makeRealModels(modelConfig) : makeDemoModels();
+  const registry = createRegistry();
+  registry.install(defineExtension({
+    name: 'sample',
+    tools: [count],
+    hooks: modelConfig ? [] : [hook(CompactionTask, {
+      beforeCompact: ({ messages }) => ({
+        kind: 'summary',
+        summary: `Sample counter session. Earlier tool results: ${messages.filter(message => message.role === 'toolResult').length}.`,
+      }),
+    })],
+  }));
+  const harness = await Harness.open(await openNodeSqliteStorage(path), {
+    models,
+    registry,
+    settings: {
+      afterFailedRun: 'continue',
+      ...(modelConfig ? {} : { compaction: { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 } }),
+    },
+  }, context);
+
+  try {
+    const root = await harness.root(context, { agent: { model } });
+    if (modelConfig) {
+      const current = (await root.agent(context)).model;
+      if (current?.provider !== model.provider || current?.modelId !== model.modelId) {
+        await root.configure({ model }, context);
+      }
+    }
+    const watch = await root.watch(context);
+    const transcript = new ConversationTranscript((query, limit, ctx) => root.entries(query, limit, undefined, ctx));
+    let snapshot = transcript.merge(watch.value);
+    while (snapshot.items[0]?.kind === 'earlier') snapshot = await transcript.loadEarlier(context);
+    publish(makeView(snapshot));
+    watch.start(async call => {
+      if (call.kind === 'value') publish(makeView(transcript.merge(call.value)));
+    });
+    void watch.closed.then(end => {
+      if (end.kind === 'failed') publish({ ...makeView(transcript.merge(watch.value)), status: 'error' });
+    });
+    harness.resume();
+
+    return {
+      async submit(id: string, author: string, text: string) {
+        await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);
+      },
+      async close() {
+        await watch.stop();
+        await harness.close(context);
+      },
+    };
+  } catch (error) {
+    await harness.close(context);
+    throw error;
+  }
+}

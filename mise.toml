@@ -1,0 +1,8 @@
+[tools]
+node = "24.22.1"
+
+[tasks.client]
+run = "node apps/client/server.ts"
+
+[tasks.runner]
+run = "node apps/runner/server.ts"

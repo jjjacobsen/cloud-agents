@@ -5,6 +5,7 @@ mise.local.toml
 .mise.local.toml
 *.key
 *.pem
+auth.json
 
 # Dependencies and build output
 node_modules/
