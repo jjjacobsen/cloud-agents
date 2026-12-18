@@ -4,6 +4,8 @@ export type View = {
   queue: string[];
 };
 
+export type Agent = { id: string; name: string; status: View['status'] | 'offline' };
+
 export type ClientMessage = { type: 'submit'; id: string; author: string; text: string };
 export type ServerMessage =
   | { type: 'view'; view: View }

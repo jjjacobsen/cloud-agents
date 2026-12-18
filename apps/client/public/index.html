@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#171725">
-    <title>Atlas · Cloud Agents</title>
+    <title>Cloud Agents</title>
     <link rel="stylesheet" href="/style.css">
     <script type="module" src="/app.ts"></script>
   </head>
@@ -15,29 +15,32 @@
         <span>Cloud Agents</span>
       </div>
       <h2>Agents</h2>
-      <div class="agent">
-        <span class="avatar atlas" aria-hidden="true">A</span>
-        <div><strong>Atlas</strong><span id="agent-status">Connecting</span></div>
-        <span class="dot" id="agent-dot" data-state="connecting" aria-hidden="true"></span>
-      </div>
+      <nav id="agents" aria-label="Agents"></nav>
+      <select id="agent-select" aria-label="Agents" disabled><option>Agents</option></select>
+      <template id="agent-link">
+        <a class="agent">
+          <span class="avatar agent-avatar" aria-hidden="true"></span>
+          <span class="agent-label"><strong></strong><span class="agent-status"></span></span>
+          <span class="dot" aria-hidden="true"></span>
+        </a>
+      </template>
     </aside>
     <main>
       <header class="conversation-header">
-        <h1>Atlas</h1>
-        <div class="badge" role="status">
+        <h1 id="agent-name">Agents</h1>
+        <div class="badge" id="badge" role="status">
           <span class="dot" id="status-dot" data-state="connecting" aria-hidden="true"></span>
           <span id="status">Connecting</span>
         </div>
       </header>
       <div class="timeline" id="timeline">
         <div class="thread column">
-          <div class="empty" id="empty">
-            <span class="avatar atlas" aria-hidden="true">A</span>
-            <h2>Meet Atlas</h2>
-            <p>Send a prompt to start the shared conversation</p>
+          <div class="empty" id="empty" hidden>
+            <span class="avatar agent-avatar" id="empty-avatar" aria-hidden="true"></span>
+            <h2 id="empty-name"></h2>
           </div>
           <div id="messages" role="log" aria-label="Conversation"></div>
-          <div class="working" id="working" hidden><span class="dot" data-state="running"></span>Atlas is working</div>
+          <div class="working" id="working" hidden><span class="dot" data-state="running"></span>Working</div>
         </div>
       </div>
       <footer class="column">
@@ -47,7 +50,7 @@
         </section>
         <form id="composer">
           <div class="compose-box">
-            <textarea id="prompt" rows="1" placeholder="Message Atlas…" aria-label="Message Atlas" required></textarea>
+            <textarea id="prompt" rows="1" placeholder="Message…" aria-label="Message" autocomplete="off" required disabled></textarea>
             <button id="send" type="submit" disabled>
               Send
               <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h11m-4-4 4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
