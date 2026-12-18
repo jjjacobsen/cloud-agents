@@ -2,8 +2,10 @@ import { existsSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { InMemoryCredentialStore, type AuthOperationOptions, type Credential } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, type AuthOperationOptions, type Credential, type Model, type Api } from '@earendil-works/pi-ai';
+import { getSupportedThinkingLevels, type Models } from '@earendil-works/pi-ai/models';
 import type { ModelRef } from '@earendil-works/pi-durable';
+import type { ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
 
 const configDir = join(homedir(), '.config/cloud-agents');
 const authPath = join(configDir, 'auth.json');
@@ -50,6 +52,33 @@ export async function loadModelConfig(): Promise<ModelRef | undefined> {
   return { provider, modelId };
 }
 
+function supportsIsolatedAuth(model: Model<Api>) {
+  // These SDKs can use ambient host credentials outside Pi's resolver.
+  return model.api !== 'bedrock-converse-stream' && model.api !== 'google-vertex';
+}
+
+export async function makeModelSelection(models: Models, { provider, modelId: defaultModel }: ModelRef) {
+  const catalog = {
+    provider,
+    defaultModel,
+    models: (await models.getAvailable(provider)).filter(supportsIsolatedAuth)
+      .map(model => ({ id: model.id, levels: getSupportedThinkingLevels(model) })),
+  } satisfies ModelCatalog;
+
+  return {
+    catalog,
+    select(choice?: ModelChoice) {
+      if (!choice) return { model: { provider, modelId: defaultModel }, thinkingLevel: null };
+      const { modelId, thinking } = choice;
+      const model = catalog.models.find(item => item.id === modelId);
+      if (!model) throw new Error('Model selection is not in the runner catalog');
+      const thinkingLevel = model.levels.find(level => level === thinking);
+      if (thinking !== '' && !thinkingLevel) throw new Error('Thinking level is not supported by the selected model');
+      return { model: { provider, modelId }, thinkingLevel: thinkingLevel ?? null };
+    },
+  };
+}
+
 export async function makeRealModels({ provider, modelId }: ModelRef) {
   const { builtinModels } = await import('@earendil-works/pi-ai/providers/all');
   const credentials = new AgentCredentials();
@@ -59,8 +88,7 @@ export async function makeRealModels({ provider, modelId }: ModelRef) {
   });
   const model = models.getModel(provider, modelId);
   if (!model) throw new Error(`Unknown Pi chat model: ${provider}/${modelId}`);
-  // These SDKs can use ambient host credentials outside Pi's resolver.
-  if (model.api === 'bedrock-converse-stream' || model.api === 'google-vertex') {
+  if (!supportsIsolatedAuth(model)) {
     throw new Error(`Isolated credentials are not supported for ${provider}`);
   }
   const credential = await credentials.load(provider);

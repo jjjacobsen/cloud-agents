@@ -1,11 +1,11 @@
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { AssistantEntry, configure, defineExtension, defineTool, LiveDoc, type ConversationView, type Harness, type LiveState } from '@earendil-works/pi-durable';
+import { AssistantEntry, configure, defineExtension, defineTool, LiveDoc, type AgentChange, type ConversationView, type Harness, type LiveState } from '@earendil-works/pi-durable';
 
 export const subagentName = 'subagent';
 const maxSummary = 4000;
-const workerInstructions = 'You are a temporary worker. Work only on the delegated task. Return a concise summary of results, changes, and blockers. Do not copy raw tool output.';
+const workerInstructions = 'You are a temporary worker, not the orchestrator. Do only the assigned work, and do it yourself. If asked to implement a change, make the change instead of returning only a plan. Do not delegate or coordinate other tasks. Return a concise summary of results, changes, and blockers. Do not copy raw tool output.';
 
-type Activity = { task: string; status: string; detail: string };
+type Activity = { task: string; label?: string; status: string; detail: string };
 
 export function workerActivity(details: unknown) {
   const activity = details as Activity | undefined;
@@ -34,7 +34,7 @@ function progress({ docs, entries }: ConversationView) {
   return toolLines(tools);
 }
 
-export function makeSubagents(getHarness: () => Harness) {
+export function makeSubagents(getHarness: () => Harness, workerModel: () => AgentChange | undefined) {
   return defineExtension({
     name: subagentName,
     tools: [defineTool({
@@ -42,13 +42,17 @@ export function makeSubagents(getHarness: () => Harness) {
       description: 'Run a self-contained task in a fresh worker with the same instructions and tools. Issue one call per task in the same tool round to run independent tasks in parallel. Returns only a short summary.',
       parameters: {
         type: 'object',
-        properties: { task: { type: 'string', minLength: 1, maxLength: 4000, description: 'Task and all context the worker needs' } },
+        properties: {
+          task: { type: 'string', minLength: 1, maxLength: 4000, description: 'Task and all context the worker needs' },
+          label: { type: 'string', minLength: 1, maxLength: 64, description: 'Short title for the task card' },
+        },
         required: ['task'],
         additionalProperties: false,
       } as const,
       replay: 'safe',
       async execute(args, api, ctx) {
-        const { task } = args as { task: string };
+        const { task, label } = args as { task: string; label?: string };
+        const activity = { task, ...(label === undefined ? {} : { label }) };
         const parent = await api.agent(ctx);
         const extensions = parent.extensions.filter(extension => extension.name !== subagentName);
         // Reuse this call's child and submission after a restart.
@@ -57,6 +61,7 @@ export function makeSubagents(getHarness: () => Harness) {
           if (existing) return existing.id;
           const child = await tx.createConversation({ ownership: { kind: 'task', taskId: api.taskId } });
           await configure(tx, child.id, {
+            ...workerModel(),
             extensions,
             instructions: parent.instructions ? `${parent.instructions}\n\n${workerInstructions}` : workerInstructions,
           });
@@ -70,7 +75,7 @@ export function makeSubagents(getHarness: () => Harness) {
           const next = progress(view) || 'Working';
           if (next === detail) return;
           detail = next;
-          await api.details({ task, status: 'running', detail }, ctx);
+          await api.details({ ...activity, status: 'running', detail }, ctx);
         }
         try {
           await update(watch.value);
@@ -90,7 +95,7 @@ export function makeSubagents(getHarness: () => Harness) {
           return {
             output: [{ type: 'text', text: summary }],
             isError: !text,
-            details: { task, status: text ? 'done' : 'failed', detail: tools ? `${tools}\n\n${summary}` : summary },
+            details: { ...activity, status: text ? 'done' : 'failed', detail: tools ? `${tools}\n\n${summary}` : summary },
           };
         } finally {
           await watch.stop();

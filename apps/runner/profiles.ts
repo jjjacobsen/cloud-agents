@@ -1,6 +1,6 @@
-import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
-import { defineDoc, defineExtension, GenerationTask, hook, LiveDoc, type Conversation, type EntryId, type Harness, type LiveState } from '@earendil-works/pi-durable';
-import type { RunnerConfig } from '../../packages/protocol/index.ts';
+import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
+import { configure, defineDoc, defineExtension, LiveDoc, type Agent, type AgentChange, type Conversation, type EntryId, type Harness, type LiveState, type RegistrySnapshot } from '@earendil-works/pi-durable';
+import type { ModelChoice, RunnerConfig } from '../../packages/protocol/index.ts';
 
 const RunProfile = defineDoc<{ first?: EntryId; config?: RunnerConfig }>({
   kind: 'cloud.run-profile',
@@ -12,55 +12,74 @@ const RunProfile = defineDoc<{ first?: EntryId; config?: RunnerConfig }>({
   checkpointWhen: () => true,
 });
 
-export function makeProfile(initialConfig: RunnerConfig) {
-  let next = initialConfig;
-  let active = next;
-  let root: Conversation;
-  let run: LiveState['run'];
-  let saved: { first?: EntryId; config?: RunnerConfig } | undefined;
+type AgentResolver = {
+  resolveAgent(id: Conversation['id'], registry: RegistrySnapshot | undefined, ctx: Context): Promise<Agent>;
+};
 
-  function track(live: Readonly<LiveState>) {
-    // Pi changes taskId between tool rounds, but first stays fixed for the run.
-    if (Boolean(live.run) !== Boolean(run) || live.run?.first !== run?.first) active = next;
-    run = live.run;
+export function makeProfile(initialConfig: RunnerConfig, selectModel: (choice?: ModelChoice) => AgentChange) {
+  function resolve(config: RunnerConfig) {
+    return {
+      config,
+      orchestrator: selectModel(config.orchestrator),
+      worker: config.worker && selectModel(config.worker),
+    };
+  }
+
+  let next = resolve(initialConfig);
+  let active = next;
+  let run: LiveState['run'];
+
+  function pin(root: Conversation, first: EntryId | undefined, profile: typeof active) {
+    return root.commit(async tx => {
+      await configure(tx, root.id, profile.orchestrator);
+      const saved = await tx.doc(RunProfile, root.id);
+      if (first === undefined) delete saved.first;
+      else saved.first = first;
+      saved.config = profile.config;
+    }, context);
   }
 
   return {
     extension: defineExtension({
       name: 'cloud-profile',
-      sections: [{ key: 'cloud-profile', tag: false, render: () => `Your agent name is ${active.name}.\n\n${active.instructions}` }],
-      hooks: [hook(GenerationTask, {
-        async beforeRequest(_request, api, ctx) {
-          if (api.conversationId !== root.id || !run) return undefined;
-          const { first } = run;
-          const config = active;
-          if (saved?.config === config && saved.first === first) return undefined;
-          // Keep the pinned profile if this run resumes after a restart.
-          await root.commit(async tx => {
-            const profile = await tx.doc(RunProfile, root.id);
-            if (first === undefined) delete profile.first;
-            else profile.first = first;
-            profile.config = config;
-          }, ctx);
-          saved = { first, config };
-          return undefined;
-        },
-      })],
+      sections: [{ key: 'cloud-profile', tag: false, render: () => `Your agent name is ${active.config.name}.\n\n${active.config.instructions}` }],
     }),
-    get coding() { return active.coding; },
-    async attach(harness: Harness, conversation: Conversation) {
-      root = conversation;
-      saved = await harness.snapshot(RunProfile, root.id, context);
-      // Observe on the commit line, before Pi schedules the next queued run.
+    get coding() { return active.config.coding; },
+    get worker() { return active.worker; },
+    async attach(harness: Harness, root: Conversation) {
+      let pending: Promise<void> | undefined;
+      // Pi Durable 1.10 has no hook before model selection. Wait for the pin at its agent read,
+      // since a generation can resolve a cached agent while our commit is still publishing.
+      const host = harness as Harness & AgentResolver;
+      const resolveAgent = host.resolveAgent.bind(host);
+      host.resolveAgent = async (id, registry, ctx) => {
+        if (id === root.id) await pending;
+        return resolveAgent(id, registry, ctx);
+      };
+      const saved = await harness.snapshot(RunProfile, root.id, context);
       const observation = (await harness.observeDoc(LiveDoc, root.id, {
-        advance(call) { if (call.kind === 'value') track(call.value); },
+        advance(call) {
+          if (call.kind !== 'value') return;
+          const previous = run;
+          run = call.value.run;
+          // A new generation task can also be the next tool round of the same run.
+          if (Boolean(run) === Boolean(previous) && run?.first === previous?.first) return;
+          active = next;
+          if (!run) return;
+          const { first } = run;
+          const profile = active;
+          // Do not call the Session from its synchronous observer.
+          pending = Promise.resolve().then(() => pin(root, first, profile));
+          void pending.catch(console.error);
+        },
         end() {},
       }, context))!;
-      track(observation.value);
-      if (run && saved?.config && saved.first === run.first) active = saved.config;
+      run = observation.value.run;
+      if (run && saved?.config && saved.first === run.first) active = resolve(saved.config);
+      else if (run) await pin(root, run.first, active);
     },
     configure(config: RunnerConfig) {
-      next = config;
+      next = resolve(config);
       if (!run) active = next;
     },
   };

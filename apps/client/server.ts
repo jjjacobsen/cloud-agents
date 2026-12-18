@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
-import { registerAgent, settings } from './settings.ts';
+import { registerAgent, settings, catalogs, slugFor } from './settings.ts';
 import type { Agent, RunnerConfig, ServerMessage } from '../../packages/protocol/index.ts';
 import { allowed, api, identify, type Device } from './auth.ts';
 
@@ -12,6 +12,8 @@ function asset(name: string) {
 
 const files = new Map([
   ['/', ['text/html', asset('index.html')]],
+  ['/theme.js', ['text/javascript', asset('theme.js')]],
+  ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/style.css', ['text/css', asset('style.css')]],
   ['/app.ts', ['text/javascript', stripTypeScriptTypes(asset('app.ts'))]],
 ]);
@@ -37,15 +39,16 @@ function syncSettings() {
   const data = settings();
   for (const agent of data.agents) {
     const profile = data.profiles.find(item => item.id === agent.profile)!;
-    const { id, name } = agent;
+    const { id, name, orchestrator, worker } = agent;
+    const slug = slugFor(name);
     const entry: Registration = agents.get(id) ?? {
-      info: { id, name, profile: profile.id, coding: profile.coding, status: 'offline' },
+      info: { id, name, slug, profile: profile.id, coding: profile.coding, status: 'offline' },
       latest: offline,
     };
-    Object.assign(entry.info, { name, profile: profile.id, coding: profile.coding });
+    Object.assign(entry.info, { name, slug, profile: profile.id, coding: profile.coding });
     agents.set(id, entry);
     const config: RunnerConfig = {
-      name, coding: profile.coding,
+      name, orchestrator, worker, coding: profile.coding,
       instructions: [data.system, data.global, profile.instructions, agent.instructions].filter(Boolean).join('\n\n'),
     };
     const payload = JSON.stringify({ type: 'configure', config });
@@ -85,7 +88,9 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     });
     return;
   }
-  const file = files.get(req.url!);
+  const path = req.url!.split('?', 1)[0];
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|profiles|agents))\/?$/.test(path);
+  const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
   res.end(file[1]);
@@ -153,6 +158,10 @@ function register(peer: WebSocket, id: string) {
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
+    if (parsed.type === 'catalog') {
+      catalogs.set(id, parsed.catalog);
+      return;
+    }
     if (parsed.type === 'view') {
       entry.latest = message;
       setStatus(parsed.view.status);

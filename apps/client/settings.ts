@@ -2,10 +2,23 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync } from 'node:fs
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Settings } from '../../packages/protocol/index.ts';
+import type { Settings, ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
 
 const system = readFileSync(new URL('../../packages/protocol/system.md', import.meta.url), 'utf8').trim();
 let database: DatabaseSync | undefined;
+export const catalogs = new Map<string, ModelCatalog>();
+
+export function slugFor(name: string) {
+  return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+}
+
+function choice(value: unknown, catalog: ModelCatalog): ModelChoice | undefined {
+  if (value == null) return;
+  const { modelId, thinking } = value as ModelChoice;
+  const model = catalog.models.find(entry => entry.id === modelId);
+  if (!model || (thinking !== '' && !model.levels.includes(thinking))) throw new Error('Unsupported model or thinking level');
+  return { modelId, thinking };
+}
 
 function store() {
   if (database) return database;
@@ -28,12 +41,18 @@ function store() {
     INSERT INTO global_settings VALUES (1, '') ON CONFLICT(id) DO NOTHING;
     INSERT INTO profiles VALUES ('general', 'General', '', 0), ('coding', 'Coding', '', 1) ON CONFLICT(id) DO NOTHING;
   `);
+  if (!db.prepare('PRAGMA table_info(agents)').all().some(row => row.name === 'choices')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN choices TEXT NOT NULL DEFAULT '{}'`);
+  }
   return database = db;
 }
 
 export function registerAgent(id: string): void {
-  const name = id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
-  store().prepare("INSERT INTO agents VALUES (?, ?, 'coding', '') ON CONFLICT(id) DO NOTHING").run(id, name);
+  const names = new Set(settings().agents.map(agent => slugFor(agent.name)));
+  const title = id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
+  let name = title;
+  for (let i = 2; names.has(slugFor(name)); i++) name = `${title} ${i}`;
+  store().prepare("INSERT INTO agents (id, name, profile, instructions) VALUES (?, ?, 'coding', '') ON CONFLICT(id) DO NOTHING").run(id, name);
 }
 
 export function settings(): Settings {
@@ -47,7 +66,9 @@ export function settings(): Settings {
       instructions: row.instructions as string,
       coding: row.coding === 1,
     })),
-    agents: db.prepare('SELECT id, name, profile, instructions FROM agents ORDER BY id').all() as Settings['agents'],
+    agents: db.prepare('SELECT * FROM agents ORDER BY id').all().map(({ choices, ...agent }) => ({
+      ...agent, ...JSON.parse(choices as string), catalog: catalogs.get(agent.id as string),
+    })),
   };
 }
 
@@ -63,11 +84,19 @@ export function updateSettings(body: unknown): Settings {
     if (!result.changes) throw new Error('Unknown profile');
   } else if (scope === 'agent' && typeof id === 'string' && typeof name === 'string' && typeof profile === 'string') {
     const title = name.trim();
-    if (!title) throw new Error('Agent name is required');
+    const slug = slugFor(title);
+    if (!slug || title.length > 64) throw new Error('Use a name with letters or numbers and at most 64 characters');
+    if (settings().agents.some(agent => agent.id !== id && slugFor(agent.name) === slug)) throw new Error('That agent URL is already in use');
     const db = store();
     if (!db.prepare('SELECT 1 FROM profiles WHERE id = ?').get(profile)) throw new Error('Unknown profile');
-    const result = db.prepare('UPDATE agents SET name = ?, profile = ?, instructions = ? WHERE id = ?')
-      .run(title, profile, instructions, id);
+    let choices = null;
+    if ('orchestrator' in body && 'worker' in body) {
+      const catalog = catalogs.get(id);
+      if (!catalog) throw new Error('Reconnect the runner before changing models');
+      choices = JSON.stringify({ orchestrator: choice(body.orchestrator, catalog), worker: choice(body.worker, catalog) });
+    }
+    const result = db.prepare('UPDATE agents SET name = ?, profile = ?, instructions = ?, choices = coalesce(?, choices) WHERE id = ?')
+      .run(title, profile, instructions, choices, id);
     if (!result.changes) throw new Error('Unknown agent');
   } else {
     throw new Error('Invalid settings update');

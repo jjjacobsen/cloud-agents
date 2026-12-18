@@ -1,3 +1,4 @@
+import { renderMarkdown } from './markdown.ts';
 import type { Agent, View, ClientMessage, ServerMessage, Settings } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
@@ -69,7 +70,7 @@ let agents: Agent[] = [];
 let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
 let selected: Agent | undefined;
 let currentDevice: Device | undefined;
-let chatHash = '';
+
 let settingsSection: string | undefined;
 let settings: Settings | undefined;
 let loadingSettings = false;
@@ -81,8 +82,8 @@ let live: WebSocket | undefined;
 let view: View | undefined;
 let outbox = loadOutbox();
 
-function agentHash(agent: Agent) {
-  return `#${encodeURIComponent(agent.id)}`;
+function agentPath(agent: Agent) {
+  return `/c/${encodeURIComponent(agent.slug)}`;
 }
 
 function outboxKey(agent: Agent) {
@@ -102,27 +103,27 @@ function saveOutbox() {
 }
 
 function renderAgents() {
-  const links = new Map(Array.from(agentList.querySelectorAll('a'), link => [link.hash, link]));
+  const links = new Map(Array.from(agentList.querySelectorAll('a'), link => [link.pathname, link]));
   const placeholder = new Option('Agents', '');
   placeholder.disabled = placeholder.hidden = true;
   const options = [placeholder];
   for (const [index, agent] of agents.entries()) {
-    const hash = agentHash(agent);
+    const path = agentPath(agent);
     const state = listState ?? agent.status;
-    const link = links.get(hash) ?? agentLink.content.firstElementChild!.cloneNode(true) as HTMLAnchorElement;
-    link.href = hash;
+    const link = links.get(path) ?? agentLink.content.firstElementChild!.cloneNode(true) as HTMLAnchorElement;
+    link.href = path;
     link.setAttribute('aria-current', String(agent.id === selected?.id));
     link.querySelector('.avatar')!.textContent = agent.name.charAt(0).toUpperCase();
     link.querySelector('strong')!.textContent = agent.name;
     link.querySelector('.agent-status')!.textContent = statusLabels[state];
     link.querySelector<HTMLElement>('.dot')!.dataset.state = state;
     if (agentList.children[index] !== link) agentList.insertBefore(link, agentList.children[index] ?? null);
-    options.push(new Option(`${agent.name} · ${statusLabels[state]}`, hash));
+    options.push(new Option(`${agent.name} · ${statusLabels[state]}`, path));
   }
   while (agentList.childElementCount > agents.length) agentList.lastElementChild!.remove();
   agentSelect.replaceChildren(...options);
   agentSelect.disabled = !agents.length;
-  agentSelect.value = selected ? agentHash(selected) : '';
+  agentSelect.value = selected ? agentPath(selected) : '';
 }
 
 function renderAgent() {
@@ -161,13 +162,13 @@ function renderMessage(message: Message) {
   const avatar = document.createElement('span');
   const content = document.createElement('div');
   const heading = document.createElement('h2');
-  const text = document.createElement('p');
+  const text = document.createElement('div');
   row.className = `message ${message.role}`;
   avatar.className = message.role === 'assistant' ? 'avatar agent-avatar' : 'avatar';
   avatar.setAttribute('aria-hidden', 'true');
   avatar.textContent = { user: 'D', assistant: selected!.name.charAt(0).toUpperCase(), tool: '›_' }[message.role];
   heading.textContent = { user: message.author ?? 'Device', assistant: selected!.name, tool: 'Tool' }[message.role];
-  text.className = 'message-text';
+  text.className = message.role === 'assistant' ? 'message-text markdown' : 'message-text';
   content.className = 'message-content';
   content.append(heading, text);
   row.append(avatar, content);
@@ -176,21 +177,32 @@ function renderMessage(message: Message) {
 
 function updateMessage(row: Element, message: Message, previous?: Message) {
   const text = row.querySelector<HTMLElement>('.message-text')!;
-  if (message.text !== previous?.text) text.textContent = message.text;
-  text.hidden = Boolean(message.activity);
-  const details = row.querySelector('.activity');
-  if (message.role === 'tool' && Boolean(message.activity) !== Boolean(previous?.activity)) {
-    row.querySelector('h2')!.textContent = message.activity ? 'Subagent' : 'Tool';
+  if (message.text !== previous?.text) {
+    if (message.role === 'assistant') renderMarkdown(text, message.text);
+    else text.textContent = message.text;
   }
-  if (!message.activity) {
+  if (message.role !== 'tool') return;
+  const info = message.activity;
+  const details = row.querySelector<HTMLElement>('.activity');
+  row.classList.toggle('worker', Boolean(info));
+  text.hidden = row.querySelector('h2')!.hidden = Boolean(info);
+  if (!info) {
     details?.remove();
     return;
   }
   const activity = details ?? activityTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
-  for (const field of ['task', 'status', 'detail'] as const) {
-    if (message.activity[field] !== previous?.activity?.[field]) {
-      activity.querySelector(`.activity-${field}`)!.textContent = message.activity[field];
-    }
+  if (info.status !== previous?.activity?.status) {
+    activity.dataset.status = info.status;
+    activity.querySelector('.activity-status')!.textContent = info.status;
+    activity.querySelector('.activity-heading')!.textContent = info.status === 'running' ? 'Activity' : 'Result';
+  }
+  if (info.task !== previous?.activity?.task || info.label !== previous?.activity?.label) {
+    const title = info.label ?? info.task.split(/[.\n]/)[0].slice(0, 70);
+    activity.querySelector('.activity-title')!.textContent = 'Subagent · ' + title;
+    renderMarkdown(activity.querySelector<HTMLElement>('.activity-task')!, info.task);
+  }
+  if (info.detail !== previous?.activity?.detail) {
+    renderMarkdown(activity.querySelector<HTMLElement>('.activity-detail')!, info.detail);
   }
   if (!details) row.querySelector('.message-content')!.append(activity);
 }
@@ -303,6 +315,7 @@ function selectAgent(agent: Agent | undefined) {
   selected = agent;
   if (previous?.id === agent?.id) {
     if (previous?.name !== agent?.name) renderAgent();
+    if (agent?.coding !== previous?.coding) git.hidden = !agent?.coding || !view?.git;
     return;
   }
 
@@ -321,7 +334,7 @@ function selectAgent(agent: Agent | undefined) {
   renderAgent();
   renderFeedback();
   if (agent) {
-    renderStatus('connecting');
+    renderStatus(agent.status);
     stopLive = connect(`/live/${encodeURIComponent(agent.id)}`, receiveLive, () => {
       live = undefined;
       renderStatus('reconnecting');
@@ -329,24 +342,24 @@ function selectAgent(agent: Agent | undefined) {
   }
 }
 
-function syncAgents() {
-  if (!settingsSection) {
-    if (!location.hash && agents.length) history.replaceState(null, '', agentHash(agents[0]));
-    chatHash = location.hash;
-  }
-  selectAgent(agents.find(agent => agentHash(agent) === chatHash));
-  if (!selected) renderStatus(listState);
+function syncAgents(navigate = false) {
+  const current = agents.find(agent => agent.id === selected?.id);
+  const requested = agents.find(agent => agentPath(agent) === location.pathname);
+  const next = (navigate ? requested ?? current : current ?? requested) ?? agents[0];
+  selectAgent(next);
+  if (!next) renderStatus(listState);
+  else if (!settingsSection && location.pathname !== agentPath(next)) history.replaceState(null, '', agentPath(next));
+  settingsBack.href = next ? agentPath(next) : '/';
   renderAgents();
 }
 
 function syncRoute() {
-  const section = Array.from(settingsPanels).find(panel => `#settings/${panel.dataset.section}` === location.hash)?.dataset.section;
-  if (section && !currentDevice?.admin) history.replaceState(null, '', chatHash || location.pathname + location.search);
+  const section = Array.from(settingsPanels).find(panel => `/settings/${panel.dataset.section}` === location.pathname)?.dataset.section;
   const previous = settingsSection;
   settingsSection = currentDevice?.admin ? section : undefined;
   sidebar.hidden = conversation.hidden = Boolean(settingsSection);
   settingsPage.hidden = !settingsSection;
-  syncAgents();
+  syncAgents(true);
   if (!settingsSection) {
     if (previous) renderAgent();
     return;
@@ -355,10 +368,9 @@ function syncRoute() {
   document.title = 'Settings · Cloud Agents';
   if (previous === settingsSection) return;
   if (!previous && !savingSettings) clearSettings();
-  settingsBack.href = chatHash || '#';
   for (const panel of settingsPanels) panel.hidden = panel.dataset.section !== settingsSection;
   for (const link of settingsNav) {
-    if (link.hash === location.hash) link.setAttribute('aria-current', 'page');
+    if (link.pathname === location.pathname) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   settingsContent.scrollTop = 0;
@@ -381,8 +393,7 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
 function readPairLink() {
   if (!location.hash.startsWith('#pair=')) return;
   const params = new URLSearchParams(location.hash.slice(1));
-  const returnHash = settingsSection ? `#settings/${settingsSection}` : chatHash;
-  history.replaceState(null, '', returnHash || location.pathname + location.search);
+  history.replaceState(null, '', location.pathname + location.search);
   if (!currentDevice) pairCode.value = params.get('pair')!;
 }
 
@@ -397,7 +408,6 @@ function showPairing(error = '') {
   agents = [];
   listState = 'connecting';
   settingsSection = undefined;
-  chatHash = '';
   selectAgent(undefined);
   renderAgents();
   clearSettings();
@@ -457,6 +467,39 @@ function updatePreview(form: HTMLFormElement) {
   });
 }
 
+function modelFields(form: HTMLFormElement, agent: Settings['agents'][number]) {
+  const catalog = agent.catalog;
+  if (!catalog?.models.length) return;
+  const container = form.querySelector('.model-settings')!;
+  const template = document.querySelector<HTMLTemplateElement>('#model-editor')!;
+  for (const role of ['orchestrator', 'worker'] as const) {
+    const section = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
+    section.querySelector('h3')!.textContent = role === 'worker' ? 'Subagents' : 'Orchestrator';
+    const [model, thinking] = section.querySelectorAll('select');
+    model.name = role;
+    thinking.name = role + 'Thinking';
+    if (role === 'worker') model.add(new Option('Same as orchestrator', ''));
+    for (const option of catalog.models) model.add(new Option(option.id, option.id));
+    model.value = agent[role]?.modelId ?? (role === 'worker' ? '' : catalog.defaultModel);
+    const levels = () => {
+      const supported = catalog.models.find(entry => entry.id === model.value)?.levels ?? [];
+      thinking.replaceChildren(new Option(model.value ? 'Pi default' : 'Same as orchestrator', ''),
+        ...supported.map(level => new Option(level, level)));
+      thinking.disabled = !model.value;
+    };
+    levels();
+    thinking.value = agent[role]?.thinking ?? '';
+    model.addEventListener('change', levels);
+    container.append(section);
+  }
+}
+
+function modelChoices(data: FormData) {
+  if (!data.has('orchestrator')) return {};
+  const choice = (role: string) => data.get(role) ? { modelId: data.get(role), thinking: data.get(role + 'Thinking') } : null;
+  return { orchestrator: choice('orchestrator'), worker: choice('worker') };
+}
+
 async function loadSettings(device: Device) {
   loadingSettings = true;
   settingsStatus.removeAttribute('data-error');
@@ -472,6 +515,13 @@ async function loadSettings(device: Device) {
       const form = profileEditor.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
       form.dataset.id = profile.id;
       form.querySelector('h3')!.textContent = profile.name;
+      const tools = ['Shared and agent instructions', 'Subagents'];
+      if (profile.coding) tools.push('Shell and file tools', 'Git branch and changed files');
+      for (const tool of tools) {
+        const item = document.createElement('li');
+        item.textContent = tool;
+        form.querySelector('.capabilities')!.append(item);
+      }
       form.querySelector('textarea')!.value = profile.instructions;
       return form;
     }));
@@ -486,6 +536,7 @@ async function loadSettings(device: Device) {
       const select = form.querySelector('select')!;
       select.replaceChildren(...next.profiles.map(profile => new Option(profile.name, profile.id)));
       select.value = agent.profile;
+      modelFields(form, agent);
       form.querySelector('textarea')!.value = agent.instructions;
       updatePreview(form);
       return editor;
@@ -602,9 +653,9 @@ settingsPage.addEventListener('submit', async event => {
   const instructions = data.get('instructions');
   const body = scope === 'global' ? { scope, instructions }
     : scope === 'profile' ? { scope, id, instructions }
-    : { scope, id, instructions, name: data.get('name'), profile: data.get('profile') };
+    : { scope, id, instructions, name: data.get('name'), profile: data.get('profile'), ...modelChoices(data) };
   const buttons = settingsPage.querySelectorAll<HTMLButtonElement>('form[data-scope] button');
-  const fields = form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select');
+  const fields = form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input:enabled, textarea:enabled, select:enabled');
   const status = form.querySelector('.save-status')!;
   savingSettings = true;
   for (const field of [...buttons, ...fields]) field.disabled = true;
@@ -711,8 +762,20 @@ composer.addEventListener('submit', event => {
   renderFeedback();
 });
 
-agentSelect.addEventListener('change', () => { location.hash = agentSelect.value; });
-window.addEventListener('hashchange', () => {
+function navigate(path: string) {
+  if (path !== location.pathname) history.pushState(null, '', path);
+  syncRoute();
+}
+
+agentSelect.addEventListener('change', () => navigate(agentSelect.value));
+document.addEventListener('click', event => {
+  if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = (event.target as Element).closest<HTMLAnchorElement>('#agents a, #settings-nav a, #settings-back, #open-settings');
+  if (!link) return;
+  event.preventDefault();
+  navigate(link.pathname);
+});
+window.addEventListener('popstate', () => {
   readPairLink();
   if (currentDevice) syncRoute();
 });

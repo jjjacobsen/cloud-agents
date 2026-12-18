@@ -35,14 +35,22 @@ function connect() {
   const connection = new WebSocket(`${endpoint}/runner/${id}`);
   connection.onerror = event => console.error(event.message);
   socket = connection;
-  connection.onopen = () => send(connection, { type: 'view', view });
+  connection.onopen = () => {
+    send(connection, { type: 'catalog', catalog: session.catalog });
+    send(connection, { type: 'view', view });
+  };
   connection.onclose = () => setTimeout(connect, 1500);
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
     if (message.type === 'configure') {
-      writeFileSync(configPath + '.tmp', JSON.stringify(message.config), { mode: 0o600 });
-      renameSync(configPath + '.tmp', configPath);
-      await session.configure(message.config);
+      try {
+        const refreshed = session.configure(message.config);
+        writeFileSync(configPath + '.tmp', JSON.stringify(message.config), { mode: 0o600 });
+        renameSync(configPath + '.tmp', configPath);
+        await refreshed;
+      } catch (error) {
+        console.error(error);
+      }
       return;
     }
     const { type, id, author, text } = message;

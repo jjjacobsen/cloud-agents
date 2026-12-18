@@ -22,7 +22,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { RunnerConfig, View } from '../../packages/protocol/index.ts';
-import { makeRealModels } from './models.ts';
+import { makeModelSelection, makeRealModels } from './models.ts';
 import { makeProfile } from './profiles.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
@@ -120,9 +120,10 @@ export async function openSession(path: string, publish: (view: View) => void, m
   }
   const model = modelConfig ?? demoModel;
   const models = modelConfig ? await makeRealModels(modelConfig) : makeDemoModels();
+  const { catalog, select } = await makeModelSelection(models, model);
+  const profile = makeProfile(initialConfig, select);
   const registry = createRegistry();
   const coding = codingTools ? (await import('./tools.ts')).makeCodingTools() : undefined;
-  const profile = makeProfile(initialConfig);
   let harness: Harness | undefined;
 
   async function closeHarness() {
@@ -134,7 +135,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
   }
 
   try {
-    const primary = modelConfig ? makeSubagents(() => harness!) : defineExtension({
+    const primary = modelConfig ? makeSubagents(() => harness!, () => profile.worker) : defineExtension({
       name: 'sample',
       tools: [count],
       hooks: [hook(CompactionTask, {
@@ -158,9 +159,9 @@ export async function openSession(path: string, publish: (view: View) => void, m
       }),
     }, context);
 
-    const agent = { model, cwd: coding?.cwd ?? null };
-    const root = await harness.root(context, { agent });
-    await root.configure(agent, context);
+    const cwd = coding?.cwd ?? null;
+    const root = await harness.root(context, { agent: { model, cwd } });
+    await root.configure({ cwd }, context);
     await profile.attach(harness, root);
     const watch = await root.watch(context);
     const transcript = new ConversationTranscript((query, limit, ctx) => root.entries(query, limit, undefined, ctx));
@@ -186,12 +187,13 @@ export async function openSession(path: string, publish: (view: View) => void, m
     harness.resume();
 
     return {
+      catalog,
       async submit(id: string, author: string, text: string) {
         await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);
       },
-      async configure(config: RunnerConfig) {
+      configure(config: RunnerConfig) {
         profile.configure(config);
-        if (current.status !== 'running') await refreshGit();
+        if (current.status !== 'running') return refreshGit();
       },
       async close() {
         try {

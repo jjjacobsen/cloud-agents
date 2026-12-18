@@ -3,8 +3,9 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#171725">
+    <meta name="theme-color" content="#edf0ed">
     <title>Cloud Agents</title>
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css">
     <script type="module" src="/app.ts"></script>
   </head>
@@ -50,7 +51,8 @@
             <span class="dot" id="status-dot" data-state="connecting" aria-hidden="true"></span>
             <span id="status">Connecting</span>
           </div>
-          <a class="secondary" id="open-settings" href="#settings/devices" hidden>Settings</a>
+          <div id="theme-picker"></div>
+          <a class="secondary" id="open-settings" href="/settings/devices" hidden>Settings</a>
         </div>
       </header>
       <div class="timeline" id="timeline">
@@ -86,14 +88,14 @@
     <main class="settings" id="settings" aria-labelledby="settings-title" hidden>
       <aside class="settings-sidebar">
         <header>
-          <a id="settings-back" href="#">← Back to chat</a>
+          <a id="settings-back" href="/">← Back to chat</a>
           <h1 id="settings-title">Settings</h1>
         </header>
         <nav id="settings-nav" aria-label="Settings">
-          <a href="#settings/devices">Devices</a>
-          <a href="#settings/global">Global instructions</a>
-          <a href="#settings/profiles">Profiles</a>
-          <a href="#settings/agents">Agents</a>
+          <a href="/settings/devices">Devices</a>
+          <a href="/settings/global">Global instructions</a>
+          <a href="/settings/profiles">Profiles</a>
+          <a href="/settings/agents">Agents</a>
         </nav>
       </aside>
       <div class="settings-content" id="settings-content">
@@ -142,6 +144,7 @@
           <template id="profile-editor">
             <form class="settings-card" data-scope="profile" method="post">
               <h3></h3>
+              <ul class="capabilities"></ul>
               <label>Instructions<textarea name="instructions" rows="5"></textarea></label>
               <div class="save-actions"><button type="submit">Save</button><p class="save-status" role="status"></p></div>
             </form>
@@ -157,6 +160,7 @@
               <form data-scope="agent" method="post">
                 <label>Display name<input name="name" required></label>
                 <label>Profile<select name="profile" required></select></label>
+                <div class="model-settings"></div>
                 <label>Instructions<textarea name="instructions" rows="5"></textarea></label>
                 <div class="save-actions"><button type="submit">Save</button><p class="save-status" role="status"></p></div>
                 <section class="instruction-preview">
@@ -174,10 +178,24 @@
         </section>
       </div>
     </main>
+    <template id="model-editor">
+      <section>
+        <h3></h3>
+        <div class="model-fields">
+          <label>Model<select></select></label>
+          <label>Thinking<select></select></label>
+        </div>
+      </section>
+    </template>
     <template id="activity-template">
       <details class="activity">
-        <summary><strong class="activity-task"></strong> <span class="activity-status"></span></summary>
-        <p class="activity-detail"></p>
+        <summary><span class="activity-title"></span><span class="activity-status"></span></summary>
+        <div class="activity-body">
+          <h3>Task</h3>
+          <div class="activity-task markdown"></div>
+          <h3 class="activity-heading"></h3>
+          <div class="activity-detail markdown"></div>
+        </div>
       </details>
     </template>
   </body>
