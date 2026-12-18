@@ -1,3 +1,4 @@
+import { userInfo } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
@@ -102,35 +103,59 @@ function makeView({ docs, items }: TranscriptView): View {
   return { status, messages, queue };
 }
 
-export async function openSession(path: string, publish: (view: View) => void, modelConfig?: ModelRef) {
+export async function openSession(path: string, publish: (view: View) => void, modelConfig?: ModelRef, codingTools = false) {
+  if (codingTools) {
+    if (!modelConfig) throw new Error('--coding-tools requires a real model');
+    if (process.platform !== 'linux' || userInfo().username !== 'cloud-runner') {
+      throw new Error('--coding-tools requires the Linux guest cloud-runner account');
+    }
+  }
   const model = modelConfig ?? demoModel;
   const models = modelConfig ? await makeRealModels(modelConfig) : makeDemoModels();
   const registry = createRegistry();
-  registry.install(defineExtension({
-    name: 'sample',
-    tools: [count],
-    hooks: modelConfig ? [] : [hook(CompactionTask, {
-      beforeCompact: ({ messages }) => ({
-        kind: 'summary',
-        summary: `Sample counter session. Earlier tool results: ${messages.filter(message => message.role === 'toolResult').length}.`,
-      }),
-    })],
-  }));
-  const harness = await Harness.open(await openNodeSqliteStorage(path), {
-    models,
-    registry,
-    settings: {
-      afterFailedRun: 'continue',
-      ...(modelConfig ? {} : { compaction: { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 } }),
-    },
-  }, context);
+  const coding = codingTools ? (await import('./tools.ts')).makeCodingTools() : undefined;
+  let harness: Harness | undefined;
+
+  async function closeHarness() {
+    try {
+      await harness?.close(context);
+    } finally {
+      await coding?.connection.close();
+    }
+  }
 
   try {
-    const root = await harness.root(context, { agent: { model } });
+    if (coding) {
+      registry.install(coding.extension);
+      await coding.connection.info();
+    } else {
+      registry.install(defineExtension({
+        name: 'sample',
+        tools: [count],
+        hooks: modelConfig ? [] : [hook(CompactionTask, {
+          beforeCompact: ({ messages }) => ({
+            kind: 'summary',
+            summary: `Sample counter session. Earlier tool results: ${messages.filter(message => message.role === 'toolResult').length}.`,
+          }),
+        })],
+      }));
+    }
+    harness = await Harness.open(await openNodeSqliteStorage(path), {
+      models,
+      registry,
+      ...(coding ? { env: coding.env } : {}),
+      settings: {
+        afterFailedRun: 'continue',
+        ...(modelConfig ? {} : { compaction: { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 } }),
+      },
+    }, context);
+
+    const agent = { model, ...(coding ? { cwd: coding.cwd } : {}) };
+    const root = await harness.root(context, { agent });
     if (modelConfig) {
-      const current = (await root.agent(context)).model;
-      if (current?.provider !== model.provider || current?.modelId !== model.modelId) {
-        await root.configure({ model }, context);
+      const current = await root.agent(context);
+      if (current.model?.provider !== model.provider || current.model?.modelId !== model.modelId || (coding && current.cwd !== coding.cwd)) {
+        await root.configure(agent, context);
       }
     }
     const watch = await root.watch(context);
@@ -151,12 +176,15 @@ export async function openSession(path: string, publish: (view: View) => void, m
         await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);
       },
       async close() {
-        await watch.stop();
-        await harness.close(context);
+        try {
+          await watch.stop();
+        } finally {
+          await closeHarness();
+        }
       },
     };
   } catch (error) {
-    await harness.close(context);
+    await closeHarness();
     throw error;
   }
 }

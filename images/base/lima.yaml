@@ -1,0 +1,28 @@
+minimumLimaVersion: 2.3.0
+vmType: vz
+os: Linux
+arch: aarch64
+cpus: 2
+memory: 3GiB
+disk: 24GiB
+
+# Pin Lima's Ubuntu 24.04 LTS minimal arm64 image. No unpinned fallback.
+images:
+- location: https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261105/ubuntu-24.04-minimal-cloudimg-arm64.img
+  arch: aarch64
+  digest: sha256:3dc8370d923978d4b610fa7964d1b36ba040eefb43198809ca5bc8ac51777b18
+  variant: minimal
+
+# Disable automatic guest port forwarding and Lima guest add-ons.
+plain: true
+mounts: []
+ssh:
+  overVsock: true
+  forwardAgent: false
+  loadDotSSHPubKeys: false
+containerd:
+  system: false
+  user: false
+networkOpts:
+  hostLoopback: false
+propagateProxyEnv: false

@@ -1,0 +1,15 @@
+[Unit]
+Description=Cloud Agents runner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cloud-runner
+WorkingDirectory=/opt/cloud-agents/apps/runner
+ExecStart=/usr/local/bin/node server.ts --coding-tools
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

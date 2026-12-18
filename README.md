@@ -2,7 +2,7 @@
 
 A self-hosted web app for working with Pi agents from a phone or computer. Each agent runs in its own virtual machine and keeps one conversation. People with access can join at any time, send prompts, and follow tool calls and replies together
 
-**Prototype:** One shared conversation with a configurable Pi model and a sample counter tool. No authentication. Use loopback and SSH forwarding only
+**Prototype:** One shared conversation with a configurable Pi model. The standalone runner has a sample counter. The [ARM64 development VM](docs/arm64.md) adds shell and file tools. No browser authentication. Use loopback and SSH forwarding only
 
 [Architecture and build plan](docs/architecture.md)
 
