@@ -1,0 +1,26 @@
+# Local configuration and credentials
+.env
+.env.*
+mise.local.toml
+.mise.local.toml
+*.key
+*.pem
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local runtime data and VM artifacts
+/state/
+/secrets/
+/artifacts/
+*.sqlite*
+*.db
+*.log
+*.qcow2
+*.img
+*.raw
+*.iso
+.DS_Store

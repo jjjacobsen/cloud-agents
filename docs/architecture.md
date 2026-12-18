@@ -1,0 +1,84 @@
+# Architecture
+
+Proposed design. Start with one web client, one agent server per VM, and no central service shared across installations
+
+```text
+Phone or desktop ── HTTPS/WSS ──► Web client ◄── outbound WSS ── Agent VM A
+                                     ▲       ◄── outbound WSS ── Agent VM B
+                                     │
+                              More browsers
+```
+
+The **web client** is a self-hosted web server and browser UI. It pairs devices and agents, routes live messages, and transcribes speech. The **agent server** runs Pi Durable, owns the conversation, and executes tools. If the web client restarts, agents keep working. If an agent goes offline, show its status and disable submission rather than accept work it cannot confirm
+
+## First milestone
+
+Connect two browser windows to one local runner with a harmless sample tool. Bind to loopback only. No real credentials, VM automation, or changes to an existing Pi installation required for the first pass. Use a simulated model for the initial transport check
+
+1. Submit from either window. Both show who sent the prompt, the queue, tool progress, and the same reply
+2. Disconnect one window during a turn. Reconnect and recover the current view without duplicate messages
+3. Restart the web server, then the runner. Confirm that the conversation survives, queued work resumes, and a retried prompt runs once
+4. Force compaction during a long task. Confirm that work continues without another prompt and older messages remain available
+
+Repeat with a real model and an interrupted tool before adding privileged tools. These checks establish what the runtime can recover before we build updates around it
+
+## Monorepo
+
+Create directories as needed. Start with TypeScript and Node.js for the two services. Use mise to pin tools and define tasks
+
+```text
+apps/client/        Browser UI, web server, access checks, voice input
+apps/runner/        Agent server and Pi Durable integration
+packages/protocol/  Versioned messages shared by both services
+images/base/        Linux VM build for arm64, then amd64
+ops/                Host provisioning and release updates
+```
+
+Keep Pi types and storage formats inside the runner. The protocol needs agent status, subscriptions, snapshots, incremental updates, history pages, prompt submission, and acknowledgments. Do not add a separate scheduler, client SDK, or general harness framework yet
+
+## One agent, one conversation
+
+- One runner owns one writable SQLite store on a persistent volume. All devices use the same conversation. No new, reset, or private session controls. For a different audience or task history, create another agent
+- The runner orders submissions and acknowledges them after durable acceptance. Reuse the same request ID on retry. Queue prompts received during a turn as follow-ups. Keep the sending device label with each prompt
+- Use [Pi Durable](https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/README.md) on the server only. Subscribe with `watch()`, send an initial view, then changes. On reconnect, refresh the view and fetch missing transcript pages. Do not assume every transient progress event can be replayed
+- Use automatic background compaction. It summarizes older context without deleting history. Keep durable instructions and domain knowledge outside summaries. Show compaction failures rather than leaving a stalled agent marked as running
+- Reopen the store and call `resume()` after restart. Only mark tools safe to replay if repeating them is safe. If an external action such as sending mail was interrupted, check its outcome before trying again. A durable prompt does not guarantee exactly one external action
+- A future terminal client can use the same runner API through an authenticated connection. Never open a second writer. A separate maintenance shell in the same VM is not a privacy boundary
+
+## Access without accounts
+
+Each installation has its own trust records. No central login, organization directory, or private network required. Before internet access:
+
+1. Bootstrap the owner from the web server console. Pair each agent with a short-lived, single-use code and verify its identity. The VM opens an authenticated outbound connection over TLS. No public VM port is required
+2. Pair a browser by QR code or link. Exchange the invitation for a revocable device credential. Grant access to specific agents, not the whole installation. Keep administration separate from chat. Revocation must close active subscriptions too
+3. Check grants on every history request, subscription, and command. Keep provider keys and tool credentials inside the VM. Never send raw credentials to browsers. Treat prompts, replies, tool output, and audio as sensitive. Keep them out of application logs
+
+**Sharing an agent shares its history and the authority of its tools.** A VM separates agents, not people using the same agent. Give a shared agent only the permissions every participant should have
+
+The web server can see content and, if compromised, could impersonate a device under this design. Use a separate installation for sensitive agents until the runner can independently verify device authorization. Do not give the public web process host administration keys. Keep VM management on a separate operator path
+
+## Interaction and tools
+
+- Show agents and their states in a sidebar: offline, idle, running, waiting for input, or finished. Open directly into the conversation. Render recent messages first and load older history on demand. Measure streaming and scrolling on mobile before considering WebAssembly
+- Make voice input part of the first usable release. Tap to record, stop, transcribe on the web server, then edit and send. Do not post partial transcripts or retain recordings. Measure transcription latency on low-power ARM hardware before selecting the model
+- Start with one minimal ARM64 Linux image on Apple silicon. Build AMD64 from the same recipe. Use mise for Pi, runtimes, and supported CLI tools. Install OS dependencies in the image. Provision credentials, MCP connections, and tool access separately per VM
+- Keep local Pi independent. Do not import a personal configuration repo as a submodule. Port the subagent behavior through a small runner tool: delegate independent work in parallel by default, start with fresh context, return a concise result, and propagate cancellation. Subagents share the VM, not the parent context. Extract shared code only after both integrations need it
+- Start with a browser inside the VM. Later, pair dedicated workers for Android emulators and macOS workers for iOS Simulator. Treat communication between persistent agents as a separate feature with explicit grants and visible messages in both conversations
+
+## Configuration and updates
+
+Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. Each installation owns one shared runtime `AGENTS.md`. Distribute it from one place and load each agent's local `AGENTS.md` after it. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
+
+Target one operator command per installation, later an admin button with a preview and confirmation. A release pins the web client, protocol, runner, Pi Durable, CLI tools, and image digests for each architecture. Build once, not 20 independent upgrades. Pi Durable is experimental, so verify storage compatibility for each release
+
+1. Check protocol compatibility and available backups. Update the web client with support for both current and next runners. If incompatible, schedule a maintenance window
+2. Stop new submissions to one trial agent. Let active work finish at a safe point. If a tool cannot stop safely, report it and wait. Do not force a replay
+3. Stop the writer, snapshot persistent state, replace the image, reattach the data, and reopen the conversation. Verify identity, history, connectivity, and tool health before admitting work
+4. Continue in small batches. Stop on failure and report each agent's version and status. Roll back only with compatible state. Never restore a snapshot over newer work automatically
+
+## Build order
+
+1. Prove the shared conversation and recovery checks locally
+2. Run one ARM64 VM with persistent data. Add device grants and agent pairing before remote access
+3. Add mobile voice input, subagents, shared instructions, and model selection. Verify isolation with a second VM
+4. Exercise an update and rollback across both VMs. Add AMD64 builds, then specialized workers and agent-to-agent messaging as needed
