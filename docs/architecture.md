@@ -86,7 +86,7 @@ The web server can see content and, if compromised, could impersonate a device u
 
 ## Configuration and updates
 
-Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. Each installation owns one shared runtime `AGENTS.md`. Distribute it from one place and load each agent's local `AGENTS.md` after it. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
+Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. The web client combines the release's system instructions with global, profile and agent instructions from its private settings database. Each runner caches its own configuration. Active work keeps the instructions and tools it started with. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
 
 Target one operator command per installation, later an admin button with a preview and confirmation. A release pins the web client, protocol, runner, Pi Durable, CLI tools, and image digests for each architecture. Build once, not 20 independent upgrades. Pi Durable is experimental, so verify storage compatibility for each release
 

@@ -16,11 +16,17 @@ Use Node 24.22.1 through mise. Install dependencies in `apps/client` on the web 
 
 ## Pair a browser
 
-On the web host, run `node apps/client/auth.ts bootstrap`. Enter the one-time code and a device name in the browser within 10 minutes. This first device is an administrator. Use **Devices** to invite other browsers, select agents, or revoke access. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
+On the web host, run `node apps/client/auth.ts bootstrap`. Enter the one-time code and a device name in the browser within 10 minutes. This first device is an administrator. Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
 
 For direct browser access without an SSH tunnel, forward a private HTTPS reverse proxy to **`http://127.0.0.1:4312`**. Preserve the Host header and support WebSocket upgrades. For example, run `tailscale serve --bg http://127.0.0.1:4312` on the web host. Pair at the HTTPS address, not localhost. Browser credentials do not transfer between hosts
 
 Never expose port 4310. It accepts trusted runner connections without authentication. Keep the web host and runner tunnels private
+
+## Configure agents
+
+In **Settings → Agents**, choose a display name and profile. Names do not change IDs, links, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Profile → Agent. Administrators edit the last three layers. Changes apply on the next turn or after an offline runner reconnects
+
+Both profiles can delegate work to temporary subagents with a real model. **Coding** also enables shell and file tools in provisioned VMs. Expand the Git status under the agent name to see changed files when the workspace is a repository. **General** has no shell or file tools. Switching profiles does not erase history
 
 ## Connect a model
 

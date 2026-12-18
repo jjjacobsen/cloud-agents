@@ -8,14 +8,14 @@
     <link rel="stylesheet" href="/style.css">
     <script type="module" src="/app.ts"></script>
   </head>
-  <body>
-    <main class="pair-screen" id="pair-screen" hidden>
+  <body class="pairing">
+    <main class="pair-screen" id="pair-screen">
       <section class="pair-card" aria-labelledby="pair-title">
         <h1 id="pair-title">Pair this device</h1>
         <form id="pair-form" method="post">
           <label>Pairing code<input id="pair-code" required autocomplete="one-time-code" autocapitalize="none" spellcheck="false"></label>
           <label>Device name<input id="pair-name" required autocomplete="off"></label>
-          <button id="pair-submit" type="submit">Pair device</button>
+          <button id="pair-submit" type="submit" disabled>Pair device</button>
           <p class="error" id="pair-error" role="alert"></p>
         </form>
       </section>
@@ -38,13 +38,19 @@
     </aside>
     <main id="conversation" hidden>
       <header class="conversation-header">
-        <h1 id="agent-name">Agents</h1>
+        <div class="chat-title">
+          <h1 id="agent-name">Agents</h1>
+          <details id="git" hidden>
+            <summary></summary>
+            <pre></pre>
+          </details>
+        </div>
         <div class="header-actions">
           <div class="badge" id="badge" role="status">
             <span class="dot" id="status-dot" data-state="connecting" aria-hidden="true"></span>
             <span id="status">Connecting</span>
           </div>
-          <button class="secondary" id="open-devices" type="button" hidden>Devices</button>
+          <a class="secondary" id="open-settings" href="#settings/devices" hidden>Settings</a>
         </div>
       </header>
       <div class="timeline" id="timeline">
@@ -77,39 +83,102 @@
         </form>
       </footer>
     </main>
-    <dialog id="devices" aria-labelledby="devices-title">
-      <header class="panel-header">
-        <h1 id="devices-title">Devices</h1>
-        <form method="dialog"><button class="secondary">Close</button></form>
-      </header>
-      <p class="error" id="devices-error" role="alert"></p>
-      <ul id="device-list"></ul>
-      <template id="device-row">
-        <li>
-          <div><strong class="device-name"></strong><p class="device-access"></p><p class="device-active"></p></div>
-          <button class="secondary revoke" type="button">Revoke</button>
-        </li>
-      </template>
-      <form id="invite-form" method="post">
-        <h2>Invite a device</h2>
-        <label class="choice"><input id="invite-admin" type="checkbox">Admin access</label>
-        <fieldset id="invite-agents">
-          <legend>Agents</legend>
-          <div id="invite-agent-list"></div>
-          <p id="no-invite-agents" hidden>No agents available</p>
-        </fieldset>
-        <button id="invite-submit" type="submit">Create invite</button>
-        <p class="error" id="invite-error" role="alert"></p>
-      </form>
-      <section id="invite-result" hidden>
-        <label for="invite-url">Pairing URL</label>
-        <div class="invite-link">
-          <input id="invite-url" readonly>
-          <button class="secondary" id="copy-invite" type="button">Copy</button>
-        </div>
-        <p id="invite-expires"></p>
-        <canvas id="invite-qr" role="img" aria-label="Pairing QR code" hidden></canvas>
-      </section>
-    </dialog>
+    <main class="settings" id="settings" aria-labelledby="settings-title" hidden>
+      <aside class="settings-sidebar">
+        <header>
+          <a id="settings-back" href="#">← Back to chat</a>
+          <h1 id="settings-title">Settings</h1>
+        </header>
+        <nav id="settings-nav" aria-label="Settings">
+          <a href="#settings/devices">Devices</a>
+          <a href="#settings/global">Global instructions</a>
+          <a href="#settings/profiles">Profiles</a>
+          <a href="#settings/agents">Agents</a>
+        </nav>
+      </aside>
+      <div class="settings-content" id="settings-content">
+        <p class="save-status" id="settings-status" role="status" hidden></p>
+        <section data-section="devices" aria-labelledby="devices-title" hidden>
+          <h2 id="devices-title">Devices</h2>
+          <p class="error" id="devices-error" role="alert"></p>
+          <ul id="device-list"></ul>
+          <template id="device-row">
+            <li>
+              <div><strong class="device-name"></strong><p class="device-access"></p><p class="device-active"></p></div>
+              <button class="secondary revoke" type="button">Revoke</button>
+            </li>
+          </template>
+          <form id="invite-form" method="post">
+            <h3>Invite a device</h3>
+            <label class="choice"><input id="invite-admin" type="checkbox">Admin access</label>
+            <fieldset id="invite-agents">
+              <legend>Agents</legend>
+              <div id="invite-agent-list"></div>
+              <p id="no-invite-agents" hidden>No agents available</p>
+            </fieldset>
+            <button id="invite-submit" type="submit" disabled>Create invite</button>
+            <p class="error" id="invite-error" role="alert"></p>
+          </form>
+          <section id="invite-result" hidden>
+            <label for="invite-url">Pairing URL</label>
+            <div class="invite-link">
+              <input id="invite-url" readonly>
+              <button class="secondary" id="copy-invite" type="button">Copy</button>
+            </div>
+            <p id="invite-expires"></p>
+            <canvas id="invite-qr" role="img" aria-label="Pairing QR code" hidden></canvas>
+          </section>
+        </section>
+        <section data-section="global" aria-labelledby="global-title" hidden>
+          <h2 id="global-title">Global instructions</h2>
+          <form class="settings-card" data-scope="global" method="post" hidden>
+            <label>Instructions for all agents<textarea name="instructions" rows="8"></textarea></label>
+            <div class="save-actions"><button type="submit">Save</button><p class="save-status" role="status"></p></div>
+          </form>
+        </section>
+        <section data-section="profiles" aria-labelledby="profiles-title" hidden>
+          <h2 id="profiles-title">Profiles</h2>
+          <div class="settings-list" id="profile-editors"></div>
+          <template id="profile-editor">
+            <form class="settings-card" data-scope="profile" method="post">
+              <h3></h3>
+              <label>Instructions<textarea name="instructions" rows="5"></textarea></label>
+              <div class="save-actions"><button type="submit">Save</button><p class="save-status" role="status"></p></div>
+            </form>
+          </template>
+        </section>
+        <section data-section="agents" aria-labelledby="agents-title" hidden>
+          <h2 id="agents-title">Agents</h2>
+          <p id="no-settings-agents" hidden>No agents available</p>
+          <div class="settings-list" id="agent-editors"></div>
+          <template id="agent-editor">
+            <details class="settings-card agent-editor">
+              <summary><strong class="editor-name"></strong> <span class="editor-profile"></span></summary>
+              <form data-scope="agent" method="post">
+                <label>Display name<input name="name" required></label>
+                <label>Profile<select name="profile" required></select></label>
+                <label>Instructions<textarea name="instructions" rows="5"></textarea></label>
+                <div class="save-actions"><button type="submit">Save</button><p class="save-status" role="status"></p></div>
+                <section class="instruction-preview">
+                  <h3>Effective instructions</h3>
+                  <ol>
+                    <li><strong>System</strong><p></p></li>
+                    <li><strong>Global</strong><p></p></li>
+                    <li><strong>Profile</strong><p></p></li>
+                    <li><strong>Agent</strong><p></p></li>
+                  </ol>
+                </section>
+              </form>
+            </details>
+          </template>
+        </section>
+      </div>
+    </main>
+    <template id="activity-template">
+      <details class="activity">
+        <summary><strong class="activity-task"></strong> <span class="activity-status"></span></summary>
+        <p class="activity-detail"></p>
+      </details>
+    </template>
   </body>
 </html>

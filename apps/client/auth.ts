@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import { settings, updateSettings } from './settings.ts';
 
 export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 
@@ -107,7 +108,7 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 16_384) {
+    if (size > (req.url === '/api/settings' ? 262_144 : 16_384)) {
       req.resume();
       return fail(res, 413, 'Request body too large');
     }
@@ -125,10 +126,11 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
 const slug = /^(?=[a-z0-9-]{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export async function api(
-  req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string) => void,
+  req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string) => void, sync: () => void,
 ): Promise<void> {
   const path = req.url?.split('?', 1)[0];
-  const method = path === '/api/me' || path === '/api/devices' ? 'GET'
+  const method = path === '/api/settings' && req.method === 'POST' ? 'POST'
+    : path === '/api/settings' || path === '/api/me' || path === '/api/devices' ? 'GET'
     : path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
@@ -144,6 +146,7 @@ export async function api(
       .all().map(toDevice));
   }
 
+  if (path === '/api/settings' && method === 'GET') return json(res, 200, settings());
   const body = await readBody(req, res);
   if (!body) return;
   if (path === '/api/pair') {
@@ -163,6 +166,17 @@ export async function api(
   // A device can be revoked while this request reads its body.
   if (!device || !db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)) {
     return fail(res, 401, 'Pair this device first');
+  }
+  if (path === '/api/settings') {
+    let result;
+    try {
+      result = updateSettings(body);
+    } catch (error) {
+      if (error instanceof Error && !('code' in error)) return fail(res, 400, error.message);
+      throw error;
+    }
+    sync();
+    return json(res, 200, result);
   }
   if (path === '/api/qr') {
     const { url } = body;

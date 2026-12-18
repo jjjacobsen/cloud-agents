@@ -1,7 +1,8 @@
-import type { Agent, View, ClientMessage, ServerMessage } from '../../../packages/protocol/index.ts';
+import type { Agent, View, ClientMessage, ServerMessage, Settings } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 type Submission = Omit<ClientMessage, 'author'>;
+type Message = View['messages'][number];
 
 const pairScreen = document.querySelector<HTMLElement>('#pair-screen')!;
 const pairForm = document.querySelector<HTMLFormElement>('#pair-form')!;
@@ -11,8 +12,19 @@ const pairSubmit = document.querySelector<HTMLButtonElement>('#pair-submit')!;
 const pairError = document.querySelector('#pair-error')!;
 const sidebar = document.querySelector<HTMLElement>('#sidebar')!;
 const conversation = document.querySelector<HTMLElement>('#conversation')!;
-const openDevices = document.querySelector<HTMLButtonElement>('#open-devices')!;
-const devicesDialog = document.querySelector<HTMLDialogElement>('#devices')!;
+const openSettings = document.querySelector<HTMLAnchorElement>('#open-settings')!;
+const settingsPage = document.querySelector<HTMLElement>('#settings')!;
+const settingsBack = document.querySelector<HTMLAnchorElement>('#settings-back')!;
+const settingsNav = settingsPage.querySelectorAll<HTMLAnchorElement>('#settings-nav a');
+const settingsContent = document.querySelector<HTMLElement>('#settings-content')!;
+const settingsPanels = settingsContent.querySelectorAll<HTMLElement>('[data-section]');
+const settingsStatus = document.querySelector<HTMLElement>('#settings-status')!;
+const globalForm = settingsPage.querySelector<HTMLFormElement>('[data-scope="global"]')!;
+const profileEditors = document.querySelector('#profile-editors')!;
+const profileEditor = document.querySelector<HTMLTemplateElement>('#profile-editor')!;
+const agentEditors = document.querySelector('#agent-editors')!;
+const agentEditor = document.querySelector<HTMLTemplateElement>('#agent-editor')!;
+const noSettingsAgents = document.querySelector<HTMLElement>('#no-settings-agents')!;
 const deviceList = document.querySelector('#device-list')!;
 const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
 const devicesError = document.querySelector('#devices-error')!;
@@ -32,6 +44,7 @@ const agentList = document.querySelector('#agents')!;
 const agentLink = document.querySelector<HTMLTemplateElement>('#agent-link')!;
 const agentSelect = document.querySelector<HTMLSelectElement>('#agent-select')!;
 const agentName = document.querySelector('#agent-name')!;
+const git = document.querySelector<HTMLDetailsElement>('#git')!;
 const badge = document.querySelector<HTMLElement>('#badge')!;
 const status = document.querySelector('#status')!;
 const statusDot = document.querySelector<HTMLElement>('#status-dot')!;
@@ -40,6 +53,7 @@ const empty = document.querySelector<HTMLElement>('#empty')!;
 const emptyAvatar = document.querySelector('#empty-avatar')!;
 const emptyName = document.querySelector('#empty-name')!;
 const messages = document.querySelector('#messages')!;
+const activityTemplate = document.querySelector<HTMLTemplateElement>('#activity-template')!;
 const working = document.querySelector<HTMLElement>('#working')!;
 const queue = document.querySelector<HTMLElement>('#queue')!;
 const queueCount = document.querySelector('#queue-count')!;
@@ -55,6 +69,11 @@ let agents: Agent[] = [];
 let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
 let selected: Agent | undefined;
 let currentDevice: Device | undefined;
+let chatHash = '';
+let settingsSection: string | undefined;
+let settings: Settings | undefined;
+let loadingSettings = false;
+let savingSettings = false;
 let creatingInvite = false;
 let stopDirectory: (() => void) | undefined;
 let stopLive: (() => void) | undefined;
@@ -110,7 +129,7 @@ function renderAgent() {
   const name = selected?.name ?? '';
   const initial = name.charAt(0).toUpperCase();
   agentName.textContent = selected ? name : 'Agents';
-  document.title = selected ? `${name} · Cloud Agents` : 'Cloud Agents';
+  if (!settingsSection) document.title = selected ? `${name} · Cloud Agents` : 'Cloud Agents';
   emptyName.textContent = name;
   emptyAvatar.textContent = initial;
   prompt.placeholder = selected ? `Message ${name}…` : 'Message…';
@@ -137,7 +156,7 @@ function renderFeedback() {
   feedback.textContent = outbox.error || (outbox.pending.length ? `Awaiting confirmation (${outbox.pending.length})` : '');
 }
 
-function renderMessage(message: View['messages'][number]) {
+function renderMessage(message: Message) {
   const row = document.createElement('article');
   const avatar = document.createElement('span');
   const content = document.createElement('div');
@@ -148,24 +167,54 @@ function renderMessage(message: View['messages'][number]) {
   avatar.setAttribute('aria-hidden', 'true');
   avatar.textContent = { user: 'D', assistant: selected!.name.charAt(0).toUpperCase(), tool: '›_' }[message.role];
   heading.textContent = { user: message.author ?? 'Device', assistant: selected!.name, tool: 'Tool' }[message.role];
-  text.textContent = message.text;
+  text.className = 'message-text';
   content.className = 'message-content';
   content.append(heading, text);
   row.append(avatar, content);
   return row;
 }
 
+function updateMessage(row: Element, message: Message, previous?: Message) {
+  const text = row.querySelector<HTMLElement>('.message-text')!;
+  if (message.text !== previous?.text) text.textContent = message.text;
+  text.hidden = Boolean(message.activity);
+  const details = row.querySelector('.activity');
+  if (message.role === 'tool' && Boolean(message.activity) !== Boolean(previous?.activity)) {
+    row.querySelector('h2')!.textContent = message.activity ? 'Subagent' : 'Tool';
+  }
+  if (!message.activity) {
+    details?.remove();
+    return;
+  }
+  const activity = details ?? activityTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
+  for (const field of ['task', 'status', 'detail'] as const) {
+    if (message.activity[field] !== previous?.activity?.[field]) {
+      activity.querySelector(`.activity-${field}`)!.textContent = message.activity[field];
+    }
+  }
+  if (!details) row.querySelector('.message-content')!.append(activity);
+}
+
 function renderView(next: View) {
   const atBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
+  git.hidden = !selected?.coding || !next.git;
+  if (next.git) {
+    const { branch, changes } = next.git;
+    git.querySelector('summary')!.textContent = `${branch} · ${changes.length} changed`;
+    git.querySelector('pre')!.textContent = changes.join('\n');
+  }
+  const rows = new Map<string, { message: Message; row: Element }[]>();
+  view?.messages.forEach((message, index) => {
+    const list = rows.get(message.id) ?? [];
+    list.push({ message, row: messages.children[index] });
+    rows.set(message.id, list);
+  });
   for (const [index, message] of next.messages.entries()) {
-    const previous = view?.messages[index];
-    if (previous && previous.id === message.id && previous.role === message.role && previous.author === message.author) {
-      if (previous.text !== message.text) messages.children[index].querySelector('p')!.textContent = message.text;
-    } else {
-      const row = renderMessage(message);
-      if (previous) messages.children[index].replaceWith(row);
-      else messages.append(row);
-    }
+    const previous = rows.get(message.id)?.shift();
+    const reuse = previous && previous.message.role === message.role && previous.message.author === message.author;
+    const row = reuse ? previous.row : renderMessage(message);
+    updateMessage(row, message, reuse ? previous.message : undefined);
+    if (messages.children[index] !== row) messages.insertBefore(row, messages.children[index] ?? null);
   }
   while (messages.childElementCount > next.messages.length) messages.lastElementChild!.remove();
   empty.hidden = next.messages.length > 0 || next.status === 'running';
@@ -261,6 +310,8 @@ function selectAgent(agent: Agent | undefined) {
   stopLive = undefined;
   live = undefined;
   view = undefined;
+  git.open = false;
+  git.hidden = true;
   messages.replaceChildren();
   queuedPrompts.replaceChildren();
   queue.hidden = empty.hidden = true;
@@ -279,10 +330,41 @@ function selectAgent(agent: Agent | undefined) {
 }
 
 function syncAgents() {
-  if (!location.hash && agents.length) history.replaceState(null, '', agentHash(agents[0]));
-  selectAgent(agents.find(agent => agentHash(agent) === location.hash));
+  if (!settingsSection) {
+    if (!location.hash && agents.length) history.replaceState(null, '', agentHash(agents[0]));
+    chatHash = location.hash;
+  }
+  selectAgent(agents.find(agent => agentHash(agent) === chatHash));
   if (!selected) renderStatus(listState);
   renderAgents();
+}
+
+function syncRoute() {
+  const section = Array.from(settingsPanels).find(panel => `#settings/${panel.dataset.section}` === location.hash)?.dataset.section;
+  if (section && !currentDevice?.admin) history.replaceState(null, '', chatHash || location.pathname + location.search);
+  const previous = settingsSection;
+  settingsSection = currentDevice?.admin ? section : undefined;
+  sidebar.hidden = conversation.hidden = Boolean(settingsSection);
+  settingsPage.hidden = !settingsSection;
+  syncAgents();
+  if (!settingsSection) {
+    if (previous) renderAgent();
+    return;
+  }
+
+  document.title = 'Settings · Cloud Agents';
+  if (previous === settingsSection) return;
+  if (!previous && !savingSettings) clearSettings();
+  settingsBack.href = chatHash || '#';
+  for (const panel of settingsPanels) panel.hidden = panel.dataset.section !== settingsSection;
+  for (const link of settingsNav) {
+    if (link.hash === location.hash) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  settingsContent.scrollTop = 0;
+  settingsStatus.hidden = settingsSection === 'devices';
+  if (settingsSection === 'devices') void loadDevices(currentDevice!);
+  else if (!settings && !loadingSettings) void loadSettings(currentDevice!);
 }
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
@@ -299,7 +381,8 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
 function readPairLink() {
   if (!location.hash.startsWith('#pair=')) return;
   const params = new URLSearchParams(location.hash.slice(1));
-  history.replaceState(null, '', selected ? agentHash(selected) : location.pathname + location.search);
+  const returnHash = settingsSection ? `#settings/${settingsSection}` : chatHash;
+  history.replaceState(null, '', returnHash || location.pathname + location.search);
   if (!currentDevice) pairCode.value = params.get('pair')!;
 }
 
@@ -313,8 +396,12 @@ function showPairing(error = '') {
   }
   agents = [];
   listState = 'connecting';
-  syncAgents();
-  devicesDialog.close();
+  settingsSection = undefined;
+  chatHash = '';
+  selectAgent(undefined);
+  renderAgents();
+  clearSettings();
+  loadingSettings = savingSettings = false;
   deviceList.replaceChildren();
   inviteAgentList.replaceChildren();
   inviteError.textContent = '';
@@ -322,11 +409,13 @@ function showPairing(error = '') {
   inviteResult.hidden = true;
   inviteUrl.value = '';
   inviteQr.width = 0;
-  sidebar.hidden = conversation.hidden = openDevices.hidden = true;
+  sidebar.hidden = conversation.hidden = openSettings.hidden = settingsPage.hidden = true;
+  document.body.classList.add('pairing');
+  document.title = 'Cloud Agents';
   device.textContent = '';
   pairError.textContent = error;
-  pairScreen.hidden = false;
-  (pairCode.value ? pairName : pairCode).focus();
+  pairScreen.hidden = pairSubmit.disabled = false;
+  if (matchMedia('(hover: hover) and (pointer: fine)').matches) (pairCode.value ? pairName : pairCode).focus();
 }
 
 function startSession(profile: Device) {
@@ -334,8 +423,9 @@ function startSession(profile: Device) {
   device.textContent = profile.name;
   pairForm.reset();
   pairScreen.hidden = true;
-  sidebar.hidden = conversation.hidden = false;
-  openDevices.hidden = !profile.admin;
+  document.body.classList.remove('pairing');
+  openSettings.hidden = !profile.admin;
+  syncRoute();
   stopDirectory = connect('/agents', data => {
     const message: { type: 'agents'; agents: Agent[] } = JSON.parse(data);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
@@ -343,11 +433,72 @@ function startSession(profile: Device) {
     agents = message.agents;
     listState = undefined;
     syncAgents();
-    if (changed && devicesDialog.open) renderInviteAgents();
+    if (changed && settingsSection === 'devices') renderInviteAgents();
   }, () => {
     listState = 'reconnecting';
     syncAgents();
   });
+}
+
+function clearSettings() {
+  settings = undefined;
+  settingsStatus.textContent = '';
+  globalForm.hidden = noSettingsAgents.hidden = true;
+  profileEditors.replaceChildren();
+  agentEditors.replaceChildren();
+}
+
+function updatePreview(form: HTMLFormElement) {
+  const profileId = form.querySelector('select')!.value;
+  const profile = settings!.profiles.find(entry => entry.id === profileId)!;
+  const layers = [settings!.system, settings!.global, profile.instructions, form.querySelector('textarea')!.value];
+  form.querySelectorAll('.instruction-preview li p').forEach((text, index) => {
+    text.textContent = layers[index] || 'None';
+  });
+}
+
+async function loadSettings(device: Device) {
+  loadingSettings = true;
+  settingsStatus.removeAttribute('data-error');
+  settingsStatus.textContent = 'Loading settings…';
+  try {
+    const next = await api<Settings>('/api/settings');
+    if (currentDevice !== device) return;
+    settings = next;
+    globalForm.querySelector('textarea')!.value = next.global;
+    globalForm.querySelector('.save-status')!.textContent = '';
+    globalForm.hidden = false;
+    profileEditors.replaceChildren(...next.profiles.map(profile => {
+      const form = profileEditor.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
+      form.dataset.id = profile.id;
+      form.querySelector('h3')!.textContent = profile.name;
+      form.querySelector('textarea')!.value = profile.instructions;
+      return form;
+    }));
+    agentEditors.replaceChildren(...next.agents.map(agent => {
+      const editor = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLDetailsElement;
+      const form = editor.querySelector('form')!;
+      editor.open = next.agents.length === 1;
+      form.dataset.id = agent.id;
+      editor.querySelector('.editor-name')!.textContent = agent.name;
+      editor.querySelector('.editor-profile')!.textContent = next.profiles.find(profile => profile.id === agent.profile)!.name;
+      form.querySelector('input')!.value = agent.name;
+      const select = form.querySelector('select')!;
+      select.replaceChildren(...next.profiles.map(profile => new Option(profile.name, profile.id)));
+      select.value = agent.profile;
+      form.querySelector('textarea')!.value = agent.instructions;
+      updatePreview(form);
+      return editor;
+    }));
+    noSettingsAgents.hidden = Boolean(next.agents.length);
+    settingsStatus.textContent = '';
+  } catch (error) {
+    if (currentDevice !== device) return;
+    settingsStatus.setAttribute('data-error', '');
+    settingsStatus.textContent = (error as Error).message;
+  } finally {
+    if (currentDevice === device) loadingSettings = false;
+  }
 }
 
 function renderDevices(devices: Device[], profile: Device) {
@@ -421,17 +572,65 @@ pairForm.addEventListener('submit', async event => {
   }
 });
 
-openDevices.addEventListener('click', async () => {
-  const profile = currentDevice!;
+async function loadDevices(profile: Device) {
   devicesError.textContent = '';
   deviceList.replaceChildren();
   renderInviteAgents();
-  devicesDialog.showModal();
   try {
     const devices = await api<Device[]>('/api/devices');
     if (currentDevice === profile) renderDevices(devices, profile);
   } catch (error) {
     if (currentDevice === profile) devicesError.textContent = (error as Error).message;
+  }
+}
+
+settingsPage.addEventListener('input', event => {
+  const form = (event.target as HTMLElement).closest<HTMLFormElement>('form[data-scope]');
+  if (!form) return;
+  form.querySelector('.save-status')!.textContent = '';
+  if (form.dataset.scope === 'agent') updatePreview(form);
+});
+
+settingsPage.addEventListener('submit', async event => {
+  const form = event.target as HTMLFormElement;
+  const { scope, id } = form.dataset;
+  if (!scope) return;
+  event.preventDefault();
+  const device = currentDevice;
+  if (!device?.admin || savingSettings) return;
+  const data = new FormData(form);
+  const instructions = data.get('instructions');
+  const body = scope === 'global' ? { scope, instructions }
+    : scope === 'profile' ? { scope, id, instructions }
+    : { scope, id, instructions, name: data.get('name'), profile: data.get('profile') };
+  const buttons = settingsPage.querySelectorAll<HTMLButtonElement>('form[data-scope] button');
+  const fields = form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select');
+  const status = form.querySelector('.save-status')!;
+  savingSettings = true;
+  for (const field of [...buttons, ...fields]) field.disabled = true;
+  status.removeAttribute('data-error');
+  status.textContent = 'Saving…';
+  try {
+    const next = await api<Settings>('/api/settings', body);
+    if (currentDevice !== device) return;
+    settings = next;
+    if (scope === 'agent') {
+      const agent = next.agents.find(entry => entry.id === id)!;
+      form.querySelector('input')!.value = agent.name;
+      form.parentElement!.querySelector('.editor-name')!.textContent = agent.name;
+      form.parentElement!.querySelector('.editor-profile')!.textContent = next.profiles.find(profile => profile.id === agent.profile)!.name;
+    }
+    agentEditors.querySelectorAll('form').forEach(updatePreview);
+    status.textContent = 'Saved';
+  } catch (error) {
+    if (currentDevice !== device) return;
+    status.setAttribute('data-error', '');
+    status.textContent = (error as Error).message;
+  } finally {
+    if (currentDevice === device) {
+      for (const field of [...buttons, ...fields]) field.disabled = false;
+      savingSettings = false;
+    }
   }
 });
 
@@ -515,7 +714,7 @@ composer.addEventListener('submit', event => {
 agentSelect.addEventListener('change', () => { location.hash = agentSelect.value; });
 window.addEventListener('hashchange', () => {
   readPairLink();
-  if (currentDevice) syncAgents();
+  if (currentDevice) syncRoute();
 });
 
 readPairLink();
@@ -525,5 +724,5 @@ try {
   else showPairing();
 } catch (error) {
   pairError.textContent = (error as Error).message;
-  pairScreen.hidden = false;
+  pairSubmit.disabled = false;
 }

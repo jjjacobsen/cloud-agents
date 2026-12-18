@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { Agent, ServerMessage } from '../../packages/protocol/index.ts';
+import { registerAgent, settings } from './settings.ts';
+import type { Agent, RunnerConfig, ServerMessage } from '../../packages/protocol/index.ts';
 import { allowed, api, identify, type Device } from './auth.ts';
 
 function asset(name: string) {
@@ -17,7 +18,7 @@ const files = new Map([
 
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
-type Registration = { info: Agent; latest: string; runner?: WebSocket };
+type Registration = { info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string }>();
 
@@ -31,6 +32,32 @@ function publishAgents() {
     if (!client.agent && peer.readyState === WebSocket.OPEN) sendDirectory(peer, client.device);
   }
 }
+
+function syncSettings() {
+  const data = settings();
+  for (const agent of data.agents) {
+    const profile = data.profiles.find(item => item.id === agent.profile)!;
+    const { id, name } = agent;
+    const entry: Registration = agents.get(id) ?? {
+      info: { id, name, profile: profile.id, coding: profile.coding, status: 'offline' },
+      latest: offline,
+    };
+    Object.assign(entry.info, { name, profile: profile.id, coding: profile.coding });
+    agents.set(id, entry);
+    const config: RunnerConfig = {
+      name, coding: profile.coding,
+      instructions: [data.system, data.global, profile.instructions, agent.instructions].filter(Boolean).join('\n\n'),
+    };
+    const payload = JSON.stringify({ type: 'configure', config });
+    if (entry.runner?.readyState === WebSocket.OPEN && entry.config !== payload) {
+      entry.runner.send(payload);
+      entry.config = payload;
+    }
+  }
+  publishAgents();
+}
+
+syncSettings();
 
 function revoke(id: string) {
   for (const [peer, client] of clients) {
@@ -52,7 +79,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
-    api(req, res, identify(req), revoke).catch(error => {
+    api(req, res, identify(req), revoke, syncSettings).catch(error => {
       console.error(error);
       res.writeHead(500).end();
     });
@@ -104,20 +131,14 @@ for (const port of [4310, 4312]) {
 }
 
 function register(peer: WebSocket, id: string) {
-  const known = agents.get(id);
-  const entry: Registration = known ?? {
-    info: {
-      id,
-      name: id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' '),
-      status: 'offline',
-    },
-    latest: offline,
-  };
-  entry.runner = peer;
-  if (!known) {
-    agents.set(id, entry);
-    publishAgents();
+  if (!agents.has(id)) {
+    registerAgent(id);
+    syncSettings();
   }
+  const entry = agents.get(id)!;
+  entry.runner = peer;
+  entry.config = undefined;
+  syncSettings();
 
   function broadcast(message: string) {
     for (const [client, target] of clients) {

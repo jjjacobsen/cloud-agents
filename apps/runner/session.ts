@@ -21,8 +21,10 @@ import {
   type TranscriptView,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { View } from '../../packages/protocol/index.ts';
+import type { RunnerConfig, View } from '../../packages/protocol/index.ts';
 import { makeRealModels } from './models.ts';
+import { makeProfile } from './profiles.ts';
+import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
 export { loadModelConfig } from './models.ts';
 
@@ -79,13 +81,19 @@ function makeView({ docs, items }: TranscriptView): View {
       const text = contentText(message.content);
       if (text) messages.push({ id: `assistant:${entry.byTaskId}`, role: 'assistant', text });
     } else if (message?.role === 'toolResult') {
-      messages.push({ id: `tool:${message.toolCallId}`, role: 'tool', text: `${message.toolName}:\n${contentText(message.content)}` });
+      let activity = message.toolName === subagentName ? workerActivity(message.details) : undefined;
+      if (activity?.status === 'running' && message.isError) {
+        activity = { ...activity, status: 'failed', detail: `${activity.detail}\n\nWorker stopped before returning a summary` };
+      }
+      const text = activity ? 'Subagent' : `${message.toolName}:\n${contentText(message.content)}`;
+      messages.push({ id: `tool:${message.toolCallId}`, role: 'tool', text, ...(activity ? { activity } : {}) });
     }
   }
   for (const tool of live.tools ?? []) {
     if (tool.status !== 'done') {
-      const text = tool.output ? `${tool.name}: ${tool.status}\n${tool.output}` : `${tool.name}: ${tool.status}`;
-      messages.push({ id: `tool:${tool.callId}`, role: 'tool', text });
+      const activity = tool.name === subagentName ? workerActivity(tool.details) : undefined;
+      const text = activity ? 'Subagent' : tool.output ? `${tool.name}: ${tool.status}\n${tool.output}` : `${tool.name}: ${tool.status}`;
+      messages.push({ id: `tool:${tool.callId}`, role: 'tool', text, ...(activity ? { activity } : {}) });
     }
   }
   if (live.run && live.generation?.message) {
@@ -103,7 +111,7 @@ function makeView({ docs, items }: TranscriptView): View {
   return { status, messages, queue };
 }
 
-export async function openSession(path: string, publish: (view: View) => void, modelConfig?: ModelRef, codingTools = false) {
+export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, codingTools: boolean, initialConfig: RunnerConfig) {
   if (codingTools) {
     if (!modelConfig) throw new Error('--coding-tools requires a real model');
     if (process.platform !== 'linux' || userInfo().username !== 'cloud-runner') {
@@ -114,6 +122,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const models = modelConfig ? await makeRealModels(modelConfig) : makeDemoModels();
   const registry = createRegistry();
   const coding = codingTools ? (await import('./tools.ts')).makeCodingTools() : undefined;
+  const profile = makeProfile(initialConfig);
   let harness: Harness | undefined;
 
   async function closeHarness() {
@@ -125,46 +134,51 @@ export async function openSession(path: string, publish: (view: View) => void, m
   }
 
   try {
-    if (coding) {
-      registry.install(coding.extension);
-      await coding.connection.info();
-    } else {
-      registry.install(defineExtension({
-        name: 'sample',
-        tools: [count],
-        hooks: modelConfig ? [] : [hook(CompactionTask, {
-          beforeCompact: ({ messages }) => ({
-            kind: 'summary',
-            summary: `Sample counter session. Earlier tool results: ${messages.filter(message => message.role === 'toolResult').length}.`,
-          }),
-        })],
-      }));
-    }
+    const primary = modelConfig ? makeSubagents(() => harness!) : defineExtension({
+      name: 'sample',
+      tools: [count],
+      hooks: [hook(CompactionTask, {
+        beforeCompact: ({ messages }) => ({
+          kind: 'summary',
+          summary: `Sample counter session. Earlier tool results: ${messages.filter(message => message.role === 'toolResult').length}.`,
+        }),
+      })],
+    });
+    const extensions = [profile.extension, primary];
+    for (const extension of extensions) registry.install(extension);
+    if (coding) registry.install(coding.extension);
     harness = await Harness.open(await openNodeSqliteStorage(path), {
       models,
       registry,
-      ...(coding ? { env: coding.env } : {}),
-      settings: {
+      env: () => profile.coding ? coding?.env() : undefined,
+      settings: () => ({
+        extensions: coding && profile.coding ? [...extensions, coding.extension] : extensions,
         afterFailedRun: 'continue',
         ...(modelConfig ? {} : { compaction: { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 } }),
-      },
+      }),
     }, context);
 
-    const agent = { model, ...(coding ? { cwd: coding.cwd } : {}) };
+    const agent = { model, cwd: coding?.cwd ?? null };
     const root = await harness.root(context, { agent });
-    if (modelConfig) {
-      const current = await root.agent(context);
-      if (current.model?.provider !== model.provider || current.model?.modelId !== model.modelId || (coding && current.cwd !== coding.cwd)) {
-        await root.configure(agent, context);
-      }
-    }
+    await root.configure(agent, context);
+    await profile.attach(harness, root);
     const watch = await root.watch(context);
     const transcript = new ConversationTranscript((query, limit, ctx) => root.entries(query, limit, undefined, ctx));
     let snapshot = transcript.merge(watch.value);
     while (snapshot.items[0]?.kind === 'earlier') snapshot = await transcript.loadEarlier(context);
-    publish(makeView(snapshot));
+    let current = makeView(snapshot);
+    let git: View['git'];
+    async function refreshGit() {
+      git = coding && profile.coding ? await coding.gitStatus() : undefined;
+      publish({ ...current, git });
+    }
+    await refreshGit();
     watch.start(async call => {
-      if (call.kind === 'value') publish(makeView(transcript.merge(call.value)));
+      if (call.kind !== 'value') return;
+      const wasRunning = current.status === 'running';
+      current = makeView(transcript.merge(call.value));
+      publish({ ...current, git });
+      if (wasRunning && current.status !== 'running') await refreshGit();
     });
     void watch.closed.then(end => {
       if (end.kind === 'failed') publish({ ...makeView(transcript.merge(watch.value)), status: 'error' });
@@ -174,6 +188,10 @@ export async function openSession(path: string, publish: (view: View) => void, m
     return {
       async submit(id: string, author: string, text: string) {
         await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);
+      },
+      async configure(config: RunnerConfig) {
+        profile.configure(config);
+        if (current.status !== 'running') await refreshGit();
       },
       async close() {
         try {
