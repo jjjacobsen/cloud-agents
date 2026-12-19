@@ -64,7 +64,9 @@ const composer = document.querySelector<HTMLFormElement>('#composer')!;
 const prompt = document.querySelector<HTMLTextAreaElement>('#prompt')!;
 const send = document.querySelector<HTMLButtonElement>('#send')!;
 const feedback = document.querySelector('#feedback')!;
-const device = document.querySelector('#device')!;
+const editorSwitcher = document.querySelector<HTMLElement>('#editor-switcher')!;
+const preview = document.querySelector<HTMLDialogElement>('.instruction-preview')!;
+preview.querySelector('button')!.addEventListener('click', () => preview.close());
 
 const statusLabels = { idle: 'Idle', running: 'Running', finished: 'Finished', error: 'Error', offline: 'Offline', connecting: 'Connecting', reconnecting: 'Reconnecting' };
 let agents: Agent[] = [];
@@ -408,6 +410,7 @@ function syncAgents(navigate = false) {
 
 function syncRoute() {
   const section = Array.from(settingsPanels).find(panel => `/settings/${panel.dataset.section}` === location.pathname)?.dataset.section;
+  if (preview.open) preview.close();
   const previous = settingsSection;
   settingsSection = currentDevice?.admin ? section : undefined;
   sidebar.hidden = conversation.hidden = Boolean(settingsSection);
@@ -475,7 +478,6 @@ function showPairing(error = '') {
   home.hidden = sidebar.hidden = conversation.hidden = openSettings.hidden = settingsPage.hidden = true;
   document.body.classList.add('pairing');
   document.title = 'Cloud Agents';
-  device.textContent = '';
   pairError.textContent = error;
   pairScreen.hidden = pairSubmit.disabled = false;
   if (matchMedia('(hover: hover) and (pointer: fine)').matches) (pairCode.value ? pairName : pairCode).focus();
@@ -483,7 +485,6 @@ function showPairing(error = '') {
 
 function startSession(profile: Device) {
   currentDevice = profile;
-  device.textContent = profile.name;
   pairForm.reset();
   pairScreen.hidden = true;
   document.body.classList.remove('pairing');
@@ -508,16 +509,28 @@ function clearSettings() {
   settingsStatus.textContent = '';
   globalForm.hidden = noSettingsAgents.hidden = true;
   profileEditors.replaceChildren();
+  editorSwitcher.replaceChildren();
   agentEditors.replaceChildren();
+  preview.close();
+  preview.querySelectorAll('p').forEach(text => { text.textContent = ''; });
 }
 
-function updatePreview(form: HTMLFormElement) {
+function showEditor(id: string) {
+  for (const button of editorSwitcher.querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.value === id));
+  }
+  for (const form of agentEditors.querySelectorAll('form')) form.hidden = form.dataset.id !== id;
+}
+
+function showPreview(form: HTMLFormElement) {
   const profileId = form.querySelector('select')!.value;
   const profile = settings!.profiles.find(entry => entry.id === profileId)!;
   const layers = [settings!.system, settings!.global, profile.instructions, form.querySelector('textarea')!.value];
-  form.querySelectorAll('.instruction-preview li p').forEach((text, index) => {
+  preview.querySelectorAll('li p').forEach((text, index) => {
     text.textContent = layers[index] || 'None';
   });
+  preview.showModal();
+  preview.querySelector('ol')!.scrollTop = 0;
 }
 
 async function loadSettings(device: Device) {
@@ -545,13 +558,17 @@ async function loadSettings(device: Device) {
       form.querySelector('textarea')!.value = profile.instructions;
       return form;
     }));
+    editorSwitcher.replaceChildren(...next.agents.map(agent => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.value = agent.id;
+      button.textContent = agent.name;
+      button.addEventListener('click', () => showEditor(agent.id));
+      return button;
+    }));
     agentEditors.replaceChildren(...next.agents.map(agent => {
-      const editor = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLDetailsElement;
-      const form = editor.querySelector('form')!;
-      editor.open = next.agents.length === 1;
+      const form = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
       form.dataset.id = agent.id;
-      editor.querySelector('.editor-name')!.textContent = agent.name;
-      editor.querySelector('.editor-profile')!.textContent = next.profiles.find(profile => profile.id === agent.profile)!.name;
       form.querySelector('input')!.value = agent.name;
       const select = form.querySelector('select')!;
       select.replaceChildren(...next.profiles.map(profile => new Option(profile.name, profile.id)));
@@ -559,9 +576,10 @@ async function loadSettings(device: Device) {
       enhanceSelect(select);
       modelFields(form, agent);
       form.querySelector('textarea')!.value = agent.instructions;
-      updatePreview(form);
-      return editor;
+      form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
+      return form;
     }));
+    if (next.agents.length) showEditor(selected?.id ?? next.agents[0].id);
     noSettingsAgents.hidden = Boolean(next.agents.length);
     settingsStatus.textContent = '';
   } catch (error) {
@@ -660,7 +678,6 @@ settingsPage.addEventListener('input', event => {
   const form = (event.target as HTMLElement).closest<HTMLFormElement>('form[data-scope]');
   if (!form) return;
   form.querySelector('.save-status')!.textContent = '';
-  if (form.dataset.scope === 'agent') updatePreview(form);
 });
 
 settingsPage.addEventListener('submit', async event => {
@@ -689,10 +706,9 @@ settingsPage.addEventListener('submit', async event => {
     if (scope === 'agent') {
       const agent = next.agents.find(entry => entry.id === id)!;
       form.querySelector('input')!.value = agent.name;
-      form.parentElement!.querySelector('.editor-name')!.textContent = agent.name;
-      form.parentElement!.querySelector('.editor-profile')!.textContent = next.profiles.find(profile => profile.id === agent.profile)!.name;
+      const button = Array.from(editorSwitcher.querySelectorAll('button')).find(item => item.value === id)!;
+      button.textContent = agent.name;
     }
-    agentEditors.querySelectorAll('form').forEach(updatePreview);
     status.textContent = 'Saved';
   } catch (error) {
     if (currentDevice !== device) return;

@@ -214,7 +214,7 @@ main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .activity[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
 .activity > summary:hover { background: var(--subtle); }
 .activity-title { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
-.activity-status, .editor-profile {
+.activity-status {
   display: inline-block;
   padding: 1px 7px;
   border: 1px solid var(--line);
@@ -231,8 +231,6 @@ main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .activity-body { padding: 10px 12px 12px; border-top: 1px solid var(--line); font-size: 13px; }
 .activity-body > h3 { margin-bottom: 4px; color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
 .activity-body > .activity-task + h3 { margin-top: 12px; }
-.agent-editor summary { cursor: pointer; overflow-wrap: anywhere; }
-.editor-profile { margin-left: 5px; }
 
 .markdown { min-width: 0; overflow-wrap: anywhere; }
 .markdown :where(h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, table, hr) { margin: 0; }
@@ -324,10 +322,11 @@ button svg { width: 17px; }
 button:hover:not(:disabled) { background: var(--accent-hover); }
 button:disabled { background: var(--hover); color: var(--muted); cursor: default; }
 .composer-meta { padding: 4px 3px 0; color: var(--muted); font-size: 12px; }
-.composer-stats, .composer-status, #workspace { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
+.composer-stats, #workspace { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
 .composer-stats, #workspace { font-family: var(--mono); }
 #directory:empty, #context:empty, #model-info:empty { display: none; }
-#model-info, #device { margin-inline-start: auto; }
+#feedback:empty { display: none; }
+#model-info { margin-inline-start: auto; }
 #model-info { overflow-wrap: anywhere; }
 #context[data-warning="true"] { color: var(--warning); }
 #git { max-width: 100%; overflow-wrap: anywhere; }
@@ -335,7 +334,7 @@ button:disabled { background: var(--hover); color: var(--muted); cursor: default
 #git summary { cursor: pointer; }
 #git pre { max-height: 24dvh; overflow: auto; margin: 3px 0; white-space: pre-wrap; }
 #feedback[data-error], .error, .save-status[data-error] { color: var(--error); overflow-wrap: anywhere; }
-#directory, #device { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#directory { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .secondary:not(:disabled) { border: 1px solid var(--line); background: var(--surface); color: var(--accent); }
 .secondary:hover:not(:disabled) { background: var(--subtle); }
@@ -398,7 +397,7 @@ body.pairing { display: block; height: auto; }
   border-radius: 10px;
   background: var(--surface);
 }
-form.settings-card, .agent-editor form { display: grid; gap: 12px; }
+form.settings-card { display: grid; gap: 12px; }
 .settings-card h3 { font-size: 16px; overflow-wrap: anywhere; }
 .settings-card label { display: grid; gap: 4px; min-width: 0; }
 .settings-card textarea { resize: vertical; }
@@ -407,12 +406,43 @@ form.settings-card, .agent-editor form { display: grid; gap: 12px; }
 .model-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px 12px; }
 .capabilities { display: grid; gap: 2px; margin: 0; padding-inline-start: 1.25em; color: var(--muted); font-size: 13px; }
 .capabilities li::marker { color: var(--accent); }
-.agent-editor form { margin-top: 14px; }
-.save-actions { display: flex; align-items: center; gap: 10px; }
+#editor-switcher {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--line);
+}
+#editor-switcher button {
+  flex: none;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+}
+#editor-switcher button:focus-visible { outline-offset: -3px; }
+#editor-switcher button:hover { background: var(--hover); }
+#editor-switcher button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+form.agent-editor { border: 0; padding: 20px 0; background: transparent; gap: 18px; }
+.save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.preview-button { margin-left: auto; }
 .save-status { color: var(--muted); font-size: 13px; }
 #settings-status { margin-bottom: 14px; }
-.instruction-preview { min-width: 0; padding-top: 14px; border-top: 1px solid var(--line); }
-.instruction-preview ol { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 24px; }
+.instruction-preview {
+  width: min(760px, 94vw);
+  max-height: 86dvh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+.instruction-preview[open] { display: flex; flex-direction: column; }
+.instruction-preview::backdrop { background: rgb(0 0 0 / 45%); }
+.instruction-preview header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+.instruction-preview ol { overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 16px 18px 16px 40px; }
+.instruction-preview li + li { margin-top: 12px; }
 .instruction-preview li { padding: 8px 10px; border-radius: 8px; background: var(--subtle); }
 .instruction-preview li::marker { color: var(--accent); font-weight: 700; }
 .instruction-preview p { margin-top: 2px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }

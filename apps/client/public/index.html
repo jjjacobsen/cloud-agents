@@ -112,11 +112,8 @@
             </div>
             <div class="composer-stats">
               <span id="context"></span>
-              <span id="model-info"></span>
-            </div>
-            <div class="composer-status">
               <span id="feedback" role="status"></span>
-              <span id="device"></span>
+              <span id="model-info"></span>
             </div>
           </div>
         </form>
@@ -190,28 +187,35 @@
         <section data-section="agents" aria-labelledby="agents-title" hidden>
           <h2 id="agents-title">Agents</h2>
           <p id="no-settings-agents" hidden>No agents available</p>
-          <div class="settings-list" id="agent-editors"></div>
+          <div id="editor-switcher" role="group" aria-label="Choose agent"></div>
+          <div id="agent-editors"></div>
           <template id="agent-editor">
-            <details class="settings-card agent-editor">
-              <summary><strong class="editor-name"></strong> <span class="editor-profile"></span></summary>
-              <form data-scope="agent" method="post">
-                <label>Display name<input name="name" required></label>
+            <form class="settings-card agent-editor" data-scope="agent" method="post">
+              <div class="model-fields">
+                <label>Display name<input name="name" required maxlength="64"></label>
                 <label>Profile<select name="profile" required></select></label>
-                <div class="model-settings"></div>
-                <label>Instructions<textarea name="instructions" rows="5"></textarea></label>
-                <div class="save-actions"><button type="submit">Save</button><p class="save-status" role="status"></p></div>
-                <section class="instruction-preview">
-                  <h3>Effective instructions</h3>
-                  <ol>
-                    <li><strong>System</strong><p></p></li>
-                    <li><strong>Global</strong><p></p></li>
-                    <li><strong>Profile</strong><p></p></li>
-                    <li><strong>Agent</strong><p></p></li>
-                  </ol>
-                </section>
-              </form>
-            </details>
+              </div>
+              <div class="model-settings"></div>
+              <label>Agent instructions<textarea name="instructions" rows="5"></textarea></label>
+              <div class="save-actions">
+                <button type="submit">Save</button>
+                <p class="save-status" role="status"></p>
+                <button type="button" class="secondary preview-button">Effective instructions</button>
+              </div>
+            </form>
           </template>
+          <dialog class="instruction-preview" aria-labelledby="preview-title">
+            <header>
+              <h3 id="preview-title">Effective instructions</h3>
+              <button type="button" class="secondary" autofocus>Close</button>
+            </header>
+            <ol>
+              <li><strong>System</strong><p></p></li>
+              <li><strong>Global</strong><p></p></li>
+              <li><strong>Profile</strong><p></p></li>
+              <li><strong>Agent</strong><p></p></li>
+            </ol>
+          </dialog>
         </section>
       </div>
     </main>
