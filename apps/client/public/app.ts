@@ -61,6 +61,7 @@ const activityTemplate = document.querySelector<HTMLTemplateElement>('#activity-
 const queue = document.querySelector<HTMLElement>('#queue')!;
 const queueCount = document.querySelector('#queue-count')!;
 const queuedPrompts = document.querySelector('#queued-prompts')!;
+const typing = document.querySelector('#typing')!;
 const composer = document.querySelector<HTMLFormElement>('#composer')!;
 const prompt = document.querySelector<HTMLTextAreaElement>('#prompt')!;
 const send = document.querySelector<HTMLButtonElement>('#send')!;
@@ -367,9 +368,37 @@ function connect(path: string, receive: (data: string, socket: WebSocket) => voi
   };
 }
 
+let lastTyping = -Infinity;
+let typingTimeout: number | undefined;
+
+function stopTyping() {
+  clearTimeout(typingTimeout);
+  if (lastTyping !== -Infinity && live?.readyState === WebSocket.OPEN) {
+    live.send(JSON.stringify({ type: 'typing', active: false }));
+  }
+  lastTyping = -Infinity;
+}
+
+function updateTyping() {
+  if (!prompt.value.trim() || live?.readyState !== WebSocket.OPEN) return stopTyping();
+  const now = performance.now();
+  if (now - lastTyping > 2000) {
+    live.send(JSON.stringify({ type: 'typing', active: true }));
+    lastTyping = now;
+  }
+  clearTimeout(typingTimeout);
+  typingTimeout = window.setTimeout(stopTyping, 4000);
+}
+
 function receiveLive(data: string, socket: WebSocket) {
-  const message: ServerMessage = JSON.parse(data);
+  const message: ServerMessage | { type: 'typing'; names: string[] } = JSON.parse(data);
   switch (message.type) {
+    case 'typing': {
+      const names = message.names;
+      typing.textContent = !names.length ? '' : names.length === 1 ? `${names[0]} is typing…`
+        : names.length === 2 ? `${names[0]} and ${names[1]} are typing…` : `${names.length} devices are typing…`;
+      break;
+    }
     case 'view': {
       const retry = !live;
       live = socket;
@@ -409,6 +438,8 @@ function selectAgent(agent: Agent | undefined) {
   }
 
   voice.cancel();
+  stopTyping();
+  typing.textContent = '';
   stopLive?.();
   stopLive = undefined;
   live = undefined;
@@ -432,6 +463,8 @@ function selectAgent(agent: Agent | undefined) {
     updateSend();
     stopLive = connect(`/live/${encodeURIComponent(agent.id)}`, receiveLive, () => {
       live = undefined;
+      stopTyping();
+      typing.textContent = '';
       updateSend();
     });
   }
@@ -457,7 +490,10 @@ function syncRoute() {
   if (preview.open) preview.close();
   const previous = settingsSection;
   settingsSection = (currentDevice?.admin || section === 'voice') ? section : undefined;
-  if (settingsSection) voice.cancel();
+  if (settingsSection) {
+    voice.cancel();
+    stopTyping();
+  }
   sidebar.hidden = conversation.hidden = Boolean(settingsSection);
   settingsPage.hidden = !settingsSection;
   syncAgents(true);
@@ -824,7 +860,11 @@ copyInvite.addEventListener('click', async () => {
   }
 });
 
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopTyping();
+});
 prompt.addEventListener('input', () => {
+  updateTyping();
   resizePrompt();
   saveOutbox();
   updateSend();
@@ -839,6 +879,7 @@ composer.addEventListener('submit', event => {
   const text = prompt.value.trim();
   if (voiceBusy || live?.readyState !== WebSocket.OPEN || !text) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text };
+  stopTyping();
   outbox.pending.push(request);
   prompt.value = '';
   resizePrompt();

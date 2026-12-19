@@ -17,7 +17,7 @@ const sampleRate = 16000;
 const maxSeconds = 10 * 60;
 let available: boolean | undefined;
 let download: Promise<void> | undefined;
-let model: VoiceModel | undefined;
+let loading: Promise<VoiceModel> | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
 
 function hasVoiceTools() {
@@ -108,18 +108,44 @@ function decode(audio: Buffer, signal: AbortSignal) {
   });
 }
 
+async function loadModel() {
+  const { TranscribeModel } = await import('transcribe-cpp');
+  return TranscribeModel.load(modelPath, { backend: 'cpu' });
+}
+
+function releaseLater(model: VoiceModel) {
+  clearTimeout(idle);
+  idle = setTimeout(() => {
+    loading = undefined;
+    model.dispose();
+  }, 3 * 60_000).unref();
+}
+
+export async function prepareVoice() {
+  if (loading) {
+    idle?.refresh();
+    return loading;
+  }
+  loading = loadModel();
+  try {
+    releaseLater(await loading);
+    return loading;
+  } catch (error) {
+    loading = undefined;
+    throw error;
+  }
+}
+
 export async function transcribe(audio: Buffer, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
   if (voiceState() !== 'ready') throw new Error('Voice is not ready');
   if (!audio.length) throw new Error('Audio is empty');
   const pcm = await decode(audio, signal);
   signal.throwIfAborted();
+  const model = await prepareVoice();
   clearTimeout(idle);
+  idle = undefined;
   try {
-    if (!model) {
-      const { TranscribeModel } = await import('transcribe-cpp');
-      model = await TranscribeModel.load(modelPath, { backend: 'cpu' });
-    }
     signal.throwIfAborted();
     const result = await model.transcribe(pcm, { language: 'en', timestamps: 'none', signal }).catch(() => {
       // Native errors can include a partial transcript.
@@ -130,10 +156,6 @@ export async function transcribe(audio: Buffer, signal: AbortSignal): Promise<st
     if (result.aborted || result.truncated) throw new Error('Voice transcription did not finish');
     return result.text.trim();
   } finally {
-    const warm = model;
-    if (warm) idle = setTimeout(() => {
-      model = undefined;
-      warm.dispose();
-    }, 3 * 60_000).unref();
+    releaseLater(model);
   }
 }

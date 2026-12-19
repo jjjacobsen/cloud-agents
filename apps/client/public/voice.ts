@@ -51,7 +51,7 @@ function voiceButton() {
 }
 
 async function checkModel(signal: AbortSignal) {
-  const response = await fetch('/api/voice', { credentials: 'same-origin', signal });
+  const response = await fetch('/api/voice/prepare', { method: 'POST', credentials: 'same-origin', signal });
   if (!response.ok) throw new Error('Could not check the voice model');
   const { state } = await response.json();
   if (state === 'ready') return;
@@ -81,17 +81,21 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   const toggle = voiceButton();
   const discard = voiceButton();
   icon(discard, 'cancel', 'Discard recording');
+  const activity = document.createElement('div');
+  activity.className = 'voice-activity';
   const wave = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   wave.setAttribute('viewBox', '0 0 180 16');
+  wave.setAttribute('preserveAspectRatio', 'none');
   wave.setAttribute('aria-hidden', 'true');
   wave.classList.add('voice-wave');
   const bars = document.createElementNS(wave.namespaceURI, 'path');
   wave.append(bars);
-  send.before(wave, discard, toggle);
+  activity.append(discard, wave);
+  send.before(activity, toggle);
   const status = document.createElement('p');
   status.className = 'voice-status';
   status.setAttribute('role', 'status');
-  send.parentElement!.after(status);
+  send.after(status);
 
   let active: Capture | undefined;
   let stage: Stage;
@@ -99,13 +103,13 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   function show(stageNext: Stage) {
     stage = stageNext;
     toggle.dataset.stage = stage;
-    discard.hidden = stage !== 'recording';
-    wave.classList.toggle('active', stage === 'recording');
     if (stage === 'recording') icon(toggle, 'stop', 'Stop recording');
     else if (stage === 'idle') icon(toggle, 'mic', 'Record voice');
     else icon(toggle, 'cancel', stage === 'opening' ? 'Cancel microphone request' : 'Cancel transcription');
+    if (stage !== 'recording' && document.activeElement === discard) toggle.focus({ preventScroll: true });
+    activity.hidden = stage !== 'recording';
     status.removeAttribute('data-error');
-    status.textContent = stage === 'opening' ? 'Opening microphone…' : stage === 'transcribing' ? 'Transcribing…' : '';
+    status.textContent = { idle: '', opening: 'Opening microphone…', recording: 'Recording…', transcribing: 'Transcribing…' }[stage];
   }
 
   function cancel() {
@@ -172,7 +176,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
         const cursor = prompt.selectionEnd;
         const before = /\S/.test(prompt.value.charAt(cursor - 1)) && /\S/.test(result.text.charAt(0)) ? ' ' : '';
         const after = /\S/.test(prompt.value.charAt(cursor)) && /\S/.test(result.text.slice(-1)) ? ' ' : '';
-        prompt.setRangeText(before + result.text + after, cursor, cursor, 'end');
+        prompt.setRangeText(before + result.text + after, cursor, cursor, prompt.selectionStart === cursor ? 'end' : 'preserve');
         prompt.dispatchEvent(new Event('input', { bubbles: true }));
         if (matchMedia('(pointer: fine)').matches) prompt.focus({ preventScroll: true });
       }
@@ -200,7 +204,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       const device = getVoiceDevice();
       if (typeof AudioContext !== 'undefined') capture.audio = new AudioContext();
       // Start the microphone request in the gesture, but wait for the model before recording.
-      const media = navigator.mediaDevices.getUserMedia({ audio: device ? { deviceId: { exact: device } } : true }).then(stream => {
+      const media = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, deviceId: device ? { exact: device } : undefined } }).then(stream => {
         if (active === capture) capture.stream = stream;
         else stopTracks(stream);
         return stream;
@@ -214,7 +218,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       const [stream] = await Promise.all([media, checkModel(capture.controller.signal)]);
       if (active !== capture) return;
       const format = formats.find(type => MediaRecorder.isTypeSupported(type));
-      const recorder = capture.recorder = new MediaRecorder(stream, format ? { mimeType: format } : undefined);
+      const recorder = capture.recorder = new MediaRecorder(stream, { mimeType: format ?? '', audioBitsPerSecond: 48000 });
       const chunks: Blob[] = [];
       let bytes = 0;
       const { signal } = capture.controller;
@@ -241,6 +245,11 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   }
 
   show('idle');
+  for (const button of [toggle, discard]) {
+    button.addEventListener('pointerdown', event => {
+      if (document.activeElement === prompt) event.preventDefault();
+    });
+  }
   toggle.addEventListener('click', activate);
   discard.addEventListener('click', cancel);
   document.addEventListener('keydown', event => {

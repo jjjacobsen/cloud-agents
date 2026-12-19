@@ -29,6 +29,29 @@ type Registration = { info: Agent; latest: string; runner?: WebSocket; config?: 
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string }>();
 
+// Typing is per live connection. Never send drafts or presence to a runner.
+const typing = new Map<WebSocket, NodeJS.Timeout>();
+
+function showTyping(peer: WebSocket, agent: string, device: Device) {
+  const others = new Map<string, string>();
+  for (const socket of typing.keys()) {
+    const client = clients.get(socket);
+    if (client?.agent === agent && client.device.id !== device.id) others.set(client.device.id, client.device.name);
+  }
+  peer.send(JSON.stringify({ type: 'typing', names: [...others.values()] }));
+}
+
+function setTyping(peer: WebSocket, agent: string, active: boolean) {
+  const timer = typing.get(peer);
+  clearTimeout(timer);
+  if (active) typing.set(peer, setTimeout(() => setTyping(peer, agent, false), 6000));
+  else typing.delete(peer);
+  if (Boolean(timer) === active) return;
+  for (const [socket, client] of clients) {
+    if (client.agent === agent && socket.readyState === WebSocket.OPEN) showTyping(socket, agent, client.device);
+  }
+}
+
 const authorizations = new Map<string, { peer: WebSocket; runner: WebSocket }>();
 
 function authorize(peer: WebSocket, runner: WebSocket | undefined) {
@@ -156,6 +179,8 @@ for (const port of [4310, 4312]) {
       if (route === 'authorize') return authorize(peer, agents.get(id)?.runner);
       if (list) return sendDirectory(peer, device);
       peer.send(agents.get(id)?.latest ?? offline);
+      if (typing.size) showTyping(peer, id, device);
+      peer.on('close', () => setTyping(peer, id, false));
       peer.on('message', data => {
         if (!clients.has(peer)) return;
         let request;
@@ -164,7 +189,9 @@ for (const port of [4310, 4312]) {
         } catch {
           return peer.close(1007);
         }
+        if (request?.type === 'typing') return setTyping(peer, id, request.active === true);
         if (request?.type !== 'submit') return peer.close(1008);
+        setTyping(peer, id, false);
         const target = agents.get(id)?.runner;
         if (target?.readyState === WebSocket.OPEN) {
           target.send(JSON.stringify({ ...request, author: device.name }));

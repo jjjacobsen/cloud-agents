@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
-import { downloadVoice, transcribe, voiceState } from './voice.ts';
+import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
 import { settings, updateSettings } from './settings.ts';
 
 export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
@@ -132,6 +132,11 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
   if (!device) return fail(res, 401, 'Pair this device first');
   if (req.url === '/api/voice' && req.method === 'GET') return json(res, 200, { state: voiceState() });
   if (req.method !== 'POST') return fail(res, 405, 'Method not allowed');
+  if (req.url === '/api/voice/prepare') {
+    const state = voiceState();
+    if (state === 'ready') void prepareVoice().catch(() => console.error('Could not preload the voice model'));
+    return json(res, 200, { state });
+  }
   if (req.url === '/api/voice/download') {
     if (!device.admin) return fail(res, 403, 'Admin access required');
     try {
@@ -147,6 +152,7 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
   if (transcribing) return fail(res, 409, 'Another recording is being transcribed');
   const controller = new AbortController();
   res.once('close', () => controller.abort());
+  const started = performance.now();
   transcribing = true;
   try {
     const chunks: Buffer[] = [];
@@ -160,7 +166,9 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
       chunks.push(chunk);
     }
     if (!identify(req)) return fail(res, 401, 'Pair this device first');
+    const received = performance.now();
     const text = await transcribe(Buffer.concat(chunks), controller.signal);
+    res.setHeader('Server-Timing', `upload;dur=${Math.round(received - started)}, transcribe;dur=${Math.round(performance.now() - received)}`);
     json(res, 200, { text });
   } catch {
     if (!controller.signal.aborted) fail(res, 422, 'Could not transcribe this recording');
