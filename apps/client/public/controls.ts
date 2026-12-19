@@ -13,12 +13,13 @@ export function enhanceSelect(select: HTMLSelectElement) {
 
   const id = `select-control-${++nextId}`;
   const labels = Array.from(select.labels ?? []);
-  const parent = select.parentElement;
-  if (parent instanceof HTMLLabelElement && labels.includes(parent)) {
+  const parentLabel = select.closest('label');
+  if (parentLabel) {
+    if (!labels.includes(parentLabel)) labels.push(parentLabel);
     const field = document.createElement('span');
     field.className = 'select-field';
-    parent.before(field);
-    field.append(parent, select);
+    parentLabel.before(field);
+    field.append(parentLabel, select);
   }
 
   const control = document.createElement('span');
@@ -69,9 +70,7 @@ export function enhanceSelect(select: HTMLSelectElement) {
   popup.append(search, list, empty);
   control.append(trigger, popup);
   select.after(control);
-  select.classList.add('select-native');
-  select.tabIndex = -1;
-  select.setAttribute('aria-hidden', 'true');
+  select.hidden = true;
 
   const viewport = window.visualViewport;
   const isOpen = () => popup.matches(':popover-open');
@@ -146,7 +145,10 @@ export function enhanceSelect(select: HTMLSelectElement) {
   refresh();
   new MutationObserver(refresh).observe(select, { attributeFilter: ['disabled'] });
   select.addEventListener('change', refresh);
-  select.addEventListener('focus', () => trigger.focus());
+  select.addEventListener('invalid', event => {
+    event.preventDefault();
+    trigger.focus();
+  });
 
   function open() {
     if (select.matches(':disabled') || isOpen()) return;
@@ -321,11 +323,15 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   const section = document.createElement('details');
   const heading = document.createElement('summary');
   const fields = document.createElement('div');
+  const apiKeys = document.createElement('div');
+  const codexId = 'openai-codex';
   section.className = 'provider-login';
+  section.open = true;
   heading.textContent = 'Provider connections';
   fields.className = 'provider-login-fields';
+  apiKeys.className = 'provider-login-api';
   section.append(heading, fields);
-  const select = selectField('Provider account', '', fields);
+  const select = selectField('API key provider', '', apiKeys);
   const keyField = document.createElement('div');
   const keyLabel = document.createElement('label');
   const password = document.createElement('input');
@@ -342,8 +348,8 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     element.addEventListener('click', action);
     return element;
   }
-  const keyButton = button('Save key', () => authorize('api_key'));
-  const oauthButton = button('Sign in with OpenAI Codex', () => authorize('oauth'));
+  const keyButton = button('Save key', () => authorize(select.value, 'api_key'));
+  const oauthButton = button('', () => authorize(codexId, 'oauth'));
   const cancel = button('Cancel', () => finish(''));
   const actions = document.createElement('div');
   actions.className = 'provider-login-actions';
@@ -362,21 +368,24 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   const code = document.createElement('code');
   device.append(code, link);
   keyField.append(keyLabel, keyButton);
-  fields.append(keyField, actions, status, device);
+  apiKeys.append(keyField);
+  fields.append(actions, status, device, apiKeys);
   let socket: WebSocket | undefined;
 
   function updateActions() {
-    const provider = catalog.providers.find(item => item.id === select.value);
+    const codex = catalog.providers.find(item => item.id === codexId && item.oauth);
     select.disabled = password.disabled = keyButton.disabled = oauthButton.disabled = Boolean(socket);
-    keyField.hidden = !provider?.apiKey;
-    oauthButton.hidden = provider?.id !== 'openai-codex' || !provider.oauth;
+    oauthButton.hidden = !codex;
+    oauthButton.textContent = codex?.connected ? 'Reconnect OpenAI Codex (OAuth)' : 'Sign in with OpenAI Codex (OAuth)';
+    apiKeys.hidden = !select.options.length;
     cancel.hidden = !socket;
     actions.hidden = oauthButton.hidden && cancel.hidden;
+    section.hidden = apiKeys.hidden && actions.hidden;
     refreshSelect(select);
   }
 
   function updateProviders() {
-    setOptions(select, catalog.providers.map(provider => new Option(
+    setOptions(select, catalog.providers.filter(provider => provider.apiKey).map(provider => new Option(
       provider.connected ? `${provider.name} (connected)` : provider.name, provider.id,
     )), select.value);
     updateActions();
@@ -394,9 +403,8 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     updateActions();
   }
 
-  function authorize(method: 'api_key' | 'oauth') {
-    if (socket || !select.value) return;
-    const provider = select.value;
+  function authorize(provider: string, method: 'api_key' | 'oauth') {
+    if (socket || !provider) return;
     let key = method === 'api_key' ? password.value.trim() : undefined;
     if (method === 'api_key' && !key) {
       status.textContent = 'Enter an API key';
@@ -442,7 +450,6 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   select.addEventListener('change', () => {
     password.value = '';
     status.textContent = '';
-    updateActions();
   });
   password.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || event.isComposing) return;

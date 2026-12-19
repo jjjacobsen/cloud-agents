@@ -65,6 +65,9 @@ const prompt = document.querySelector<HTMLTextAreaElement>('#prompt')!;
 const send = document.querySelector<HTMLButtonElement>('#send')!;
 const feedback = document.querySelector('#feedback')!;
 const editorSwitcher = document.querySelector<HTMLElement>('#editor-switcher')!;
+const editorSelect = editorSwitcher.querySelector('select')!;
+enhanceSelect(editorSelect);
+editorSelect.addEventListener('change', showEditor);
 const preview = document.querySelector<HTMLDialogElement>('.instruction-preview')!;
 preview.querySelector('button')!.addEventListener('click', () => preview.close());
 
@@ -509,17 +512,34 @@ function clearSettings() {
   settingsStatus.textContent = '';
   globalForm.hidden = noSettingsAgents.hidden = true;
   profileEditors.replaceChildren();
-  editorSwitcher.replaceChildren();
+  editorSwitcher.hidden = true;
+  editorSelect.replaceChildren();
   agentEditors.replaceChildren();
   preview.close();
   preview.querySelectorAll('p').forEach(text => { text.textContent = ''; });
 }
 
-function showEditor(id: string) {
-  for (const button of editorSwitcher.querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.value === id));
+function showEditor() {
+  const id = editorSelect.value;
+  let existing = false;
+  for (const form of agentEditors.querySelectorAll('form')) {
+    form.hidden = form.dataset.id !== id;
+    if (!form.hidden) existing = true;
   }
-  for (const form of agentEditors.querySelectorAll('form')) form.hidden = form.dataset.id !== id;
+  if (existing) return;
+
+  const agent = settings!.agents.find(entry => entry.id === id)!;
+  const form = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
+  form.dataset.id = id;
+  form.querySelector('input')!.value = agent.name;
+  const select = form.querySelector('select')!;
+  select.replaceChildren(...settings!.profiles.map(profile => new Option(profile.name, profile.id)));
+  select.value = agent.profile;
+  enhanceSelect(select);
+  modelFields(form, agent);
+  form.querySelector('textarea')!.value = agent.instructions;
+  form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
+  agentEditors.append(form);
 }
 
 function showPreview(form: HTMLFormElement) {
@@ -558,29 +578,11 @@ async function loadSettings(device: Device) {
       form.querySelector('textarea')!.value = profile.instructions;
       return form;
     }));
-    editorSwitcher.replaceChildren(...next.agents.map(agent => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.value = agent.id;
-      button.textContent = agent.name;
-      button.addEventListener('click', () => showEditor(agent.id));
-      return button;
-    }));
-    agentEditors.replaceChildren(...next.agents.map(agent => {
-      const form = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
-      form.dataset.id = agent.id;
-      form.querySelector('input')!.value = agent.name;
-      const select = form.querySelector('select')!;
-      select.replaceChildren(...next.profiles.map(profile => new Option(profile.name, profile.id)));
-      select.value = agent.profile;
-      enhanceSelect(select);
-      modelFields(form, agent);
-      form.querySelector('textarea')!.value = agent.instructions;
-      form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
-      return form;
-    }));
-    if (next.agents.length) showEditor(selected?.id ?? next.agents[0].id);
+    editorSelect.replaceChildren(...next.agents.map(agent => new Option(agent.name, agent.id, false, agent.id === selected?.id)));
+    editorSwitcher.hidden = !next.agents.length;
     noSettingsAgents.hidden = Boolean(next.agents.length);
+    refreshSelect(editorSelect);
+    if (next.agents.length) showEditor();
     settingsStatus.textContent = '';
   } catch (error) {
     if (currentDevice !== device) return;
@@ -706,8 +708,9 @@ settingsPage.addEventListener('submit', async event => {
     if (scope === 'agent') {
       const agent = next.agents.find(entry => entry.id === id)!;
       form.querySelector('input')!.value = agent.name;
-      const button = Array.from(editorSwitcher.querySelectorAll('button')).find(item => item.value === id)!;
-      button.textContent = agent.name;
+      const option = Array.from(editorSelect.options).find(item => item.value === id)!;
+      option.text = agent.name;
+      refreshSelect(editorSelect);
     }
     status.textContent = 'Saved';
   } catch (error) {

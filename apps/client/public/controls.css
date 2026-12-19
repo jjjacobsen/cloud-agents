@@ -1,13 +1,4 @@
 .select-field { display: grid; gap: 4px; min-width: 0; }
-select.select-native {
-  position: absolute;
-  width: 1px !important;
-  height: 1px;
-  min-height: 0 !important;
-  padding: 0 !important;
-  clip-path: inset(50%);
-  pointer-events: none;
-}
 .select-control { display: block; min-width: 0; }
 .select-trigger {
   justify-content: space-between;
@@ -99,7 +90,8 @@ select.select-native {
   background: var(--subtle);
 }
 .provider-login > summary { width: fit-content; font-weight: 600; cursor: pointer; }
-.provider-login-fields { display: grid; gap: 8px; margin-top: 8px; }
+.provider-login-fields, .provider-login-api { display: grid; gap: 8px; }
+.provider-login-fields { margin-top: 8px; }
 .provider-login-key { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .provider-login-key > button { min-height: 42px; }
 .provider-login-actions, .provider-login-code { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
