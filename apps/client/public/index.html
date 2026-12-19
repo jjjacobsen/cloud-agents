@@ -221,11 +221,16 @@
     </main>
     <template id="activity-template">
       <details class="activity">
-        <summary><span class="activity-title"></span><span class="activity-status"></span></summary>
+        <summary>
+          <span><span class="activity-title"></span><span class="activity-model"></span></span>
+          <span class="activity-status"></span>
+        </summary>
         <div class="activity-body">
           <h3>Task</h3>
           <div class="activity-task markdown"></div>
-          <h3 class="activity-heading"></h3>
+          <h3 class="activity-tools-heading">Activity</h3>
+          <pre class="activity-tools tool-output"></pre>
+          <h3 class="activity-result-heading">Result</h3>
           <div class="activity-detail markdown"></div>
         </div>
       </details>

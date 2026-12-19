@@ -33,17 +33,24 @@ function authorize(peer: WebSocket, runner: WebSocket | undefined) {
   if (!runner || runner.readyState !== WebSocket.OPEN) return peer.close(4004);
   const id = randomUUID();
   authorizations.set(id, { peer, runner });
-  peer.once('message', data => {
-    if (!clients.has(peer) || data.toString().length > 16384) return peer.close(1008);
+  let started = false;
+  peer.on('message', data => {
+    if (!clients.has(peer) || !authorizations.has(id) || data.toString().length > 16384) return peer.close(1008);
     let request;
     try {
       request = JSON.parse(data.toString());
     } catch {
       return peer.close(1007);
     }
+    if (started) {
+      if (typeof request?.promptId !== 'string' || typeof request.answer !== 'string') return peer.close(1008);
+      runner.send(JSON.stringify({ type: 'authReply', id, promptId: request.promptId, answer: request.answer }));
+      return;
+    }
     if (!request || typeof request.provider !== 'string' ||
         !['api_key', 'oauth'].includes(request.method) ||
         (request.method === 'api_key' && typeof request.key !== 'string')) return peer.close(1008);
+    started = true;
     runner.send(JSON.stringify({ type: 'authorize', id, request }));
   });
   peer.on('close', () => {
@@ -192,7 +199,7 @@ function register(peer: WebSocket, id: string) {
     if (parsed.type === 'authorization') {
       const pending = authorizations.get(parsed.id);
       if (pending?.runner !== peer) return;
-      if (parsed.event.status !== 'code') authorizations.delete(parsed.id);
+      if (parsed.event.status === 'done' || parsed.event.status === 'error') authorizations.delete(parsed.id);
       if (pending.peer.readyState === WebSocket.OPEN) pending.peer.send(JSON.stringify(parsed.event));
       return;
     }

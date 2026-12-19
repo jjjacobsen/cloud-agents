@@ -23,9 +23,10 @@ import {
   type TranscriptView,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { ProviderRequest, ProviderEvent, RunnerConfig, View } from '../../packages/protocol/index.ts';
+import type { ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
 import { makeProfile } from './profiles.ts';
+import type { ProviderInteraction } from './providers.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
 export { loadModelConfig } from './models.ts';
@@ -226,8 +227,8 @@ export async function openSession(path: string, publish: (view: View) => void, m
 
     return {
       catalog: providerCatalog,
-      authorize(request: ProviderRequest, notify: (event: ProviderEvent) => void, signal: AbortSignal) {
-        return authorize(providerModels, providerCatalog, request, notify, signal);
+      authorize(request: ProviderRequest, interaction: ProviderInteraction) {
+        return authorize(providerModels, providerCatalog, request, interaction);
       },
       async submit(id: string, author: string, text: string) {
         await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
@@ -46,29 +47,59 @@ function connect() {
     send(connection, { type: 'catalog', catalog: session.catalog });
     send(connection, { type: 'view', view });
   };
-  const logins = new Map<string, AbortController>();
+  const logins = new Map<string, { controller: AbortController; replies: Map<string, (answer: string) => void> }>();
   connection.onclose = () => {
-    for (const login of logins.values()) login.abort();
+    for (const { controller } of logins.values()) controller.abort();
     setTimeout(connect, 1500);
   };
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
     if (message.type === 'cancelAuth') {
-      logins.get(message.id)?.abort();
+      logins.get(message.id)?.controller.abort();
+      return;
+    }
+    if (message.type === 'authReply') {
+      if (typeof message.answer === 'string') logins.get(message.id)?.replies.get(message.promptId)?.(message.answer);
       return;
     }
     if (message.type === 'authorize') {
+      const { id, request } = message;
+      if (logins.has(id)) return;
       const controller = new AbortController();
-      logins.set(message.id, controller);
-      const notify = (event: ProviderEvent) => send(connection, { type: 'authorization', id: message.id, event });
+      const replies = new Map<string, (answer: string) => void>();
+      logins.set(id, { controller, replies });
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(960_000)]);
+      const notify = (event: ProviderEvent) => send(connection, { type: 'authorization', id, event });
       try {
-        await session.authorize(message.request, notify, AbortSignal.any([controller.signal, AbortSignal.timeout(960000)]));
+        await session.authorize(request, {
+          signal,
+          notify,
+          async prompt(prompt, promptSignal) {
+            const waiting = promptSignal ? AbortSignal.any([signal, promptSignal]) : signal;
+            waiting.throwIfAborted();
+            const promptId = randomUUID();
+            const { promise, resolve, reject } = Promise.withResolvers<string>();
+            const abort = () => reject(waiting.reason);
+            waiting.addEventListener('abort', abort, { once: true });
+            replies.set(promptId, resolve);
+            try {
+              notify({ status: 'prompt', promptId, prompt });
+              return await promise;
+            } finally {
+              waiting.removeEventListener('abort', abort);
+              replies.delete(promptId);
+              notify({ status: 'dismiss', promptId });
+            }
+          },
+        });
         send(connection, { type: 'catalog', catalog: session.catalog });
+        signal.throwIfAborted();
         notify({ status: 'done', catalog: session.catalog });
       } catch {
         notify({ status: 'error', error: 'Provider sign-in failed. Check your credentials and try again' });
       } finally {
-        logins.delete(message.id);
+        controller.abort();
+        logins.delete(id);
       }
       return;
     }

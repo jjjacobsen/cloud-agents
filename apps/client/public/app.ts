@@ -168,47 +168,81 @@ function renderMessage(message: Message) {
   const avatar = document.createElement('span');
   const content = document.createElement('div');
   const heading = document.createElement('h2');
-  const text = document.createElement('div');
+  const text = document.createElement(message.role === 'tool' ? 'pre' : 'div');
   row.className = `message ${message.role}`;
   avatar.className = message.role === 'assistant' ? 'avatar agent-avatar' : 'avatar';
   avatar.setAttribute('aria-hidden', 'true');
   avatar.textContent = { user: 'D', assistant: selected!.name.charAt(0).toUpperCase(), tool: '›_' }[message.role];
-  heading.textContent = { user: message.author ?? 'Device', assistant: selected!.name, tool: 'Tool' }[message.role];
-  text.className = message.role === 'assistant' ? 'message-text markdown' : 'message-text';
+  heading.textContent = { user: message.author ?? 'Device', assistant: selected!.name, tool: '' }[message.role];
+  text.className = { user: 'message-text', assistant: 'message-text markdown', tool: 'message-text tool-output' }[message.role];
   content.className = 'message-content';
   content.append(heading, text);
   row.append(avatar, content);
   return row;
 }
 
+function activityParts(status: string, detail: string) {
+  if (status === 'running') return { tools: detail, result: '' };
+  const separator = detail.indexOf('\n\n');
+  if (separator !== -1) {
+    const tools = detail.slice(0, separator);
+    const result = detail.slice(separator + 2);
+    // The runner prefixes final summaries with completed tools, if any.
+    if (tools.split('\n').every(line => /^\S+: (done|failed)$/.test(line)) ||
+        (status === 'failed' && result === 'Worker stopped before returning a summary')) return { tools, result };
+  }
+  return { tools: '', result: detail };
+}
+
 function updateMessage(row: Element, message: Message, previous?: Message) {
   const text = row.querySelector<HTMLElement>('.message-text')!;
-  if (message.text !== previous?.text) {
-    if (message.role === 'assistant') renderMarkdown(text, message.text);
-    else text.textContent = message.text;
+  if (message.role !== 'tool') {
+    if (message.text !== previous?.text) {
+      if (message.role === 'assistant') renderMarkdown(text, message.text);
+      else text.textContent = message.text;
+    }
+    return;
   }
-  if (message.role !== 'tool') return;
   const info = message.activity;
+  const previousInfo = previous?.activity;
+  const heading = row.querySelector('h2')!;
   const details = row.querySelector<HTMLElement>('.activity');
   row.classList.toggle('worker', Boolean(info));
-  text.hidden = row.querySelector('h2')!.hidden = Boolean(info);
+  heading.hidden = Boolean(info);
   if (!info) {
+    if (message.text !== previous?.text || previousInfo) {
+      const newline = message.text.indexOf('\n');
+      const title = newline === -1 ? message.text : message.text.slice(0, newline);
+      heading.textContent = title.replace(/:$/, '');
+      text.textContent = newline === -1 ? '' : message.text.slice(newline + 1);
+    }
+    text.hidden = !text.textContent;
     details?.remove();
     return;
   }
+  text.hidden = true;
   const activity = details ?? activityTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
-  if (info.status !== previous?.activity?.status) {
+  if (info.model) {
+    const { provider, modelId, thinking } = info.model;
+    activity.querySelector('.activity-model')!.textContent = `(${provider}) ${modelId} · Thinking: ${thinking}`;
+  }
+  if (info.status !== previousInfo?.status) {
     activity.dataset.status = info.status;
     activity.querySelector('.activity-status')!.textContent = info.status;
-    activity.querySelector('.activity-heading')!.textContent = info.status === 'running' ? 'Activity' : 'Result';
   }
-  if (info.task !== previous?.activity?.task || info.label !== previous?.activity?.label) {
+  if (info.task !== previousInfo?.task || info.label !== previousInfo?.label) {
     const title = info.label ?? info.task.split(/[.\n]/)[0].slice(0, 70);
     activity.querySelector('.activity-title')!.textContent = 'Subagent · ' + title;
     renderMarkdown(activity.querySelector<HTMLElement>('.activity-task')!, info.task);
   }
-  if (info.detail !== previous?.activity?.detail) {
-    renderMarkdown(activity.querySelector<HTMLElement>('.activity-detail')!, info.detail);
+  if (info.detail !== previousInfo?.detail || info.status !== previousInfo?.status) {
+    const { tools, result } = activityParts(info.status, info.detail);
+    const output = activity.querySelector<HTMLElement>('.activity-tools')!;
+    const summary = activity.querySelector<HTMLElement>('.activity-detail')!;
+    output.hidden = activity.querySelector<HTMLElement>('.activity-tools-heading')!.hidden = !tools;
+    summary.hidden = activity.querySelector<HTMLElement>('.activity-result-heading')!.hidden = !result;
+    output.textContent = tools;
+    renderMarkdown(summary, result);
   }
   if (!details) row.querySelector('.message-content')!.append(activity);
 }

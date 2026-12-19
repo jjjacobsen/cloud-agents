@@ -90,14 +90,19 @@
   border-top: 1px solid var(--line);
 }
 .provider-connected, .provider-status { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
-.provider-status:empty { display: none; }
+.provider-status, .provider-auth-note, .provider-login-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.provider-status:empty, .provider-auth-note:empty { display: none; }
 .provider-status[data-error] { color: var(--error); }
 .provider-login-fields { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
 .provider-login-fields .select-field { flex: 1 1 15rem; }
 .provider-login-actions button { min-height: 42px; }
-.provider-login-key { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
-.provider-login-key > button { min-height: 42px; }
+.provider-login-key, .provider-prompt-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.provider-login-key > button, .provider-login-prompt button { min-height: 42px; }
 .provider-login-actions, .provider-login-code { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.provider-login-auth, .provider-login-prompt, .provider-prompt-options { display: grid; gap: 6px; }
+.provider-auth-note, .provider-prompt-options small { color: var(--muted); font-size: 14px; }
+.provider-prompt-options > button { flex-direction: column; align-items: start; text-align: start; line-height: 1.3; }
+.provider-prompt-options small { font-weight: 400; }
 .provider-login-code > code {
   padding: 3px 8px;
   border: 1px solid var(--line);

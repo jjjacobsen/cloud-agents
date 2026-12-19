@@ -346,10 +346,19 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     element.addEventListener('click', action);
     return element;
   }
+
+  function submitOnEnter(input: HTMLInputElement, submit: HTMLButtonElement) {
+    input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      submit.click();
+    });
+  }
+
   const keyButton = button('Save key', () => authorize('api_key'));
   const apiButton = button('API key', () => {
     keyField.hidden = false;
-    status.textContent = '';
+    setStatus('');
     updateActions();
     password.focus();
   });
@@ -362,20 +371,30 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   const status = document.createElement('p');
   status.className = 'provider-status';
   status.setAttribute('role', 'status');
-  const device = document.createElement('p');
-  device.className = 'provider-login-code';
-  device.hidden = true;
-  device.setAttribute('role', 'status');
+  const auth = document.createElement('div');
+  const linkRow = document.createElement('p');
   const link = document.createElement('a');
-  link.textContent = 'Enter code on provider website';
+  const code = document.createElement('code');
+  const instructions = document.createElement('p');
+  auth.className = 'provider-login-auth';
+  auth.hidden = true;
+  auth.setAttribute('role', 'status');
+  linkRow.className = 'provider-login-code';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  const code = document.createElement('code');
-  device.append(code, link);
+  instructions.className = 'provider-auth-note';
+  linkRow.append(code, link);
+  auth.append(linkRow, instructions);
   keyField.append(keyLabel, keyButton);
   keyField.hidden = true;
-  section.append(keyField, status, device);
+  section.append(keyField, status, auth);
   let socket: WebSocket | undefined;
+  const prompts = new Map<string, HTMLDivElement>();
+
+  function setStatus(message: string, error = false) {
+    status.textContent = message;
+    status.toggleAttribute('data-error', error);
+  }
 
   function updateActions() {
     const provider = catalog.providers.find(item => item.id === select.value);
@@ -383,6 +402,8 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     const busy = Boolean(socket) || !keyField.hidden;
     oauthButton.hidden = busy || provider?.oauth === false;
     apiButton.hidden = busy || provider?.apiKey === false;
+    oauthButton.textContent = provider?.connected ? 'Sign in again (OAuth)' : 'OAuth';
+    apiButton.textContent = provider?.connected ? 'Replace API key' : 'API key';
     oauthButton.disabled = apiButton.disabled = !provider;
     cancel.hidden = !busy;
     refreshSelect(select);
@@ -400,17 +421,100 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     updateActions();
   }
 
+  function clearPrompt(promptId: string) {
+    const field = prompts.get(promptId);
+    if (!field) return;
+    const input = field.querySelector('input');
+    if (input) input.value = '';
+    field.remove();
+    prompts.delete(promptId);
+  }
+
+  function showPrompt(connection: WebSocket, { promptId, prompt }: Extract<ProviderEvent, { status: 'prompt' }>) {
+    clearPrompt(promptId);
+    setStatus('');
+    const promptField = document.createElement('div');
+    promptField.className = 'provider-login-prompt';
+    prompts.set(promptId, promptField);
+    section.append(promptField);
+
+    function reply(answer: string) {
+      if (socket !== connection || prompts.get(promptId) !== promptField || connection.readyState !== WebSocket.OPEN) return;
+      connection.send(JSON.stringify({ promptId, answer }));
+      clearPrompt(promptId);
+    }
+
+    const labelId = `provider-prompt-${++nextId}`;
+    if (prompt.type === 'select') {
+      const title = document.createElement('p');
+      const options = document.createElement('div');
+      title.id = labelId;
+      title.textContent = prompt.message;
+      options.className = 'provider-prompt-options';
+      options.setAttribute('role', 'group');
+      options.setAttribute('aria-labelledby', title.id);
+      for (const { id, label, description } of prompt.options) {
+        const choice = button(label, () => reply(id));
+        if (description) {
+          const detail = document.createElement('small');
+          detail.textContent = description;
+          choice.append(detail);
+        }
+        options.append(choice);
+      }
+      promptField.append(title, options);
+      options.querySelector('button')?.focus();
+      return;
+    }
+
+    const row = document.createElement('div');
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    const submit = button('Continue', () => reply(input.value));
+    row.className = 'provider-prompt-input';
+    input.type = prompt.type === 'secret' ? 'password' : 'text';
+    input.autocomplete = 'off';
+    input.autocapitalize = 'off';
+    input.spellcheck = false;
+    if (prompt.placeholder) input.placeholder = prompt.placeholder;
+    label.append(prompt.message, input);
+    row.append(label, submit);
+    promptField.append(row);
+    if (prompt.type === 'manual_code') {
+      const note = document.createElement('p');
+      note.id = labelId;
+      note.className = 'provider-auth-note';
+      note.textContent = 'If the final localhost page does not open, copy the full URL from the browser address bar and paste it here';
+      input.setAttribute('aria-describedby', note.id);
+      promptField.append(note);
+    }
+    submitOnEnter(input, submit);
+    input.focus();
+  }
+
+  function showLink(url: string, deviceCode: string, help: string) {
+    const destination = URL.canParse(url) ? new URL(url) : null;
+    if (destination?.protocol !== 'https:') return finish('Invalid provider sign-in link', true);
+    setStatus('');
+    link.href = destination.href;
+    link.textContent = deviceCode ? 'Enter code on provider website' : 'Open provider sign-in';
+    code.textContent = deviceCode;
+    code.hidden = !deviceCode;
+    instructions.textContent = help;
+    auth.hidden = false;
+  }
+
   function finish(message: string, error = false) {
     const connection = socket;
     socket = undefined;
     connection?.close();
     password.value = '';
     keyField.hidden = true;
-    device.hidden = true;
-    code.textContent = '';
+    auth.hidden = true;
+    code.textContent = instructions.textContent = '';
     link.removeAttribute('href');
-    status.textContent = message;
-    status.toggleAttribute('data-error', error);
+    for (const promptId of prompts.keys()) clearPrompt(promptId);
+    setStatus(message, error);
     updateActions();
   }
 
@@ -419,8 +523,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     if (socket || !provider) return;
     let key = method === 'api_key' ? password.value.trim() : undefined;
     if (method === 'api_key' && !key) {
-      status.textContent = 'Enter an API key';
-      status.setAttribute('data-error', '');
+      setStatus('Enter an API key', true);
       password.focus();
       return;
     }
@@ -430,8 +533,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     const connection = new WebSocket(url);
     socket = connection;
     keyField.hidden = true;
-    status.textContent = 'Connecting…';
-    status.removeAttribute('data-error');
+    setStatus('Connecting…');
     updateActions();
     connection.addEventListener('open', () => {
       if (socket === connection) connection.send(JSON.stringify({ provider, method, key }));
@@ -440,19 +542,34 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     connection.addEventListener('message', event => {
       if (socket !== connection) return;
       const message: ProviderEvent = JSON.parse(event.data);
-      if (message.status === 'code' && message.url?.startsWith('https://') && message.code) {
-        status.textContent = '';
-        link.href = message.url;
-        code.textContent = message.code;
-        device.hidden = false;
-      } else if (message.status === 'done') {
-        if (message.catalog) {
-          catalog = message.catalog;
-          onCatalog(catalog);
-          updateProviders();
-        }
-        finish(method === 'api_key' ? 'API key saved' : 'Provider connected');
-      } else finish(message.status === 'error' && message.error || 'Provider sign-in failed', true);
+      switch (message.status) {
+        case 'code':
+          showLink(message.url, message.code, '');
+          break;
+        case 'url':
+          showLink(message.url, '', message.instructions ?? '');
+          break;
+        case 'progress':
+          setStatus(message.message);
+          break;
+        case 'prompt':
+          showPrompt(connection, message);
+          break;
+        case 'dismiss':
+          clearPrompt(message.promptId);
+          break;
+        case 'done':
+          if (message.catalog) {
+            catalog = message.catalog;
+            onCatalog(catalog);
+            updateProviders();
+          }
+          finish(method === 'api_key' ? 'API key saved' : 'Provider connected');
+          break;
+        case 'error':
+          finish(message.error || 'Provider sign-in failed', true);
+          break;
+      }
     });
     connection.addEventListener('close', () => {
       key = undefined;
@@ -461,11 +578,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   }
 
   select.addEventListener('change', () => finish(''));
-  password.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.isComposing) return;
-    event.preventDefault();
-    keyButton.click();
-  });
+  submitOnEnter(password, keyButton);
   updateProviders();
   return section;
 }

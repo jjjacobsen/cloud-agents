@@ -1,12 +1,19 @@
 export type View = {
   status: 'idle' | 'running' | 'finished' | 'error';
-  messages: { id: string; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; activity?: { task: string; label?: string; status: string; detail: string } }[];
+  messages: { id: string; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; activity?: WorkerActivity }[];
   queue: string[];
   directory?: string;
   context?: { usedTokens: number; contextWindow: number; provider: string; modelId: string; thinking: string };
   git?: { branch: string; changes: string[] };
 };
 
+export type WorkerActivity = {
+  task: string;
+  label?: string;
+  status: string;
+  detail: string;
+  model?: { provider: string; modelId: string; thinking: string };
+};
 export type ModelChoice = { provider?: string; modelId: string; thinking: string };
 export type ModelCatalog = {
   provider: string;
@@ -15,7 +22,17 @@ export type ModelCatalog = {
   providers: { id: string; name: string; apiKey: boolean; oauth: boolean; connected: boolean }[];
 };
 export type ProviderRequest = { provider: string; method: 'api_key' | 'oauth'; key?: string };
-export type ProviderEvent = { status: 'code' | 'done' | 'error'; url?: string; code?: string; error?: string; catalog?: ModelCatalog };
+export type ProviderPrompt =
+  | { type: 'text' | 'secret' | 'manual_code'; message: string; placeholder?: string }
+  | { type: 'select'; message: string; options: readonly { id: string; label: string; description?: string }[] };
+export type ProviderEvent =
+  | { status: 'code'; url: string; code: string }
+  | { status: 'url'; url: string; instructions?: string }
+  | { status: 'progress'; message: string }
+  | { status: 'prompt'; promptId: string; prompt: ProviderPrompt }
+  | { status: 'dismiss'; promptId: string }
+  | { status: 'done'; catalog?: ModelCatalog }
+  | { status: 'error'; error: string };
 type Choices = { orchestrator?: ModelChoice; worker?: ModelChoice };
 export type Agent = { id: string; slug: string; name: string; profile: string; coding: boolean; status: View['status'] | 'offline' };
 
@@ -28,6 +45,7 @@ export type Settings = {
 export type RunnerConfig = Choices & { name: string; instructions: string; coding: boolean };
 export type RunnerMessage = ClientMessage
   | { type: 'authorize'; id: string; request: ProviderRequest }
+  | { type: 'authReply'; id: string; promptId: string; answer: string }
   | { type: 'cancelAuth'; id: string }
   | { type: 'configure'; config: RunnerConfig };
 

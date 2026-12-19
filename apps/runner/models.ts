@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import type { Api, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { getSupportedThinkingLevels, type Models, type Provider } from '@earendil-works/pi-ai/models';
 import type { ModelRef } from '@earendil-works/pi-durable';
-import type { ModelCatalog, ModelChoice, ProviderEvent, ProviderRequest } from '../../packages/protocol/index.ts';
-import { AgentCredentials, configDir, loginProvider, providerMethods } from './providers.ts';
+import type { ModelCatalog, ModelChoice, ProviderRequest } from '../../packages/protocol/index.ts';
+import { AgentCredentials, configDir, loginProvider, providerMethods, type ProviderInteraction } from './providers.ts';
 
 export async function loadModelConfig(): Promise<ModelRef | undefined> {
   const path = join(configDir, 'model.json');
@@ -36,7 +36,7 @@ async function describeProvider(models: Models, provider: Provider) {
 
 export async function makeModelSelection(models: Models, { provider, modelId: defaultModel }: ModelRef) {
   const entries = await Promise.all(models.getProviders()
-    .filter(item => item.refreshModels || item.getModels().some(supportsIsolatedAuth))
+    .filter(item => item.auth.oauth?.login || item.refreshModels || item.getModels().some(supportsIsolatedAuth))
     .map(item => describeProvider(models, item)));
   const catalog: ModelCatalog = {
     provider,
@@ -58,14 +58,14 @@ export async function makeModelSelection(models: Models, { provider, modelId: de
   };
 }
 
-export async function authorize(models: Models, catalog: ModelCatalog, request: ProviderRequest, notify: (event: ProviderEvent) => void, signal: AbortSignal): Promise<void> {
+export async function authorize(models: Models, catalog: ModelCatalog, request: ProviderRequest, interaction: ProviderInteraction): Promise<void> {
   const { provider: id, method } = request;
   const index = catalog.providers.findIndex(entry => entry.id === id);
   const provider = models.getProvider(id);
   if (index < 0 || !provider) throw new Error('Provider is not in the runner catalog');
   const { apiKey, oauth } = catalog.providers[index];
   if (!(method === 'api_key' && apiKey || method === 'oauth' && oauth)) throw new Error('Sign-in method is not supported by this provider');
-  await loginProvider(models, request, notify, signal);
+  await loginProvider(models, request, interaction);
   try {
     // Dynamic discovery is best effort. A failed fetch does not undo login.
     await models.refresh({ providers: [id], force: true, signal: AbortSignal.timeout(15_000) });

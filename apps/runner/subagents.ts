@@ -1,14 +1,14 @@
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { AssistantEntry, configure, defineExtension, defineTool, LiveDoc, type AgentChange, type ConversationView, type Harness, type LiveState } from '@earendil-works/pi-durable';
 
+import type { WorkerActivity } from '../../packages/protocol/index.ts';
+
 export const subagentName = 'subagent';
 const maxSummary = 4000;
 const workerInstructions = 'You are a temporary worker, not the orchestrator. Do only the assigned work, and do it yourself. If asked to implement a change, make the change instead of returning only a plan. Do not delegate or coordinate other tasks. Return a concise summary of results, changes, and blockers. Do not copy raw tool output.';
 
-type Activity = { task: string; label?: string; status: string; detail: string };
-
 export function workerActivity(details: unknown) {
-  const activity = details as Activity | undefined;
+  const activity = details as WorkerActivity | undefined;
   return activity?.task === undefined ? undefined : activity;
 }
 
@@ -52,7 +52,6 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
       replay: 'safe',
       async execute(args, api, ctx) {
         const { task, label } = args as { task: string; label?: string };
-        const activity = { task, ...(label === undefined ? {} : { label }) };
         const parent = await api.agent(ctx);
         const extensions = parent.extensions.filter(extension => extension.name !== subagentName);
         // Reuse this call's child and submission after a restart.
@@ -68,6 +67,12 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
           return child.id;
         }, ctx);
         const conversation = (await getHarness().conversation(id, ctx))!;
+        const { model, thinkingLevel } = await conversation.agent(ctx);
+        const activity = {
+          task,
+          ...(label === undefined ? {} : { label }),
+          ...(model && { model: { provider: model.provider, modelId: model.modelId, thinking: thinkingLevel } }),
+        };
         const worker = (await api.conversation(id, ctx))!;
         const watch = await conversation.watch(ctx);
         let detail = '';

@@ -179,7 +179,7 @@ main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .message { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; }
 .message-content > h2 { font-size: 14px; overflow-wrap: anywhere; }
 .message-text { margin-top: 3px; }
-.message-text:not(.markdown) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message.user .message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.tool .avatar { background: var(--accent-wash); color: var(--accent); font-family: var(--mono); }
 .message.tool .message-content {
   padding: 7px 11px;
@@ -187,7 +187,6 @@ main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
   border-radius: 9px;
   background: var(--subtle);
 }
-.message.tool .message-text:not(.markdown) { color: var(--muted); font: 13px/1.5 var(--mono); }
 .message.tool.worker .message-content { padding: 0; background: var(--surface); }
 .activity > summary {
   display: grid;
@@ -214,6 +213,7 @@ main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .activity[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
 .activity > summary:hover { background: var(--subtle); }
 .activity-title { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.activity-model:not(:empty) { display: block; color: var(--muted); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
 .activity-status {
   display: inline-block;
   padding: 1px 7px;
@@ -230,7 +230,8 @@ main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .activity[data-status="failed"] .activity-status { background: var(--error-wash); color: var(--error); }
 .activity-body { padding: 10px 12px 12px; border-top: 1px solid var(--line); font-size: 13px; }
 .activity-body > h3 { margin-bottom: 4px; color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
-.activity-body > .activity-task + h3 { margin-top: 12px; }
+.activity-body > h3:not(:first-child) { margin-top: 12px; }
+.activity-tools { color: var(--muted); }
 
 .markdown { min-width: 0; overflow-wrap: anywhere; }
 .markdown :where(h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, table, hr) { margin: 0; }
@@ -244,7 +245,7 @@ main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .markdown a:hover { color: var(--accent-hover); }
 .markdown code { font: .9em/1.5 var(--mono); }
 .markdown :not(pre) > code { padding: .12em .3em; border-radius: 4px; background: var(--subtle); }
-.markdown pre {
+.markdown pre, .tool-output {
   max-width: 100%;
   overflow-x: auto;
   padding: 9px 11px;
@@ -254,6 +255,8 @@ main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
   font: .9em/1.5 var(--mono);
   overflow-wrap: normal;
 }
+.tool-output { margin: 0; background: var(--canvas); }
+.message-text.tool-output { margin-top: 6px; }
 .markdown pre code { font: inherit; }
 .markdown blockquote { padding-inline-start: .8em; border-inline-start: 3px solid var(--control); color: var(--muted); }
 .markdown .table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
