@@ -870,7 +870,7 @@ prompt.addEventListener('input', () => {
   updateSend();
 });
 prompt.addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || matchMedia('(pointer: coarse)').matches) return;
   event.preventDefault();
   if (!send.disabled) composer.requestSubmit();
 });
