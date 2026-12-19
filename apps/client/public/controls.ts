@@ -303,7 +303,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   }
   for (const select of [...Object.values(orchestrator), ...Object.values(worker)]) select.addEventListener('change', renderModels);
   renderModels();
-  if (catalog.providers.length) container.append(providerLogin(agent.id, catalog, next => {
+  if (catalog.providers.length) form.append(providerLogin(agent.id, catalog, next => {
     catalog = next;
     renderModels();
   }));
@@ -320,18 +320,16 @@ export function modelChoices(data: FormData) {
 }
 
 function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catalog: ModelCatalog) => void) {
-  const section = document.createElement('details');
-  const heading = document.createElement('summary');
-  const fields = document.createElement('div');
-  const apiKeys = document.createElement('div');
-  const codexId = 'openai-codex';
+  const section = document.createElement('section');
   section.className = 'provider-login';
-  section.open = true;
+  const heading = document.createElement('h3');
   heading.textContent = 'Provider connections';
+  const connected = document.createElement('p');
+  connected.className = 'provider-connected';
+  const fields = document.createElement('div');
   fields.className = 'provider-login-fields';
-  apiKeys.className = 'provider-login-api';
-  section.append(heading, fields);
-  const select = selectField('API key provider', '', apiKeys);
+  section.append(heading, connected, fields);
+  const select = selectField('Provider', '', fields);
   const keyField = document.createElement('div');
   const keyLabel = document.createElement('label');
   const password = document.createElement('input');
@@ -348,46 +346,57 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     element.addEventListener('click', action);
     return element;
   }
-  const keyButton = button('Save key', () => authorize(select.value, 'api_key'));
-  const oauthButton = button('', () => authorize(codexId, 'oauth'));
+  const keyButton = button('Save key', () => authorize('api_key'));
+  const apiButton = button('API key', () => {
+    keyField.hidden = false;
+    status.textContent = '';
+    updateActions();
+    password.focus();
+  });
+  const oauthButton = button('OAuth', () => authorize('oauth'));
   const cancel = button('Cancel', () => finish(''));
   const actions = document.createElement('div');
   actions.className = 'provider-login-actions';
-  actions.append(oauthButton, cancel);
+  actions.append(oauthButton, apiButton, cancel);
+  fields.append(actions);
   const status = document.createElement('p');
-  status.className = 'save-status';
+  status.className = 'provider-status';
   status.setAttribute('role', 'status');
   const device = document.createElement('p');
   device.className = 'provider-login-code';
   device.hidden = true;
   device.setAttribute('role', 'status');
   const link = document.createElement('a');
-  link.textContent = 'Open OpenAI to enter this code';
+  link.textContent = 'Enter code on provider website';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   const code = document.createElement('code');
   device.append(code, link);
   keyField.append(keyLabel, keyButton);
-  apiKeys.append(keyField);
-  fields.append(actions, status, device, apiKeys);
+  keyField.hidden = true;
+  section.append(keyField, status, device);
   let socket: WebSocket | undefined;
 
   function updateActions() {
-    const codex = catalog.providers.find(item => item.id === codexId && item.oauth);
-    select.disabled = password.disabled = keyButton.disabled = oauthButton.disabled = Boolean(socket);
-    oauthButton.hidden = !codex;
-    oauthButton.textContent = codex?.connected ? 'Reconnect OpenAI Codex (OAuth)' : 'Sign in with OpenAI Codex (OAuth)';
-    apiKeys.hidden = !select.options.length;
-    cancel.hidden = !socket;
-    actions.hidden = oauthButton.hidden && cancel.hidden;
-    section.hidden = apiKeys.hidden && actions.hidden;
+    const provider = catalog.providers.find(item => item.id === select.value);
+    select.disabled = Boolean(socket);
+    const busy = Boolean(socket) || !keyField.hidden;
+    oauthButton.hidden = busy || provider?.oauth === false;
+    apiButton.hidden = busy || provider?.apiKey === false;
+    oauthButton.disabled = apiButton.disabled = !provider;
+    cancel.hidden = !busy;
     refreshSelect(select);
   }
 
   function updateProviders() {
-    setOptions(select, catalog.providers.filter(provider => provider.apiKey).map(provider => new Option(
-      provider.connected ? `${provider.name} (connected)` : provider.name, provider.id,
-    )), select.value);
+    const names = catalog.providers.filter(provider => provider.connected).map(provider => provider.name);
+    connected.textContent = names.length ? 'Connected: ' + names.join(', ') : 'No providers connected';
+    const options = catalog.providers.filter(provider => provider.apiKey || provider.oauth).map(provider =>
+      new Option(provider.connected ? `${provider.name} (connected)` : provider.name, provider.id));
+    fields.hidden = !options.length;
+    const placeholder = new Option('Choose a provider', '');
+    placeholder.hidden = true;
+    setOptions(select, [placeholder, ...options], select.value);
     updateActions();
   }
 
@@ -395,6 +404,8 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     const connection = socket;
     socket = undefined;
     connection?.close();
+    password.value = '';
+    keyField.hidden = true;
     device.hidden = true;
     code.textContent = '';
     link.removeAttribute('href');
@@ -403,7 +414,8 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     updateActions();
   }
 
-  function authorize(provider: string, method: 'api_key' | 'oauth') {
+  function authorize(method: 'api_key' | 'oauth') {
+    const provider = select.value;
     if (socket || !provider) return;
     let key = method === 'api_key' ? password.value.trim() : undefined;
     if (method === 'api_key' && !key) {
@@ -417,6 +429,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const connection = new WebSocket(url);
     socket = connection;
+    keyField.hidden = true;
     status.textContent = 'Connecting…';
     status.removeAttribute('data-error');
     updateActions();
@@ -447,10 +460,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     });
   }
 
-  select.addEventListener('change', () => {
-    password.value = '';
-    status.textContent = '';
-  });
+  select.addEventListener('change', () => finish(''));
   password.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || event.isComposing) return;
     event.preventDefault();

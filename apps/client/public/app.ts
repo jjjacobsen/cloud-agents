@@ -694,7 +694,7 @@ settingsPage.addEventListener('submit', async event => {
   const body = scope === 'global' ? { scope, instructions }
     : scope === 'profile' ? { scope, id, instructions }
     : { scope, id, instructions, name: data.get('name'), profile: data.get('profile'), ...modelChoices(data) };
-  const buttons = settingsPage.querySelectorAll<HTMLButtonElement>('form[data-scope] button');
+  const buttons = settingsPage.querySelectorAll<HTMLButtonElement>('form[data-scope] button:enabled');
   const fields = form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input:enabled, textarea:enabled, select:enabled');
   const status = form.querySelector('.save-status')!;
   savingSettings = true;
