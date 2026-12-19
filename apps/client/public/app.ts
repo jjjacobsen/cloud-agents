@@ -155,11 +155,20 @@ function renderAgent() {
   }
 }
 
+// Always measure against the compact row, even after the draft gets the full width.
+const promptMeasure = document.querySelector<HTMLElement>('#prompt-measure')!;
 function resizePrompt() {
-  if (CSS.supports('field-sizing', 'content')) return;
-  prompt.style.height = 'auto';
-  prompt.style.height = `${prompt.scrollHeight}px`;
+  const value = prompt.value;
+  const newline = value.includes('\n');
+  promptMeasure.textContent = newline ? '' : value;
+  const wrapped = newline || promptMeasure.scrollWidth > promptMeasure.clientWidth;
+  prompt.parentElement!.classList.toggle('multiline', wrapped);
+  if (!CSS.supports('field-sizing', 'content')) {
+    prompt.style.height = 'auto';
+    prompt.style.height = `${prompt.scrollHeight}px`;
+  }
 }
+new ResizeObserver(resizePrompt).observe(promptMeasure);
 
 function updateSend() {
   send.disabled = voiceBusy || live?.readyState !== WebSocket.OPEN || !prompt.value.trim();

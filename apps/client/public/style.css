@@ -300,30 +300,46 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   pointer-events: none;
 }
 .compose-box {
-  display: flex;
-  align-items: end;
-  gap: 6px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 2px 6px;
   padding: 4px;
   border: 1px solid var(--control);
   border-radius: 9px;
   background: var(--surface);
 }
 .compose-box:focus-within { border-color: var(--accent); }
-#prompt {
-  flex: 1;
+#prompt, #prompt-measure {
+  grid-area: 1 / 1;
+  width: 100%;
   min-width: 0;
+  padding-inline: 7px;
+  font: 16px/1.375 system-ui, sans-serif;
+}
+#prompt-measure {
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+#prompt {
   min-height: 34px;
   max-height: min(12rem, 24dvh);
-  padding: 6px 7px;
+  padding-block: 6px;
   resize: none;
   field-sizing: content;
   border: 0;
   outline: 0;
   background: transparent;
   color: inherit;
-  font: 16px/1.375 system-ui, sans-serif;
 }
-#send { justify-content: center; flex: none; width: 34px; min-height: 34px; padding: 0; border-radius: 5px; }
+#prompt:placeholder-shown { overflow: hidden; white-space: nowrap; }
+.compose-box.multiline #prompt { grid-column: 1 / -1; }
+.compose-box > .voice-control { grid-column: 2; }
+.compose-box.multiline > .voice-control { grid-row: 2; }
+#send { grid-column: 3; justify-content: center; width: 34px; min-height: 34px; padding: 0; border-radius: 5px; }
 textarea::placeholder { color: var(--muted); }
 button {
   display: flex;

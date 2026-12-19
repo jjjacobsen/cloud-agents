@@ -141,7 +141,9 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     analyser.fftSize = 256;
     audio.createMediaStreamSource(stream).connect(analyser);
     const samples = new Uint8Array(analyser.fftSize);
-    const levels = Array<number>(35).fill(1);
+    const count = Math.max(1, Math.floor(wave.clientWidth / 5));
+    wave.setAttribute('viewBox', `0 0 ${count * 5} 16`);
+    const levels = Array<number>(count).fill(1);
     let last = -Infinity;
     const tick = (now: number) => {
       if (now - last >= 60) {
@@ -151,7 +153,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
         for (const sample of samples) sum += ((sample - 128) / 128) ** 2;
         levels.shift();
         levels.push(Math.min(6.5, 1 + 22 * Math.sqrt(sum / samples.length)));
-        bars.setAttribute('d', levels.map((level, i) => `M${4 + i * 5} ${8 - level}V${8 + level}`).join(''));
+        bars.setAttribute('d', levels.map((level, i) => `M${2.5 + i * 5} ${8 - level}V${8 + level}`).join(''));
       }
       capture.frame = requestAnimationFrame(tick);
     };
@@ -231,8 +233,8 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       recorder.addEventListener('stop', () => void transcribe(capture, chunks, chunks[0]?.type || recorder.mimeType), { signal, once: true });
       recorder.start(1000);
       capture.timer = window.setTimeout(stop, maxDuration);
-      draw(capture, stream);
       show('recording');
+      draw(capture, stream);
     } catch (error) {
       fail(capture, error);
     }
