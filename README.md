@@ -50,7 +50,7 @@ In **Settings → Agents**, choose a display name. Changing the name updates the
 
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
 
-To clone a repository into `/home/agent/workspace`, open **Settings → Agents → Workspace** for the connected agent. Save the Git name and email. Select **Generate key** and add the public key to the Git host. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**
+To clone a repository into `/home/agent/workspace`, open **Settings → Agents → Workspace** for the connected agent. Save the Git name and email. Select **Generate key**. On GitHub, add the public key under the repository’s **Settings → Deploy keys**, not your account settings. Allow write access only if the agent needs to push. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**
 
 ## Connect a model
 
@@ -58,7 +58,7 @@ Each runner registers with a unique lowercase ID. The standalone default is `atl
 
 In **Settings → Agents → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
 
-Select the orchestrator and subagent providers, models and Thinking levels, then save. Subagents can inherit the model and Thinking independently. **Provider default** sends no explicit Thinking level. The first model selection replaces the counter demo with a separate real conversation. Subsequent changes apply on the next turn
+Select the orchestrator and subagent providers, models and Thinking levels, then save. Subagents can inherit the model and Thinking independently. **Provider default** sends no explicit Thinking level. VM agents need a saved model before you can send a message. Subsequent changes apply on the next turn
 
 For manual setup instead, run this in `apps/runner` on the agent host:
 

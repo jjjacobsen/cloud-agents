@@ -1,11 +1,17 @@
 #provisioning { margin-block: 12px; }
-#provisioning > button { min-height: 32px; }
-#provisioning > .save-status:not(:empty), .provisioning-jobs:not(:empty) { margin-top: 6px; }
+.provisioning-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.provisioning-toolbar button, .provisioning-jobs button { min-height: 32px; }
+.provisioning-overview > .save-status:not(:empty), .provisioning-jobs:not(:empty) { margin-top: 6px; }
 .provisioning-jobs, .provisioning-host-status { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .provisioning-jobs [data-error] { color: var(--error); }
 .provisioning-host-status:empty { display: none; }
+.provisioning-progress { display: grid; justify-items: start; gap: 12px; }
+[data-section="agents"]:has(> #provisioning[data-focused]) > :is(#no-settings-agents, #editor-switcher, #agent-editors),
+#settings-content:has(> [data-section="agents"]:not([hidden]) > #provisioning[data-focused]) > #settings-status {
+  display: none;
+}
 .provisioning-dialog {
-  width: min(25rem, 94vw);
+  width: min(26rem, 94vw);
   max-height: 86dvh;
   padding: 0;
   border: 0;
@@ -14,4 +20,6 @@
   color: var(--text);
 }
 .provisioning-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.provisioning-dialog pre { padding: 8px; border-radius: 6px; background: var(--subtle); white-space: pre-wrap; overflow-wrap: anywhere; }
+.provisioning-hosts { padding-inline-start: 20px; overflow-wrap: anywhere; }
 .provisioning-actions { display: flex; justify-content: flex-end; gap: 8px; }

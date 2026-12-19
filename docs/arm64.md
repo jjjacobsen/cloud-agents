@@ -28,13 +28,13 @@ vm sudo bash /opt/cloud-agents/images/base/provision.sh
 
 The VM name sets the agent ID. Use lowercase letters, digits and single hyphens, up to 32 characters. To add a second agent, repeat these steps with a new name in place of `atlas`. Use the same web tunnel and a separate socket forward per VM. Do not clone a configured VM or share credentials
 
-Provisioning enables the runner at boot. Without a model selection, the VM serves the counter demo. [Connect a model](../README.md#connect-a-model) in the browser. For manual setup instead, log in as the runner, not the Lima administrator or the tool user:
+Provisioning enables the runner at boot. Select a model before sending messages. [Connect a model](../README.md#connect-a-model) in the browser. For manual setup instead, log in as the runner, not the Lima administrator or the tool user:
 
 ```sh
 ssh -t -F ~/.lima/atlas/ssh.config lima-atlas 'cd /opt/cloud-agents/apps/runner && sudo -Hu cloud-runner node login.ts openai-codex gpt-6.3-astra'
 ```
 
-If the runner is already active, run `vm sudo systemctl restart cloud-runner` after login. The real conversation starts separately from the demo
+If the runner is already active, run `vm sudo systemctl restart cloud-runner` after login.
 
 For API keys use the [same configuration files](../README.md#connect-a-model) under `/home/cloud-runner`. Keep the runner home private. Tool commands run as `agent` in `/home/agent/workspace`, not as the runner
 

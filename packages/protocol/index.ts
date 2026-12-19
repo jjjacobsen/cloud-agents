@@ -2,9 +2,9 @@ export type View = {
   status: 'idle' | 'running' | 'finished' | 'error';
   messages: { id: string; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; activity?: WorkerActivity }[];
   queue: string[];
-  directory?: string;
+  modelRequired?: boolean;
   context?: { usedTokens: number; contextWindow: number; provider: string; modelId: string; thinking: string };
-  git?: { branch: string; changes: string[] };
+  gitStatus?: string;
 };
 
 export type WorkerActivity = {

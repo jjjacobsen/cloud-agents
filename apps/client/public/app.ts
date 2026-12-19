@@ -46,11 +46,9 @@ const agentList = document.querySelector('#agents')!;
 const agentLink = document.querySelector<HTMLTemplateElement>('#agent-link')!;
 const agentSelect = document.querySelector<HTMLSelectElement>('#agent-select')!;
 const home = document.querySelector<HTMLElement>('#home')!;
-const workspace = document.querySelector<HTMLElement>('#workspace')!;
-const directory = document.querySelector('#directory')!;
 const context = document.querySelector<HTMLElement>('#context')!;
 const modelInfo = document.querySelector('#model-info')!;
-const git = document.querySelector<HTMLDetailsElement>('#git')!;
+const git = document.querySelector('#git')!;
 const timeline = document.querySelector<HTMLElement>('#timeline')!;
 const empty = document.querySelector<HTMLElement>('#empty')!;
 const emptyAvatar = document.querySelector('#empty-avatar')!;
@@ -170,7 +168,7 @@ function resizePrompt() {
 new ResizeObserver(resizePrompt).observe(promptMeasure);
 
 function updateSend() {
-  send.disabled = voiceBusy || live?.readyState !== WebSocket.OPEN || !prompt.value.trim();
+  send.disabled = view?.modelRequired || voiceBusy || live?.readyState !== WebSocket.OPEN || !prompt.value.trim();
 }
 
 function renderFeedback() {
@@ -263,21 +261,15 @@ function updateMessage(row: Element, message: Message, previous?: Message) {
 }
 
 function renderMetadata(next: View) {
-  workspace.hidden = !next.directory && !next.git;
-  git.hidden = !next.git;
-  if (directory.textContent !== (next.directory ?? '')) directory.textContent = next.directory ?? '';
-  if (next.git && JSON.stringify(next.git) !== JSON.stringify(view?.git)) {
-    const { branch, changes } = next.git;
-    const counts = new Map<string, number>();
-    for (const line of changes) {
-      const flags = line.slice(0, 2);
-      const kind = flags === '??' || flags.includes('A') ? 'new'
-        : flags.includes('D') ? 'deleted' : flags.includes('R') ? 'renamed' : 'modified';
-      counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    }
-    const summary = Array.from(counts, ([kind, count]) => `${count} ${kind}`);
-    git.querySelector('summary')!.textContent = [branch, ...summary].join(' · ');
-    git.querySelector('pre')!.textContent = changes.join('\n');
+  if (git.textContent !== (next.gitStatus ?? '')) git.textContent = next.gitStatus ?? '';
+  if (next.modelRequired) {
+    context.textContent = '';
+    if (currentDevice?.admin && selected) {
+      const link = document.createElement('a');
+      link.href = '/settings/agents?agent=' + encodeURIComponent(selected.id);
+      link.textContent = 'Set model';
+      modelInfo.replaceChildren('Model not set · ', link);
+    } else modelInfo.textContent = 'Model not set';
   }
   if (next.context && JSON.stringify(next.context) !== JSON.stringify(view?.context)) {
     const { usedTokens, contextWindow, provider, modelId, thinking } = next.context;
@@ -453,10 +445,7 @@ function selectAgent(agent: Agent | undefined) {
   cancelAnimationFrame(frame);
   frame = 0;
   view = undefined;
-  workspace.hidden = true;
-  context.textContent = modelInfo.textContent = '';
-  git.open = false;
-  git.hidden = true;
+  git.textContent = context.textContent = modelInfo.textContent = '';
   messages.replaceChildren();
   queuedPrompts.replaceChildren();
   queue.hidden = empty.hidden = true;
@@ -593,6 +582,10 @@ function startSession(profile: Device) {
     listState = undefined;
     syncAgents();
     if (changed && settingsSection === 'devices') renderInviteAgents();
+    if (settingsSection === 'agents' && settings && !loadingSettings &&
+      agents.some(agent => agent.status !== 'offline' && !settings!.agents.some(entry => entry.id === agent.id && entry.catalog))) {
+      void loadSettings(profile);
+    }
   }, () => {
     listState = 'reconnecting';
     syncAgents();
@@ -665,7 +658,8 @@ function setupWorkspace(section: HTMLElement, agentId: string) {
       }
       directory.textContent = info.directory;
       publicKey.textContent = info.publicKey;
-      publicKey.hidden = copy.hidden = !info.publicKey;
+      publicKey.parentElement!.hidden = !info.publicKey;
+      section.querySelector<HTMLElement>('.key-access')!.hidden = !info.publicKey || Boolean(info.remote);
       generate.hidden = Boolean(info.publicKey);
       remote.querySelector('code')!.textContent = info.remote;
       remote.hidden = !info.remote;
@@ -724,11 +718,13 @@ async function loadSettings(device: Device) {
   try {
     const next = await api<Settings>('/api/settings');
     if (currentDevice !== device) return;
+    const requested = settings ? editorSelect.value : new URLSearchParams(location.search).get('agent') ?? selected?.id;
+    if (!settings) {
+      globalForm.querySelector('textarea')!.value = next.global;
+      globalForm.querySelector('.save-status')!.textContent = '';
+      globalForm.hidden = false;
+    }
     settings = next;
-    globalForm.querySelector('textarea')!.value = next.global;
-    globalForm.querySelector('.save-status')!.textContent = '';
-    globalForm.hidden = false;
-    const requested = new URLSearchParams(location.search).get('agent') ?? selected?.id;
     editorSelect.replaceChildren(...next.agents.map(agent => new Option(agent.name, agent.id, false, agent.id === requested)));
     editorSwitcher.hidden = !next.agents.length;
     noSettingsAgents.hidden = Boolean(next.agents.length);
@@ -946,7 +942,7 @@ prompt.addEventListener('keydown', event => {
 composer.addEventListener('submit', event => {
   event.preventDefault();
   const text = prompt.value.trim();
-  if (voiceBusy || live?.readyState !== WebSocket.OPEN || !text) return;
+  if (send.disabled || live?.readyState !== WebSocket.OPEN || !text) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text };
   stopTyping();
   outbox.pending.push(request);

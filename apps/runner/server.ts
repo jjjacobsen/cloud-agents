@@ -130,6 +130,7 @@ function connect() {
         if (!model && message.config.orchestrator?.provider) {
           const demo = session;
           session = await start(message.config);
+          send(connection, { type: 'catalog', catalog: session.catalog });
           await demo.close();
         }
         const refreshed = session.configure(message.config);
@@ -143,6 +144,7 @@ function connect() {
     }
     const { type, id, author, text } = message;
     if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || !text.trim()) return;
+    if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select a model in agent settings first' });
     if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the repository to finish cloning' });
     try {
       await session.submit(id, author, text);

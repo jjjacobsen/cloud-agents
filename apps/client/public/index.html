@@ -107,13 +107,7 @@
             </button>
           </div>
           <div class="composer-meta">
-            <div id="workspace" hidden>
-              <span id="directory"></span>
-              <details id="git" hidden>
-                <summary></summary>
-                <pre></pre>
-              </details>
-            </div>
+            <div id="git" title="↑ ahead · ↓ behind · * unstaged · ? untracked · + staged"></div>
             <div class="composer-stats">
               <span id="context"></span>
               <span id="feedback" role="status"></span>
@@ -220,7 +214,10 @@
               <section class="settings-card workspace-settings">
                 <h3>Workspace</h3>
                 <fieldset class="workspace-fields" hidden>
-                  <p>Directory: <code class="workspace-path"></code></p>
+                  <div>
+                    <p>Directory: <code class="workspace-path"></code></p>
+                    <p class="workspace-remote" hidden>Remote: <code></code></p>
+                  </div>
                   <form class="workspace-identity" method="post">
                     <div class="model-fields">
                       <label>Git name<input name="name" required autocomplete="off"></label>
@@ -229,14 +226,21 @@
                     <div class="save-actions"><button class="secondary" type="submit">Save Git identity</button></div>
                   </form>
                   <div class="workspace-key">
-                    <p>SSH public key</p>
-                    <code hidden></code>
                     <div class="save-actions">
+                      <span>SSH public key</span>
                       <button class="secondary generate-key" type="button">Generate key</button>
-                      <button class="secondary copy-key" type="button" hidden>Copy public key</button>
                     </div>
+                    <div class="key-value" hidden>
+                      <code></code>
+                      <button class="secondary copy-key" type="button" aria-label="Copy public key" title="Copy public key">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                          <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/>
+                        </svg>
+                        Copy
+                      </button>
+                    </div>
+                    <p class="key-access">For access to one GitHub repository, add this key under repository Settings → Deploy keys</p>
                   </div>
-                  <p class="workspace-remote" hidden>Remote: <code></code></p>
                   <p class="workspace-occupied" hidden>Workspace is not empty</p>
                   <form class="workspace-repository" method="post" hidden>
                     <label>Repository SSH URL<input name="url" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>

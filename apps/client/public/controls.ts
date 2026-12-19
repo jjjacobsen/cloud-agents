@@ -130,11 +130,14 @@ export function enhanceSelect(select: HTMLSelectElement) {
     list.replaceChildren(...matches);
     empty.hidden = Boolean(matches.length);
     const options = matches.filter(item => !item.hasAttribute('aria-disabled'));
-    highlight(options.find(item => item.getAttribute('aria-selected') === 'true') ?? options[0]);
+    const first = query || !select.selectedOptions[0]?.hidden ? options[0] : undefined;
+    highlight(options.find(item => item.getAttribute('aria-selected') === 'true') ?? first);
   }
 
   const refresh = () => {
-    value.textContent = select.selectedOptions[0]?.label ?? 'Select an option';
+    const selected = select.selectedOptions[0];
+    value.textContent = selected?.label ?? 'Select an option';
+    trigger.toggleAttribute('data-placeholder', Boolean(selected?.hidden));
     if (!labelIds || labelText) trigger.setAttribute('aria-label', labelText ? `${labelText}: ${value.textContent}` : value.textContent);
     trigger.disabled = select.matches(':disabled');
     if (!isOpen()) return;
@@ -196,7 +199,8 @@ export function enhanceSelect(select: HTMLSelectElement) {
         const options = Array.from(list.querySelectorAll<HTMLElement>('[role="option"]:not([aria-disabled])'));
         const current = active ? options.indexOf(active) : -1;
         const step = event.key === 'ArrowDown' ? 1 : -1;
-        highlight(options[Math.min(Math.max(current + step, 0), options.length - 1)]);
+        const next = current < 0 ? (step > 0 ? 0 : options.length - 1) : Math.min(Math.max(current + step, 0), options.length - 1);
+        highlight(options[next]);
         break;
       }
       case 'Enter':
@@ -232,15 +236,32 @@ function setOptions(select: HTMLSelectElement, options: HTMLOptionElement[], pre
   refreshSelect(select);
 }
 
+function placeholder(label: string) {
+  const option = new Option(label, '');
+  option.hidden = true;
+  return option;
+}
+
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
 
 export function modelFields(form: HTMLFormElement, agent: Settings['agents'][number]) {
   let catalog = agent.catalog;
   if (!catalog) return;
+  let primary = agent.orchestrator;
+  let secondary = agent.worker;
   const container = form.querySelector<HTMLElement>('.model-settings')!;
+  const save = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const sections = document.createElement('fieldset');
+  const notice = document.createElement('p');
   sections.className = 'model-roles';
-  container.replaceChildren(sections);
+  notice.className = 'model-selection-status';
+  notice.setAttribute('role', 'status');
+  container.replaceChildren(sections, notice);
+
+  function updateSave(message: string) {
+    notice.textContent = message;
+    save.textContent = message ? 'Save name and instructions' : 'Save';
+  }
 
   function role(title: string, name: string) {
     const section = document.createElement('section');
@@ -251,6 +272,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
     section.append(heading, fields);
     sections.append(section);
     return {
+      section,
       provider: selectField('Provider', `${name}Provider`, fields),
       model: selectField('Model', name, fields),
       thinking: selectField('Thinking', `${name}Thinking`, fields),
@@ -262,46 +284,70 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   function renderModels() {
     const { provider: defaultProvider, defaultModel, providers, models } = catalog!;
     sections.hidden = sections.disabled = !models.length;
-    if (!models.length) return;
+    if (!models.length) {
+      updateSave(providers.some(provider => provider.connected) ? 'No models available' : 'Connect a provider to choose a model');
+      return;
+    }
     const names = new Map(providers.map(provider => [provider.id, provider.name]));
     const available = [...new Set(models.map(model => model.provider))];
     const providerName = (id: string) => names.get(id) ?? id;
     const providerOptions = () => available.map(id => new Option(providerName(id), id));
     const forProvider = (id: string) => models.filter(model => model.provider === id);
     const modelOptions = (id: string) => forProvider(id).map(model => new Option(model.id, model.id));
-    const levels = (provider: string, id: string) => forProvider(provider).find(model => model.id === id)!.levels;
     const thinkingOptions = (supported: string[]) => supported.map(level => new Option(levelLabel(level), level));
-    const previous = (fields: typeof orchestrator, saved?: ModelChoice) => fields.provider.options.length
-      ? { provider: fields.provider.value, modelId: fields.model.value, thinking: fields.thinking.value }
-      : saved;
 
-    const primary = previous(orchestrator, agent.orchestrator);
-    const secondary = previous(worker, agent.worker);
-    setOptions(orchestrator.provider, providerOptions(), primary?.provider || defaultProvider,
-      available.includes(defaultProvider) ? defaultProvider : available[0]);
+    const selectedProvider = primary?.provider ?? defaultProvider;
+    const selectedModel = primary?.modelId ?? defaultModel;
+    setOptions(orchestrator.provider, [placeholder('Choose a provider'), ...providerOptions()], selectedProvider || (available.length === 1 ? available[0] : ''));
     const primaryProvider = orchestrator.provider.value;
-    const primaryOptions = modelOptions(primaryProvider);
-    setOptions(orchestrator.model, primaryOptions, primary?.modelId || defaultModel,
-      primaryOptions.some(option => option.value === defaultModel) ? defaultModel : primaryOptions[0].value);
-    const primaryModel = orchestrator.model.value;
-    const primaryLevels = levels(primaryProvider, primaryModel);
-    setOptions(orchestrator.thinking, [new Option('Provider default', ''), ...thinkingOptions(primaryLevels)], primary?.thinking ?? '');
+    const primaryModel = primaryProvider === selectedProvider ? forProvider(primaryProvider).find(model => model.id === selectedModel) : undefined;
+    orchestrator.model.disabled = !primaryProvider;
+    setOptions(orchestrator.model, [placeholder('Choose a model'), ...modelOptions(primaryProvider)], primaryModel?.id ?? '');
+    orchestrator.thinking.disabled = !primaryModel;
+    setOptions(orchestrator.thinking, primaryModel
+      ? [new Option('Provider default', ''), ...thinkingOptions(primaryModel.levels)]
+      : [placeholder('Select a model first')], primary?.thinking ?? '');
+    worker.section.hidden = !primaryModel;
+    if (!primaryModel) {
+      updateSave(selectedModel ? 'The configured model is unavailable. Choose a model, then save' : 'Choose an orchestrator model, then save');
+      return;
+    }
     const primaryThinking = orchestrator.thinking.value;
 
     const inherited = (value: string) => new Option(`${value} (inherited)`, '');
-    setOptions(worker.provider, [inherited(providerName(primaryProvider)), ...providerOptions()],
-      secondary?.provider ?? (secondary?.modelId ? defaultProvider : ''));
+    const selectedWorkerProvider = secondary?.provider ?? (secondary?.modelId ? defaultProvider : '');
+    setOptions(worker.provider, [inherited(providerName(primaryProvider)), ...providerOptions()], selectedWorkerProvider);
     const workerProvider = worker.provider.value;
-    const workerModels = modelOptions(workerProvider || primaryProvider);
-    if (!workerProvider || workerProvider === primaryProvider) workerModels.unshift(inherited(primaryModel));
-    setOptions(worker.model, workerModels, secondary?.modelId ?? '');
-    const workerLevels = worker.model.value ? levels(workerProvider || primaryProvider, worker.model.value) : primaryLevels;
-    const options = thinkingOptions(workerLevels);
-    if (!primaryThinking || workerLevels.includes(primaryThinking)) options.unshift(inherited(primaryThinking ? levelLabel(primaryThinking) : 'Provider default'));
+    const canInherit = !workerProvider || workerProvider === primaryProvider;
+    setOptions(worker.model, [canInherit ? inherited(primaryModel.id) : placeholder('Choose a model'), ...modelOptions(workerProvider || primaryProvider)],
+      workerProvider === selectedWorkerProvider ? secondary?.modelId ?? '' : '');
+    const workerModel = forProvider(workerProvider || primaryProvider).find(model => model.id === worker.model.value);
+    const workerLevels = workerModel?.levels ?? primaryModel.levels;
+    const waiting = !canInherit && !workerModel;
+    worker.thinking.disabled = waiting;
+    const options = waiting ? [placeholder('Select a model first')] : thinkingOptions(workerLevels);
+    if (!waiting && (!primaryThinking || workerLevels.includes(primaryThinking))) options.unshift(inherited(primaryThinking ? levelLabel(primaryThinking) : 'Provider default'));
     if (!options.length) options.push(new Option('Not supported', ''));
     setOptions(worker.thinking, options, secondary?.thinking ?? '');
+    updateSave(waiting ? 'Choose a subagent model, then save' : '');
   }
-  for (const select of [...Object.values(orchestrator), ...Object.values(worker)]) select.addEventListener('change', renderModels);
+
+  function onChange(fields: typeof orchestrator, update: (choice: ModelChoice, providerChanged: boolean) => void) {
+    for (const select of [fields.provider, fields.model, fields.thinking]) select.addEventListener('change', () => {
+      const providerChanged = select === fields.provider;
+      update({
+        provider: fields.provider.value,
+        modelId: providerChanged ? '' : fields.model.value,
+        thinking: providerChanged ? '' : fields.thinking.value,
+      }, providerChanged);
+      renderModels();
+    });
+  }
+  onChange(orchestrator, (choice, providerChanged) => {
+    primary = choice;
+    if (providerChanged && secondary && !secondary.provider) secondary = { ...secondary, modelId: '' };
+  });
+  onChange(worker, choice => { secondary = choice; });
   renderModels();
   if (catalog.providers.length) form.append(providerLogin(agent.id, catalog, next => {
     catalog = next;
@@ -310,7 +356,8 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
 }
 
 export function modelChoices(data: FormData) {
-  if (!data.get('orchestrator')) return {};
+  const workerProvider = data.get('workerProvider');
+  if (!data.get('orchestrator') || (workerProvider && workerProvider !== data.get('orchestratorProvider') && !data.get('worker'))) return {};
   const choice = (role: string): ModelChoice => ({
     provider: data.get(role) ? String(data.get(`${role}Provider`) || data.get('orchestratorProvider')) : '',
     modelId: String(data.get(role) ?? ''),
@@ -415,9 +462,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     const options = catalog.providers.filter(provider => provider.apiKey || provider.oauth).map(provider =>
       new Option(provider.connected ? `${provider.name} (connected)` : provider.name, provider.id));
     fields.hidden = !options.length;
-    const placeholder = new Option('Choose a provider', '');
-    placeholder.hidden = true;
-    setOptions(select, [placeholder, ...options], select.value);
+    setOptions(select, [placeholder('Choose a provider'), ...options], select.value);
     updateActions();
   }
 

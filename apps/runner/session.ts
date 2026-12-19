@@ -188,19 +188,21 @@ export async function openSession(path: string, publish: (view: View) => void, m
     let usedTokens = contextTokens(await root.context(context));
     let tail = watch.value.entries.at(-1)?.id;
     let run = (watch.value.docs[LiveDoc.definition.kind] as LiveState).run;
-    let git: View['git'];
+    let gitStatus: View['gitStatus'];
     function publishView() {
       const { model, thinkingLevel } = runConfig.orchestrator;
       const { provider, modelId } = model!;
       const contextWindow = models.getModel(provider, modelId)!.contextWindow;
       publish({
         ...current,
-        context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
-        ...(git ? { directory: workspace!.cwd, git } : {}),
+        gitStatus,
+        ...(guest && !modelConfig ? { modelRequired: true } : {
+          context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
+        }),
       });
     }
     async function refreshGit() {
-      git = await workspace?.gitStatus();
+      gitStatus = await workspace?.gitStatus();
       publishView();
     }
     await refreshGit();

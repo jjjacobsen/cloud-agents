@@ -358,19 +358,15 @@ button svg { width: 17px; }
 button:hover:not(:disabled) { background: var(--accent-hover); }
 button:disabled { background: var(--hover); color: var(--muted); cursor: default; }
 .composer-meta { padding: 4px 3px 0; color: var(--muted); font-size: 12px; }
-.composer-stats, #workspace { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
-.composer-stats, #workspace { font-family: var(--mono); }
-#directory:empty, #context:empty, #model-info:empty { display: none; }
+.composer-stats { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
+.composer-stats, #git { font-family: var(--mono); }
+#git:empty, #context:empty, #model-info:empty { display: none; }
 #feedback:empty { display: none; }
 #model-info { margin-inline-start: auto; }
 #model-info { overflow-wrap: anywhere; }
 #context[data-warning="true"] { color: var(--warning); }
 #git { max-width: 100%; overflow-wrap: anywhere; }
-#git[open] { width: 100%; }
-#git summary { cursor: pointer; }
-#git pre { max-height: 24dvh; overflow: auto; margin: 3px 0; white-space: pre-wrap; }
 #feedback[data-error], .error, .save-status[data-error] { color: var(--error); overflow-wrap: anywhere; }
-#directory { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .secondary:not(:disabled) { border: 1px solid var(--line); background: var(--surface); color: var(--accent); }
 .secondary:hover:not(:disabled) { background: var(--subtle); }
@@ -447,7 +443,10 @@ form.settings-card { display: grid; gap: 12px; }
 .workspace-settings, .workspace-fields, .workspace-fields form, .workspace-key { display: grid; gap: 10px; }
 .workspace-fields { gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .workspace-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
-.workspace-key code { padding: 6px 8px; border-radius: 6px; background: var(--subtle); }
+.key-value { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-radius: 6px; background: var(--subtle); }
+.key-value code { flex: 1; min-width: 0; user-select: all; }
+.copy-key { display: inline-flex; align-items: center; gap: 6px; }
+.key-access { color: var(--muted); font-size: 13px; }
 .workspace-retry { justify-self: start; }
 .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .preview-button { margin-left: auto; }
