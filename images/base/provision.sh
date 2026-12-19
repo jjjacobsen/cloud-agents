@@ -30,3 +30,4 @@ chmod 440 /etc/sudoers.d/cloud-agent-tools
 visudo -cf /etc/sudoers.d/cloud-agent-tools
 install -m 644 /opt/cloud-agents/images/base/cloud-runner.service /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable --now cloud-runner.service

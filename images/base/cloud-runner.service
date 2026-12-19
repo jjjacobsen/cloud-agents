@@ -7,7 +7,7 @@ Wants=network-online.target
 User=cloud-runner
 WorkingDirectory=/opt/cloud-agents/apps/runner
 ExecStart=/usr/local/bin/node server.ts --coding-tools
-Restart=on-failure
+Restart=always
 RestartSec=5
 UMask=0077
 

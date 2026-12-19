@@ -14,6 +14,8 @@ Use Node 24.22.1 through mise. Install dependencies in `apps/client` on the web 
 - Agent host: keep `ssh -NT -L 127.0.0.1:4311:127.0.0.1:4310 WEB_HOST` open, then run `mise run runner`
 - Browser device: keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` open and visit <http://127.0.0.1:4310>
 
+For [automatic startup and recovery](docs/arm64.md#automatic-startup), use systemd on Linux and Lima with launchd on macOS instead of the manual commands
+
 ## Pair a browser
 
 On the web host, run `node apps/client/auth.ts bootstrap`. Enter the one-time code and a device name in the browser within 10 minutes. This first device is an administrator. Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host

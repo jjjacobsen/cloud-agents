@@ -14,7 +14,7 @@ vm sudo bash /opt/cloud-agents/images/base/provision.sh
 
 The VM name sets the agent ID. Use lowercase letters, digits and single hyphens, up to 32 characters. To add a second agent, repeat these steps with a new name in place of `atlas`. Use the same web tunnel and a separate socket forward per VM. Do not clone a configured VM or share credentials
 
-Without a model selection, the VM serves the counter demo. Start the runner and [connect a model](../README.md#connect-a-model) in the browser. For manual setup instead, log in as the runner, not the Lima administrator or the tool user:
+Provisioning enables the runner at boot. Without a model selection, the VM serves the counter demo. [Connect a model](../README.md#connect-a-model) in the browser. For manual setup instead, log in as the runner, not the Lima administrator or the tool user:
 
 ```sh
 ssh -t -F ~/.lima/atlas/ssh.config lima-atlas 'cd /opt/cloud-agents/apps/runner && sudo -Hu cloud-runner node login.ts openai-codex gpt-6.3-astra'
@@ -24,20 +24,18 @@ If the runner is already active, run `vm sudo systemctl restart cloud-runner` af
 
 For API keys use the [same configuration files](../README.md#connect-a-model) under `/home/cloud-runner`. Keep the runner home private. Tool commands run as `agent` in `/home/agent/workspace`, not as the runner
 
-## Start or reconnect
+## Automatic startup
 
-Keep the web tunnel open on the VM host:
+On the Linux web host, run `bash ops/enable-web.sh` from the checkout instead of starting the web client manually. Enable lingering once with `loginctl enable-linger "$USER"` so the user service starts without login. Rerun the script if the checkout or mise Node path changes
 
-```sh
-ssh -NT -L 127.0.0.1:4311:127.0.0.1:4310 WEB_HOST
-```
-
-In another terminal, forward the tunnel into a private Unix socket. Run this only when the previous forward is gone. Keep this SSH connection open:
+On the Mac, sign in as the Lima owner. Verify `ssh -o BatchMode=yes WEB_HOST true` works without a password. Stop manual Cloud Agents forwards, then run:
 
 ```sh
-ssh -F ~/.lima/atlas/ssh.config -S none -o ExitOnForwardFailure=yes \
-  -R /var/lib/cloud-link/client.sock:127.0.0.1:4311 lima-atlas \
-  'chmod 660 /var/lib/cloud-link/client.sock && sudo systemctl start cloud-runner && exec sleep infinity'
+bash ops/enable-mac.sh WEB_HOST atlas nova
 ```
 
-After a dropped tunnel, remove the stale socket with `vm unlink /var/lib/cloud-link/client.sock` before reconnecting. The guest service retries automatically. VM startup and tunnel restoration after host reboot are manual
+List only existing VMs. Lima starts them at macOS login. FileVault still requires an unlock after a cold boot. Each guest starts its runner at boot. For older guests, run `vm sudo systemctl enable --now cloud-runner` once per VM
+
+LaunchAgents keep the shared loopback tunnel and each VM's private socket forward open. They retry when SSH or the network drops. The runner reconnects without restarting its conversation
+
+Check `systemctl --user status cloud-agents-client` on the web host and `vm systemctl status cloud-runner` in the guest. On the Mac, use `limactl list` and `launchctl print gui/$(id -u)/local.cloud-agents.web`. Replace `web` with `link.atlas` to check one VM tunnel
