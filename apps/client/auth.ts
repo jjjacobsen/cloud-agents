@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
+import type { WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import { createAgent, provisioning } from './provisioning.ts';
 import { settings, updateSettings } from './settings.ts';
 
 export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
@@ -179,12 +181,14 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
 
 export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string) => void, sync: () => void,
+  workspace: (agent: string, request: WorkspaceRequest) => Promise<WorkspaceInfo | { error: string }>,
 ): Promise<void> {
   const path = req.url?.split('?', 1)[0];
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
-  const method = path === '/api/settings' && req.method === 'POST' ? 'POST'
-    : path === '/api/settings' || path === '/api/me' || path === '/api/devices' ? 'GET'
-    : path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
+  const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
+  const method = path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
+    : path === '/api/me' || path === '/api/devices' ? 'GET'
+    : target || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
     res.setHeader('Allow', method);
@@ -199,6 +203,7 @@ export async function api(
       .all().map(toDevice));
   }
 
+  if (path === '/api/provision' && method === 'GET') return json(res, 200, provisioning());
   if (path === '/api/settings' && method === 'GET') return json(res, 200, settings());
   const body = await readBody(req, res);
   if (!body) return;
@@ -219,6 +224,22 @@ export async function api(
   // A device can be revoked while this request reads its body.
   if (!device || !db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)) {
     return fail(res, 401, 'Pair this device first');
+  }
+  if (target) {
+    if (!allowed(device, target)) return fail(res, 403, 'Agent access required');
+    if (typeof body.action !== 'string' || !['status', 'generate', 'identity', 'test', 'clone'].includes(body.action)) {
+      return fail(res, 400, 'Invalid workspace action');
+    }
+    const result = await workspace(target, body as WorkspaceRequest);
+    return json(res, 'error' in result ? 400 : 200, result);
+  }
+  if (path === '/api/provision') {
+    try {
+      return json(res, 202, createAgent(body));
+    } catch (error) {
+      if (error instanceof Error && !('code' in error)) return fail(res, 400, error.message);
+      throw error;
+    }
   }
   if (path === '/api/settings') {
     let result;

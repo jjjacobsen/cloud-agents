@@ -1,18 +1,24 @@
 #!/bin/bash
-# Run as the Lima owner. Arguments: web SSH host followed by existing VM names.
+# Run as the Lima owner.
 set -euo pipefail
-if (( $# < 2 )); then
-  echo "Usage: $0 WEB_HOST VM [VM ...]" >&2
-  exit 1
-fi
-export PATH="/opt/homebrew/bin:$PATH"
-web=$1
-shift
-domain="gui/$(id -u)"
-agents="$HOME/Library/LaunchAgents"
-dir="$HOME/.local/share/cloud-agents"
-mkdir -p "$agents" "$dir"
-install -m 755 "$(dirname "$0")/tunnel.sh" "$dir/tunnel.sh"
+
+mac_setup() {
+  umask 077
+  export PATH="/opt/homebrew/bin:$PATH"
+  domain="gui/$(id -u)"
+  agents="$HOME/Library/LaunchAgents"
+  dir="$HOME/.local/share/cloud-agents/host"
+  mkdir -p "$agents" "$dir"
+  chmod 700 "$dir"
+}
+
+valid_name() {
+  [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 32 ]]
+}
+
+pack() {
+  COPYFILE_DISABLE=1 tar --exclude='.*' --exclude=node_modules -cf - "$@"
+}
 
 supervise() {
   local label="local.cloud-agents.$1"
@@ -25,7 +31,7 @@ supervise() {
   plutil -insert Label -string "$label" "$plist"
   plutil -insert ProgramArguments -array "$plist"
   local i=0 arg
-  for arg in "$dir/tunnel.sh" "$@"; do
+  for arg in "$@"; do
     plutil -insert "ProgramArguments.$i" -string "$arg" "$plist"
     i=$((i + 1))
   done
@@ -34,8 +40,54 @@ supervise() {
   launchctl bootstrap "$domain" "$plist"
 }
 
-supervise web web "$web"
-for vm in "$@"; do
-  limactl autostart enable "$vm"
-  supervise "link.$vm" link "$vm"
-done
+enable_link() {
+  limactl autostart enable "$1"
+  supervise "link.$1" /bin/bash "$dir/ops/tunnel.sh" link "$1"
+}
+
+usage() {
+  printf 'Usage: %s WEB_HOST {VM [VM ...] | --host HOST_ID [VM ...]}\n' "$0" >&2
+  exit 1
+}
+
+main() {
+  (( $# >= 2 )) || usage
+  local web=$1 host='' vm
+  shift
+  if [[ $1 == --host ]]; then
+    (( $# >= 2 )) || usage
+    valid_name "$2" || usage
+    host=$2
+    shift 2
+  fi
+  for vm in "$@"; do
+    valid_name "$vm" || usage
+  done
+
+  local node="$HOME/.local/share/mise/installs/node/24/bin/node"
+  if [[ -n $host && ! -x $node ]]; then
+    printf 'Node 24 not found at %s\n' "$node" >&2
+    exit 1
+  fi
+  cd "$(dirname "$0")/.."
+  mac_setup
+  if [[ -n $host ]]; then
+    pack ops/{create-vm,enable-mac,tunnel}.sh ops/host.ts images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
+      (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$dir")
+  else
+    mkdir -p "$dir/ops"
+    install -m 755 ops/tunnel.sh "$dir/ops/tunnel.sh"
+  fi
+
+  supervise web /bin/bash "$dir/ops/tunnel.sh" web "$web"
+  for vm in "$@"; do
+    enable_link "$vm"
+  done
+  if [[ -n $host ]]; then
+    supervise host "$node" "$dir/ops/host.ts" "$host"
+  fi
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi

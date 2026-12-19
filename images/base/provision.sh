@@ -3,7 +3,7 @@
 set -euo pipefail
 
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git openssh-client
 
 cd "$(mktemp -d)"
 wget -q https://github.com/jdx/mise/releases/download/v2026.12.11/mise-v2026.12.11-linux-arm64.tar.gz -O mise.tar.gz

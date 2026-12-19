@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
-import { registerAgent, settings, catalogs, slugFor } from './settings.ts';
-import type { Agent, RunnerConfig, ServerMessage } from '../../packages/protocol/index.ts';
+import { registerHost } from './provisioning.ts';
+import { registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
+import type { Agent, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import { allowed, api, identify, type Device } from './auth.ts';
 
 function asset(name: string) {
@@ -17,6 +18,8 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/provisioning.css', ['text/css', asset('provisioning.css')]],
+  ['/provisioning.ts', ['text/javascript', stripTypeScriptTypes(asset('provisioning.ts'))]],
   ['/voice.css', ['text/css', asset('voice.css')]],
   ['/voice.ts', ['text/javascript', stripTypeScriptTypes(asset('voice.ts'))]],
   ['/style.css', ['text/css', asset('style.css')]],
@@ -99,18 +102,17 @@ function publishAgents() {
 function syncSettings() {
   const data = settings();
   for (const agent of data.agents) {
-    const profile = data.profiles.find(item => item.id === agent.profile)!;
     const { id, name, orchestrator, worker } = agent;
     const slug = slugFor(name);
     const entry: Registration = agents.get(id) ?? {
-      info: { id, name, slug, profile: profile.id, coding: profile.coding, status: 'offline' },
+      info: { id, name, slug, status: 'offline' },
       latest: offline,
     };
-    Object.assign(entry.info, { name, slug, profile: profile.id, coding: profile.coding });
+    Object.assign(entry.info, { name, slug });
     agents.set(id, entry);
     const config: RunnerConfig = {
-      name, orchestrator, worker, coding: profile.coding,
-      instructions: [data.system, data.global, profile.instructions, agent.instructions].filter(Boolean).join('\n\n'),
+      name, orchestrator, worker,
+      instructions: [data.system, data.global, agent.instructions].filter(Boolean).join('\n\n'),
     };
     const payload = JSON.stringify({ type: 'configure', config });
     if (entry.runner?.readyState === WebSocket.OPEN && entry.config !== payload) {
@@ -138,19 +140,38 @@ function sameOrigin(req: IncomingMessage) {
   return /^(localhost|127\.0\.0\.1):\d+$/.test(host!) && origin === 'http://' + host;
 }
 
+type WorkspaceResult = WorkspaceInfo | { error: string };
+const workspaceRequests = new Map<string, { runner: WebSocket; finish: (value: WorkspaceResult) => void }>();
+
+function workspace(agent: string, request: WorkspaceRequest): Promise<WorkspaceResult> {
+  const runner = agents.get(agent)?.runner;
+  if (runner?.readyState !== WebSocket.OPEN) return Promise.resolve({ error: 'Agent offline' });
+  return new Promise(resolve => {
+    const id = randomUUID();
+    function finish(result: WorkspaceResult) {
+      clearTimeout(timer);
+      workspaceRequests.delete(id);
+      resolve(result);
+    }
+    const timer = setTimeout(() => finish({ error: 'Workspace request timed out' }), 80_000);
+    workspaceRequests.set(id, { runner, finish });
+    runner.send(JSON.stringify({ type: 'workspace', id, request }));
+  });
+}
+
 function serve(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; form-action 'self'");
   res.setHeader('Cache-Control', 'no-store');
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
-    api(req, res, identify(req), revoke, syncSettings).catch(error => {
+    api(req, res, identify(req), revoke, syncSettings, workspace).catch(error => {
       console.error(error);
       res.writeHead(500).end();
     });
     return;
   }
   const path = req.url!.split('?', 1)[0];
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|profiles|agents|voice))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|voice))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
@@ -162,13 +183,15 @@ for (const port of [4310, 4312]) {
   const http = createServer(serve);
   http.on('upgrade', (req, socket, head) => {
     const list = req.url === '/agents';
-    const [, route, id] = req.url?.match(/^\/(runner|live|authorize)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
+    const [, route, id] = req.url?.match(/^\/(runner|host|live|authorize)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
     const browser = (list || route === 'live' || route === 'authorize') && sameOrigin(req);
     const runner = port === 4310 && route === 'runner' && !req.headers.origin && !agents.get(id)?.runner;
-    if (!browser && !runner) return socket.destroy();
+    const host = port === 4310 && route === 'host' && !req.headers.origin;
+    if (!browser && !runner && !host) return socket.destroy();
 
     sockets.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
+      if (host) return registerHost(peer, id);
       if (runner) return register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
@@ -203,8 +226,9 @@ for (const port of [4310, 4312]) {
 }
 
 function register(peer: WebSocket, id: string) {
+  const job = provisionJobs().find(item => item.id === id);
   if (!agents.has(id)) {
-    registerAgent(id);
+    registerAgent(id, job?.name);
     syncSettings();
   }
   const entry = agents.get(id)!;
@@ -225,6 +249,11 @@ function register(peer: WebSocket, id: string) {
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
+    if (parsed.type === 'workspace') {
+      const pending = workspaceRequests.get(parsed.id);
+      if (pending?.runner === peer) pending.finish(parsed.result);
+      return;
+    }
     if (parsed.type === 'authorization') {
       const pending = authorizations.get(parsed.id);
       if (pending?.runner !== peer) return;
@@ -237,12 +266,19 @@ function register(peer: WebSocket, id: string) {
       return;
     }
     if (parsed.type === 'view') {
+      if (job && job.status !== 'ready') {
+        job.status = 'ready';
+        saveProvisionJob(job);
+      }
       entry.latest = message;
       setStatus(parsed.view.status);
     }
     broadcast(message);
   });
   peer.on('close', () => {
+    for (const pending of workspaceRequests.values()) {
+      if (pending.runner === peer) pending.finish({ error: 'Agent disconnected' });
+    }
     for (const pending of authorizations.values()) {
       if (pending.runner === peer) pending.peer.close(4004);
     }

@@ -6,21 +6,35 @@ A self-hosted web app for working with Pi agents from a phone or computer. Each 
 
 [Architecture and build plan](docs/architecture.md)
 
-## Run on two hosts
+## Set up the web host
 
-Use Node 24.22.1 through mise. Install dependencies in `apps/client` on the web host and `apps/runner` on the agent host with `npm install`. Run these commands from the repository root:
+Use Linux with systemd and logind, mise, and a non-root login account with a systemd user session. The host needs access to Node and npm downloads. FFmpeg for voice and `qrencode` for pairing QR codes are optional
 
-- Web host: `mise run client`
-- Agent host: keep `ssh -NT -L 127.0.0.1:4311:127.0.0.1:4310 WEB_HOST` open, then run `mise run runner`
-- Browser device: keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` open and visit <http://127.0.0.1:4310>
+Stop any manually started web client. On the web host, review the checkout, then run these commands from its root as the account that will own the service:
 
-For [automatic startup and recovery](docs/arm64.md#automatic-startup), use systemd on Linux and Lima with launchd on macOS instead of the manual commands
+```sh
+mise trust
+mise run setup
+```
+
+Setup installs the web dependencies with the pinned Node version, enables and restarts `cloud-agents-client.service`, and enables lingering so the service can start at boot without a login. If the host requires an administrator to enable lingering, follow the command that setup prints, then rerun setup. Reruns keep the service's stored data and device grants. Check status with `systemctl --user status cloud-agents-client`
+
+## Connect a runner
+
+Use the [ARM64 VM guide](docs/arm64.md) for an agent with shell and file tools. For a standalone demo, open `ssh -NT -L 127.0.0.1:4311:127.0.0.1:4310 WEB_HOST` from the agent host. In a separate shell on that host, run these commands from the repository root:
+
+```sh
+mise exec -- npm ci --prefix apps/runner
+mise run runner
+```
 
 ## Pair a browser
 
-On the web host, run `node apps/client/auth.ts bootstrap`. Enter the one-time code and a device name in the browser within 10 minutes. This first device is an administrator. Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
+On the browser device, keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` open and visit <http://127.0.0.1:4310>. For direct browser access, use a private HTTPS reverse proxy to **`http://127.0.0.1:4312`**. Preserve the Host header and support WebSocket upgrades. Pair at the URL you will use. Browser credentials do not transfer between hosts
 
-For direct browser access without an SSH tunnel, forward a private HTTPS reverse proxy to **`http://127.0.0.1:4312`**. Preserve the Host header and support WebSocket upgrades. For example, run `tailscale serve --bg http://127.0.0.1:4312` on the web host. Pair at the HTTPS address, not localhost. Browser credentials do not transfer between hosts
+If no admin device is paired, run `mise exec -- node apps/client/auth.ts bootstrap` from the checkout on the web host as the service user. Keep the code private. Enter it with a device name in the browser within 10 minutes. This first device is an administrator
+
+Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
 
 Never expose port 4310. It accepts trusted runner connections without authentication. Keep the web host and runner tunnels private
 
@@ -32,9 +46,11 @@ Select the microphone beside Send, then Stop. The web host transcribes audio in 
 
 ## Configure agents
 
-In **Settings → Agents**, choose a display name and profile. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Profile → Agent. Administrators edit the last three layers. Changes apply on the next turn or after an offline runner reconnects
+In **Settings → Agents**, choose a display name. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Administrators edit Global and Agent instructions. Changes apply on the next turn or after an offline runner reconnects
 
-With a real model, both profiles can delegate work to temporary subagents. Both have shell and file tools in provisioned VMs. **Coding** also shows the workspace and Git status under the composer. **General** does not restrict tool access. Switching profiles does not erase history
+With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
+
+To clone a repository into `/home/agent/workspace`, open **Settings → Agents → Workspace** for the connected agent. Save the Git name and email. Select **Generate key** and add the public key to the Git host. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**
 
 ## Connect a model
 

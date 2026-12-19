@@ -25,8 +25,8 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
-import { makeProfile } from './profiles.ts';
 import type { ProviderInteraction } from './providers.ts';
+import { makeRunConfig } from './run-config.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
 export { loadModelConfig } from './models.ts';
@@ -130,33 +130,30 @@ function makeView({ docs, items }: TranscriptView): View {
   return { status, messages, queue };
 }
 
-export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, codingTools: boolean, initialConfig: RunnerConfig) {
-  if (codingTools) {
-    if (!modelConfig) throw new Error('--coding-tools requires a real model');
-    if (process.platform !== 'linux' || userInfo().username !== 'cloud-runner') {
-      throw new Error('--coding-tools requires the Linux guest cloud-runner account');
-    }
+export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig) {
+  if (guest && (process.platform !== 'linux' || userInfo().username !== 'cloud-runner')) {
+    throw new Error('--guest requires the Linux guest cloud-runner account');
   }
   const model = modelConfig ?? demoModel;
   const models = modelConfig ? await makeRealModels(modelConfig) : makeDemoModels();
   const { catalog, select } = await makeModelSelection(models, model);
   const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
-  const profile = makeProfile(initialConfig, select);
+  const runConfig = makeRunConfig(initialConfig, select);
   const registry = createRegistry();
-  const coding = codingTools ? (await import('./tools.ts')).makeCodingTools() : undefined;
+  const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
   let harness: Harness | undefined;
 
   async function closeHarness() {
     try {
       await harness?.close(context);
     } finally {
-      await coding?.connection.close();
+      await workspace?.connection.close();
     }
   }
 
   try {
-    const primary = modelConfig ? makeSubagents(() => harness!, () => profile.worker) : defineExtension({
+    const primary = modelConfig ? makeSubagents(() => harness!, () => runConfig.worker) : defineExtension({
       name: 'sample',
       tools: [count],
       hooks: [hook(CompactionTask, {
@@ -166,24 +163,23 @@ export async function openSession(path: string, publish: (view: View) => void, m
         }),
       })],
     });
-    const extensions = [profile.extension, primary];
+    const extensions = [runConfig.extension, primary, ...(workspace ? [workspace.extension] : [])];
     for (const extension of extensions) registry.install(extension);
-    if (coding) registry.install(coding.extension);
     harness = await Harness.open(await openNodeSqliteStorage(path), {
       models,
       registry,
-      env: coding?.env,
+      env: workspace?.env,
       settings: () => ({
-        extensions: coding ? [...extensions, coding.extension] : extensions,
+        extensions,
         afterFailedRun: 'continue',
         ...(modelConfig ? {} : { compaction: { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 } }),
       }),
     }, context);
 
-    const cwd = coding?.cwd ?? null;
+    const cwd = workspace?.cwd ?? null;
     const root = await harness.root(context, { agent: { model, cwd } });
     await root.configure({ cwd }, context);
-    await profile.attach(harness, root);
+    await runConfig.attach(harness, root);
     const watch = await root.watch(context);
     const transcript = new ConversationTranscript((query, limit, ctx) => root.entries(query, limit, undefined, ctx));
     let snapshot = transcript.merge(watch.value);
@@ -191,37 +187,41 @@ export async function openSession(path: string, publish: (view: View) => void, m
     let current = makeView(snapshot);
     let usedTokens = contextTokens(await root.context(context));
     let tail = watch.value.entries.at(-1)?.id;
+    let run = (watch.value.docs[LiveDoc.definition.kind] as LiveState).run;
     let git: View['git'];
     function publishView() {
-      const { model, thinkingLevel } = profile.orchestrator;
+      const { model, thinkingLevel } = runConfig.orchestrator;
       const { provider, modelId } = model!;
       const contextWindow = models.getModel(provider, modelId)!.contextWindow;
       publish({
         ...current,
         context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
-        directory: profile.coding ? coding?.cwd : undefined,
-        git: profile.coding ? git : undefined,
+        ...(git ? { directory: workspace!.cwd, git } : {}),
       });
     }
     async function refreshGit() {
-      git = coding && profile.coding ? await coding.gitStatus() : undefined;
+      git = await workspace?.gitStatus();
       publishView();
     }
     await refreshGit();
     watch.start(async call => {
       if (call.kind !== 'value') return;
-      const wasRunning = current.status === 'running';
+      const nextRun = (call.value.docs[LiveDoc.definition.kind] as LiveState).run;
+      const finishedTurn = run && (!nextRun || run.first !== nextRun.first);
+      run = nextRun;
       const last = call.value.entries.at(-1)?.id;
       if (tail !== last) {
         usedTokens = contextTokens(await root.context(context, { at: last }));
         tail = last;
       }
       current = makeView(transcript.merge(call.value));
-      if (wasRunning && current.status !== 'running') await refreshGit();
+      if (finishedTurn) await refreshGit();
       else publishView();
     });
     void watch.closed.then(end => {
-      if (end.kind === 'failed') publish({ ...makeView(transcript.merge(watch.value)), status: 'error' });
+      if (end.kind !== 'failed') return;
+      current = { ...makeView(transcript.merge(watch.value)), status: 'error' };
+      publishView();
     });
     harness.resume();
 
@@ -234,9 +234,10 @@ export async function openSession(path: string, publish: (view: View) => void, m
         await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);
       },
       configure(config: RunnerConfig) {
-        profile.configure(config);
-        if (current.status !== 'running') return refreshGit();
+        runConfig.configure(config);
+        if (current.status !== 'running') publishView();
       },
+      refreshGit,
       async close() {
         try {
           await watch.stop();

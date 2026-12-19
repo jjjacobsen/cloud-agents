@@ -440,10 +440,15 @@ form.settings-card { display: grid; gap: 12px; }
 .model-settings { display: grid; gap: 14px; }
 .model-settings h3 { margin-bottom: 5px; }
 .model-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px 12px; }
-.capabilities { display: grid; gap: 2px; margin: 0; padding-inline-start: 1.25em; color: var(--muted); font-size: 13px; }
-.capabilities li::marker { color: var(--accent); }
 #editor-switcher { max-width: 24rem; }
-form.agent-editor { border: 0; padding: 20px 0; background: transparent; gap: 18px; }
+.agent-editor { display: grid; gap: 18px; padding: 20px 0; }
+.agent-editor > form { border: 0; padding: 0; background: transparent; gap: 18px; }
+.agent-editor > form > label:first-child { max-width: 24rem; }
+.workspace-settings, .workspace-fields, .workspace-fields form, .workspace-key { display: grid; gap: 10px; }
+.workspace-fields { gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.workspace-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.workspace-key code { padding: 6px 8px; border-radius: 6px; background: var(--subtle); }
+.workspace-retry { justify-self: start; }
 .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .preview-button { margin-left: auto; }
 .save-status { color: var(--muted); font-size: 13px; }

@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
 import type { ProviderEvent, RunnerConfig, RunnerMessage, ServerMessage, View } from '../../packages/protocol/index.ts';
+import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
 
-const { values } = parseArgs({ options: { 'coding-tools': { type: 'boolean' }, agent: { type: 'string' } } });
-const guest = values['coding-tools'];
+const { values } = parseArgs({ options: { guest: { type: 'boolean' }, agent: { type: 'string' } } });
+const guest = Boolean(values.guest);
 const id = values.agent ?? (guest ? hostname().replace(/^lima-/, '') : 'atlas');
 if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || id.length > 32) throw new Error(`Invalid agent ID: ${id}`);
 const state = join(homedir(), '.local/state/cloud-agents');
@@ -24,7 +25,7 @@ let model = await loadModelConfig();
 const configPath = join(state, `${id}-profile.json`);
 const initialConfig: RunnerConfig = existsSync(configPath)
   ? JSON.parse(readFileSync(configPath, 'utf8'))
-  : { name: id, instructions: '', coding: false };
+  : { name: id, instructions: '' };
 function start(config: RunnerConfig) {
   if (!model && config.orchestrator?.provider) {
     const { provider, modelId } = config.orchestrator;
@@ -34,9 +35,11 @@ function start(config: RunnerConfig) {
   return openSession(database, next => {
     view = next;
     if (socket) send(socket, { type: 'view', view });
-  }, model, Boolean(guest && model), config);
+  }, model, guest, config);
 }
 let session = await start(initialConfig);
+let managingWorkspace = false;
+let cloning = false;
 
 function connect() {
   const endpoint = guest ? 'ws+unix:///var/lib/cloud-link/client.sock:' : 'ws://127.0.0.1:4311';
@@ -54,6 +57,25 @@ function connect() {
   };
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
+    if (message.type === 'workspace') {
+      const { id, request } = message;
+      if (!guest || managingWorkspace || (request.action === 'clone' && (view.status === 'running' || view.queue.length))) {
+        const error = !guest ? 'Workspace setup requires an agent VM' : 'Workspace is busy. Try again when the agent is idle';
+        return send(connection, { type: 'workspace', id, result: { error } });
+      }
+      managingWorkspace = true;
+      cloning = request.action === 'clone';
+      try {
+        const result = await workspace(request);
+        if (cloning) await session.refreshGit();
+        send(connection, { type: 'workspace', id, result });
+      } catch (error) {
+        send(connection, { type: 'workspace', id, result: { error: (error as Error).message } });
+      } finally {
+        managingWorkspace = cloning = false;
+      }
+      return;
+    }
     if (message.type === 'cancelAuth') {
       logins.get(message.id)?.controller.abort();
       return;
@@ -121,6 +143,7 @@ function connect() {
     }
     const { type, id, author, text } = message;
     if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || !text.trim()) return;
+    if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the repository to finish cloning' });
     try {
       await session.submit(id, author, text);
       send(connection, { type: 'ack', id });

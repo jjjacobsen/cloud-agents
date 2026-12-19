@@ -1,6 +1,10 @@
 [tools]
 node = "24.22.1"
 
+[tasks.setup]
+description = "Set up the Cloud Agents web service on Linux"
+run = "bash ops/setup-web.sh"
+
 [tasks.client]
 run = "node apps/client/server.ts"
 

@@ -1,7 +1,8 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelFields } from './controls.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
-import type { Agent, View, ClientMessage, ServerMessage, Settings } from '../../../packages/protocol/index.ts';
+import { setupProvisioning } from './provisioning.ts';
+import type { Agent, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 type Submission = Omit<ClientMessage, 'author'>;
@@ -23,8 +24,6 @@ const settingsContent = document.querySelector<HTMLElement>('#settings-content')
 const settingsPanels = settingsContent.querySelectorAll<HTMLElement>('[data-section]');
 const settingsStatus = document.querySelector<HTMLElement>('#settings-status')!;
 const globalForm = settingsPage.querySelector<HTMLFormElement>('[data-scope="global"]')!;
-const profileEditors = document.querySelector('#profile-editors')!;
-const profileEditor = document.querySelector<HTMLTemplateElement>('#profile-editor')!;
 const agentEditors = document.querySelector('#agent-editors')!;
 const agentEditor = document.querySelector<HTMLTemplateElement>('#agent-editor')!;
 const noSettingsAgents = document.querySelector<HTMLElement>('#no-settings-agents')!;
@@ -264,7 +263,7 @@ function updateMessage(row: Element, message: Message, previous?: Message) {
 }
 
 function renderMetadata(next: View) {
-  workspace.hidden = !selected?.coding || !next.directory;
+  workspace.hidden = !next.directory && !next.git;
   git.hidden = !next.git;
   if (directory.textContent !== (next.directory ?? '')) directory.textContent = next.directory ?? '';
   if (next.git && JSON.stringify(next.git) !== JSON.stringify(view?.git)) {
@@ -442,7 +441,6 @@ function selectAgent(agent: Agent | undefined) {
   selected = agent;
   if (previous?.id === agent?.id) {
     if (previous?.name !== agent?.name) renderAgent();
-    if (agent?.coding !== previous?.coding && view) renderMetadata(view);
     return;
   }
 
@@ -521,6 +519,10 @@ function syncRoute() {
   }
   settingsContent.scrollTop = 0;
   settingsStatus.hidden = settingsSection === 'devices' || settingsSection === 'voice';
+  if (settingsSection === 'agents') {
+    setupProvisioning();
+    if (settings?.agents.length) showEditor();
+  }
   if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
   else if (settingsSection === 'devices') void loadDevices(currentDevice!);
   else if (!settings && !loadingSettings) void loadSettings(currentDevice!);
@@ -601,7 +603,6 @@ function clearSettings() {
   settings = undefined;
   settingsStatus.textContent = '';
   globalForm.hidden = noSettingsAgents.hidden = true;
-  profileEditors.replaceChildren();
   editorSwitcher.hidden = true;
   editorSelect.replaceChildren();
   agentEditors.replaceChildren();
@@ -612,30 +613,103 @@ function clearSettings() {
 function showEditor() {
   const id = editorSelect.value;
   let existing = false;
-  for (const form of agentEditors.querySelectorAll('form')) {
-    form.hidden = form.dataset.id !== id;
-    if (!form.hidden) existing = true;
+  for (const form of agentEditors.querySelectorAll<HTMLFormElement>('form[data-scope="agent"]')) {
+    const editor = form.parentElement!;
+    editor.hidden = form.dataset.id !== id;
+    if (!editor.hidden) existing = true;
   }
   if (existing) return;
 
   const agent = settings!.agents.find(entry => entry.id === id)!;
-  const form = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
+  const editor = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLElement;
+  const form = editor.querySelector('form')!;
   form.dataset.id = id;
   form.querySelector('input')!.value = agent.name;
-  const select = form.querySelector('select')!;
-  select.replaceChildren(...settings!.profiles.map(profile => new Option(profile.name, profile.id)));
-  select.value = agent.profile;
-  enhanceSelect(select);
   modelFields(form, agent);
   form.querySelector('textarea')!.value = agent.instructions;
   form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
-  agentEditors.append(form);
+  agentEditors.append(editor);
+  setupWorkspace(editor.querySelector<HTMLElement>('.workspace-settings')!, agent.id);
+}
+
+function setupWorkspace(section: HTMLElement, agentId: string) {
+  const fields = section.querySelector('fieldset')!;
+  const directory = section.querySelector('.workspace-path')!;
+  const identity = section.querySelector<HTMLFormElement>('.workspace-identity')!;
+  const name = identity.querySelector<HTMLInputElement>('[name="name"]')!;
+  const email = identity.querySelector<HTMLInputElement>('[name="email"]')!;
+  const publicKey = section.querySelector<HTMLElement>('.workspace-key code')!;
+  const generate = section.querySelector<HTMLButtonElement>('.generate-key')!;
+  const copy = section.querySelector<HTMLButtonElement>('.copy-key')!;
+  const remote = section.querySelector<HTMLElement>('.workspace-remote')!;
+  const occupied = section.querySelector<HTMLElement>('.workspace-occupied')!;
+  const repository = section.querySelector<HTMLFormElement>('.workspace-repository')!;
+  const url = repository.querySelector('input')!;
+  const status = section.querySelector('.save-status')!;
+  const retry = section.querySelector<HTMLButtonElement>('.workspace-retry')!;
+
+  function setStatus(message: string, error = false) {
+    status.toggleAttribute('data-error', error);
+    status.textContent = message;
+  }
+
+  async function request(body: WorkspaceRequest, progress: string, success = '') {
+    fields.disabled = true;
+    retry.hidden = true;
+    setStatus(progress);
+    try {
+      const info = await api<WorkspaceInfo>('/api/workspace/' + encodeURIComponent(agentId), body);
+      if (body.action === 'status' || body.action === 'identity') {
+        name.value = info.name;
+        email.value = info.email;
+      }
+      directory.textContent = info.directory;
+      publicKey.textContent = info.publicKey;
+      publicKey.hidden = copy.hidden = !info.publicKey;
+      generate.hidden = Boolean(info.publicKey);
+      remote.querySelector('code')!.textContent = info.remote;
+      remote.hidden = !info.remote;
+      occupied.hidden = !info.occupied || Boolean(info.remote);
+      repository.hidden = info.occupied || Boolean(info.remote);
+      fields.hidden = false;
+      setStatus(success);
+    } catch (error) {
+      retry.hidden = !fields.hidden;
+      setStatus((error as Error).message, true);
+    } finally {
+      fields.disabled = false;
+    }
+  }
+
+  const load = () => void request({ action: 'status' }, 'Loading workspace…');
+  retry.addEventListener('click', load);
+  identity.addEventListener('submit', event => {
+    event.preventDefault();
+    void request({ action: 'identity', name: name.value.trim(), email: email.value.trim() }, 'Saving Git identity…', 'Git identity saved');
+  });
+  generate.addEventListener('click', () => void request({ action: 'generate' }, 'Generating SSH key…', 'SSH key generated'));
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(publicKey.textContent!);
+      setStatus('Public key copied');
+    } catch (error) {
+      setStatus((error as Error).message, true);
+    }
+  });
+  repository.addEventListener('submit', event => {
+    event.preventDefault();
+    const remoteUrl = url.value.trim();
+    if (event.submitter?.getAttribute('value') === 'clone') {
+      void request({ action: 'clone', url: remoteUrl }, 'Cloning repository…', 'Repository cloned');
+    } else {
+      void request({ action: 'test', url: remoteUrl }, 'Testing connection…', 'Connection works');
+    }
+  });
+  load();
 }
 
 function showPreview(form: HTMLFormElement) {
-  const profileId = form.querySelector('select')!.value;
-  const profile = settings!.profiles.find(entry => entry.id === profileId)!;
-  const layers = [settings!.system, settings!.global, profile.instructions, form.querySelector('textarea')!.value];
+  const layers = [settings!.system, settings!.global, form.querySelector('textarea')!.value];
   preview.querySelectorAll('li p').forEach((text, index) => {
     text.textContent = layers[index] || 'None';
   });
@@ -654,25 +728,12 @@ async function loadSettings(device: Device) {
     globalForm.querySelector('textarea')!.value = next.global;
     globalForm.querySelector('.save-status')!.textContent = '';
     globalForm.hidden = false;
-    profileEditors.replaceChildren(...next.profiles.map(profile => {
-      const form = profileEditor.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
-      form.dataset.id = profile.id;
-      form.querySelector('h3')!.textContent = profile.name;
-      const tools = ['Shared and agent instructions', 'Subagents', 'Shell and file tools'];
-      if (profile.coding) tools.push('Workspace and Git status');
-      for (const tool of tools) {
-        const item = document.createElement('li');
-        item.textContent = tool;
-        form.querySelector('.capabilities')!.append(item);
-      }
-      form.querySelector('textarea')!.value = profile.instructions;
-      return form;
-    }));
-    editorSelect.replaceChildren(...next.agents.map(agent => new Option(agent.name, agent.id, false, agent.id === selected?.id)));
+    const requested = new URLSearchParams(location.search).get('agent') ?? selected?.id;
+    editorSelect.replaceChildren(...next.agents.map(agent => new Option(agent.name, agent.id, false, agent.id === requested)));
     editorSwitcher.hidden = !next.agents.length;
     noSettingsAgents.hidden = Boolean(next.agents.length);
     refreshSelect(editorSelect);
-    if (next.agents.length) showEditor();
+    if (settingsSection === 'agents' && next.agents.length) showEditor();
     settingsStatus.textContent = '';
   } catch (error) {
     if (currentDevice !== device) return;
@@ -782,8 +843,7 @@ settingsPage.addEventListener('submit', async event => {
   const data = new FormData(form);
   const instructions = data.get('instructions');
   const body = scope === 'global' ? { scope, instructions }
-    : scope === 'profile' ? { scope, id, instructions }
-    : { scope, id, instructions, name: data.get('name'), profile: data.get('profile'), ...modelChoices(data) };
+    : { scope, id, instructions, name: data.get('name'), ...modelChoices(data) };
   const buttons = settingsPage.querySelectorAll<HTMLButtonElement>('form[data-scope] button:enabled');
   const fields = form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input:enabled, textarea:enabled, select:enabled');
   const status = form.querySelector('.save-status')!;

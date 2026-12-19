@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="/controls.css">
     <link rel="stylesheet" href="/voice.css">
+    <link rel="stylesheet" href="/provisioning.css">
     <script type="module" src="/app.ts"></script>
   </head>
   <body class="pairing">
@@ -131,7 +132,6 @@
         <nav id="settings-nav" aria-label="Settings">
           <a href="/settings/devices">Devices</a>
           <a href="/settings/global">Global instructions</a>
-          <a href="/settings/profiles">Profiles</a>
           <a href="/settings/agents">Agents</a>
           <a href="/settings/voice">Voice</a>
         </nav>
@@ -199,37 +199,57 @@
             <div class="save-actions"><button type="submit">Save</button><p class="save-status" role="status"></p></div>
           </form>
         </section>
-        <section data-section="profiles" aria-labelledby="profiles-title" hidden>
-          <h2 id="profiles-title">Profiles</h2>
-          <div class="settings-list" id="profile-editors"></div>
-          <template id="profile-editor">
-            <form class="settings-card" data-scope="profile" method="post">
-              <h3></h3>
-              <ul class="capabilities"></ul>
-              <label>Instructions<textarea name="instructions" rows="5"></textarea></label>
-              <div class="save-actions"><button type="submit">Save</button><p class="save-status" role="status"></p></div>
-            </form>
-          </template>
-        </section>
         <section data-section="agents" aria-labelledby="agents-title" hidden>
           <h2 id="agents-title">Agents</h2>
           <p id="no-settings-agents" hidden>No agents available</p>
+          <div id="provisioning"></div>
           <div id="editor-switcher" hidden><select aria-label="Agent"></select></div>
           <div id="agent-editors"></div>
           <template id="agent-editor">
-            <form class="settings-card agent-editor" data-scope="agent" method="post">
-              <div class="model-fields">
+            <div class="agent-editor">
+              <form class="settings-card" data-scope="agent" method="post">
                 <label>Display name<input name="name" required maxlength="64"></label>
-                <label>Profile<select name="profile" required></select></label>
-              </div>
-              <div class="model-settings"></div>
-              <label>Agent instructions<textarea name="instructions" rows="5"></textarea></label>
-              <div class="save-actions">
-                <button type="submit">Save</button>
+                <div class="model-settings"></div>
+                <label>Agent instructions<textarea name="instructions" rows="5"></textarea></label>
+                <div class="save-actions">
+                  <button type="submit">Save</button>
+                  <p class="save-status" role="status"></p>
+                  <button type="button" class="secondary preview-button">Effective instructions</button>
+                </div>
+              </form>
+              <section class="settings-card workspace-settings">
+                <h3>Workspace</h3>
+                <fieldset class="workspace-fields" hidden>
+                  <p>Directory: <code class="workspace-path"></code></p>
+                  <form class="workspace-identity" method="post">
+                    <div class="model-fields">
+                      <label>Git name<input name="name" required autocomplete="off"></label>
+                      <label>Git email<input name="email" type="email" required autocomplete="off"></label>
+                    </div>
+                    <div class="save-actions"><button class="secondary" type="submit">Save Git identity</button></div>
+                  </form>
+                  <div class="workspace-key">
+                    <p>SSH public key</p>
+                    <code hidden></code>
+                    <div class="save-actions">
+                      <button class="secondary generate-key" type="button">Generate key</button>
+                      <button class="secondary copy-key" type="button" hidden>Copy public key</button>
+                    </div>
+                  </div>
+                  <p class="workspace-remote" hidden>Remote: <code></code></p>
+                  <p class="workspace-occupied" hidden>Workspace is not empty</p>
+                  <form class="workspace-repository" method="post" hidden>
+                    <label>Repository SSH URL<input name="url" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+                    <div class="save-actions">
+                      <button class="secondary" type="submit" value="test">Test connection</button>
+                      <button class="secondary" type="submit" value="clone">Clone repository</button>
+                    </div>
+                  </form>
+                </fieldset>
                 <p class="save-status" role="status"></p>
-                <button type="button" class="secondary preview-button">Effective instructions</button>
-              </div>
-            </form>
+                <button class="secondary workspace-retry" type="button" hidden>Retry</button>
+              </section>
+            </div>
           </template>
           <dialog class="instruction-preview" aria-labelledby="preview-title">
             <header>
@@ -239,7 +259,6 @@
             <ol>
               <li><strong>System</strong><p></p></li>
               <li><strong>Global</strong><p></p></li>
-              <li><strong>Profile</strong><p></p></li>
               <li><strong>Agent</strong><p></p></li>
             </ol>
           </dialog>

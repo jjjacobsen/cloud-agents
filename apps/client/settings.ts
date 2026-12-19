@@ -12,6 +12,12 @@ export function slugFor(name: string) {
   return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
 }
 
+function checkedSlug(name: string) {
+  const slug = slugFor(name);
+  if (!slug || name.length > 64) throw new Error('Use a name with letters or numbers and at most 64 characters');
+  return slug;
+}
+
 function choice(value: unknown, catalog: ModelCatalog, parent?: ModelChoice): ModelChoice | undefined {
   if (value == null) return;
   const { provider, modelId, thinking } = value as ModelChoice;
@@ -31,31 +37,74 @@ function store() {
   closeSync(openSync(path, 'a', 0o600));
   chmodSync(path, 0o600);
   const db = new DatabaseSync(path, { timeout: 1000 });
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS global_settings (
-      id INTEGER PRIMARY KEY CHECK (id = 1), instructions TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS profiles (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL, coding INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS agents (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, profile TEXT NOT NULL REFERENCES profiles(id), instructions TEXT NOT NULL
-    );
-    INSERT INTO global_settings VALUES (1, '') ON CONFLICT(id) DO NOTHING;
-    INSERT INTO profiles VALUES ('general', 'General', '', 0), ('coding', 'Coding', '', 1) ON CONFLICT(id) DO NOTHING;
-  `);
-  if (!db.prepare('PRAGMA table_info(agents)').all().some(row => row.name === 'choices')) {
-    db.exec(`ALTER TABLE agents ADD COLUMN choices TEXT NOT NULL DEFAULT '{}'`);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const columns = db.prepare('PRAGMA table_info(agents)').all();
+    const legacy = columns.some(row => row.name === 'profile');
+    // Keep the original rows and their profile references intact.
+    if (legacy) db.exec('ALTER TABLE agents RENAME TO legacy_agents');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS provisioning (
+        host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS global_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1), instructions TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL, choices TEXT NOT NULL DEFAULT '{}'
+      );
+      INSERT INTO global_settings VALUES (1, '') ON CONFLICT(id) DO NOTHING;
+    `);
+    if (legacy) {
+      const choices = columns.some(row => row.name === 'choices') ? 'a.choices' : "'{}'";
+      db.exec(`
+        INSERT INTO agents (id, name, instructions, choices)
+        SELECT a.id, a.name,
+          CASE
+            WHEN coalesce(p.instructions, '') = '' THEN a.instructions
+            WHEN a.instructions = '' THEN p.instructions
+            ELSE p.instructions || char(10, 10) || a.instructions
+          END,
+          ${choices}
+        FROM legacy_agents a LEFT JOIN profiles p ON p.id = a.profile
+      `);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.close();
+    throw error;
   }
   return database = db;
 }
 
-export function registerAgent(id: string): void {
-  const names = new Set(settings().agents.map(agent => slugFor(agent.name)));
-  const title = id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
-  let name = title;
-  for (let i = 2; names.has(slugFor(name)); i++) name = `${title} ${i}`;
-  store().prepare("INSERT INTO agents (id, name, profile, instructions) VALUES (?, ?, 'coding', '') ON CONFLICT(id) DO NOTHING").run(id, name);
+type ProvisionJob = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
+
+// Keep only the most recent request for each host across web service restarts.
+export function provisionJobs() {
+  return store().prepare('SELECT * FROM provisioning').all() as ProvisionJob[];
+}
+
+export function saveProvisionJob(job: ProvisionJob) {
+  store().prepare(`INSERT INTO provisioning (host, id, name, status) VALUES (?, ?, ?, ?)
+    ON CONFLICT(host) DO UPDATE SET id = excluded.id, name = excluded.name, status = excluded.status`)
+    .run(job.host, job.id, job.name, job.status);
+}
+
+export function registerAgent(id: string, requestedName?: string): void {
+  const db = store();
+  if (db.prepare('SELECT 1 FROM agents WHERE id = ?').get(id)) return;
+  const names = new Set(db.prepare('SELECT name FROM agents').all().map(row => slugFor(row.name as string)));
+  let name: string;
+  if (requestedName !== undefined) {
+    name = requestedName.trim();
+    if (names.has(checkedSlug(name))) throw new Error('That agent URL is already in use');
+  } else {
+    const title = id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
+    name = title;
+    for (let i = 2; names.has(slugFor(name)); i++) name = `${title} ${i}`;
+  }
+  db.prepare("INSERT INTO agents (id, name, instructions) VALUES (?, ?, '') ON CONFLICT(id) DO NOTHING").run(id, name);
 }
 
 export function settings(): Settings {
@@ -63,13 +112,7 @@ export function settings(): Settings {
   return {
     system,
     global: db.prepare('SELECT instructions FROM global_settings WHERE id = 1').get()!.instructions as string,
-    profiles: db.prepare('SELECT id, name, instructions, coding FROM profiles ORDER BY coding, id').all().map(row => ({
-      id: row.id as string,
-      name: row.name as string,
-      instructions: row.instructions as string,
-      coding: row.coding === 1,
-    })),
-    agents: db.prepare('SELECT * FROM agents ORDER BY id').all().map(({ choices, ...agent }) => ({
+    agents: db.prepare('SELECT id, name, instructions, choices FROM agents ORDER BY id').all().map(({ choices, ...agent }) => ({
       ...agent, ...JSON.parse(choices as string), catalog: catalogs.get(agent.id as string),
     })),
   };
@@ -77,21 +120,17 @@ export function settings(): Settings {
 
 export function updateSettings(body: unknown): Settings {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid settings update');
-  const { scope, id, instructions, name, profile } = body as Record<string, unknown>;
+  const { scope, id, instructions, name } = body as Record<string, unknown>;
   if (typeof instructions !== 'string') throw new Error('Instructions must be text');
 
   if (scope === 'global') {
     store().prepare('UPDATE global_settings SET instructions = ? WHERE id = 1').run(instructions);
-  } else if (scope === 'profile' && typeof id === 'string') {
-    const result = store().prepare('UPDATE profiles SET instructions = ? WHERE id = ?').run(instructions, id);
-    if (!result.changes) throw new Error('Unknown profile');
-  } else if (scope === 'agent' && typeof id === 'string' && typeof name === 'string' && typeof profile === 'string') {
+  } else if (scope === 'agent' && typeof id === 'string' && typeof name === 'string') {
     const title = name.trim();
-    const slug = slugFor(title);
-    if (!slug || title.length > 64) throw new Error('Use a name with letters or numbers and at most 64 characters');
-    if (settings().agents.some(agent => agent.id !== id && slugFor(agent.name) === slug)) throw new Error('That agent URL is already in use');
+    const slug = checkedSlug(title);
+    const pending = provisionJobs().filter(job => job.status === 'creating' || job.status === 'connecting');
+    if ([...settings().agents, ...pending].some(agent => agent.id !== id && slugFor(agent.name) === slug)) throw new Error('That agent URL is already in use');
     const db = store();
-    if (!db.prepare('SELECT 1 FROM profiles WHERE id = ?').get(profile)) throw new Error('Unknown profile');
     let choices = null;
     if ('orchestrator' in body && 'worker' in body) {
       const catalog = catalogs.get(id);
@@ -99,8 +138,8 @@ export function updateSettings(body: unknown): Settings {
       const orchestrator = choice(body.orchestrator, catalog);
       choices = JSON.stringify({ orchestrator, worker: choice(body.worker, catalog, orchestrator) });
     }
-    const result = db.prepare('UPDATE agents SET name = ?, profile = ?, instructions = ?, choices = coalesce(?, choices) WHERE id = ?')
-      .run(title, profile, instructions, choices, id);
+    const result = db.prepare('UPDATE agents SET name = ?, instructions = ?, choices = coalesce(?, choices) WHERE id = ?')
+      .run(title, instructions, choices, id);
     if (!result.changes) throw new Error('Unknown agent');
   } else {
     throw new Error('Invalid settings update');

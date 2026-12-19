@@ -66,6 +66,8 @@ Keep Pi types and storage formats inside the runner. The protocol needs agent st
 
 Networking determines which devices can reach the host. HTTPS authenticates the host and encrypts traffic. Pairing authorizes a browser profile, not the whole physical device. The [web client](../README.md#pair-a-browser) stores credential hashes and grants in its own SQLite database. Only the browser listener goes behind the HTTPS proxy. Runner links still depend on trusted SSH tunnels
 
+A Mac provisioning worker connects through the same private tunnel as the runners. The host controller and its locally staged template stay outside the guest VMs. Only an administrator can request creation. The worker accepts a generated VM ID, not shell commands, paths or an image URL. The web process has no VM host SSH keys
+
 Each installation has its own trust records. No central login, organization directory, or private network required. Before internet access:
 
 1. Bootstrap the owner from the web server console. Pair each agent with a short-lived, single-use code and verify its identity. The VM opens an authenticated outbound connection over TLS. No public VM port is required
@@ -86,7 +88,7 @@ The web server can see content and, if compromised, could impersonate a device u
 
 ## Configuration and updates
 
-Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. The web client combines the release's system instructions with global, profile and agent instructions from its private settings database. Each runner caches its own configuration. Active work keeps the instructions and tools it started with. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
+Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. The web client combines the release's system instructions with global and agent instructions from its private settings database. Each runner caches its own configuration. Active work keeps the instructions and tools it started with. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
 
 Target one operator command per installation, later an admin button with a preview and confirmation. A release pins the web client, protocol, runner, Pi Durable, CLI tools, and image digests for each architecture. Build once, not 20 independent upgrades. Pi Durable is experimental, so verify storage compatibility for each release
 

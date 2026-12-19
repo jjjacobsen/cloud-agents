@@ -2,7 +2,8 @@ import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/cho
 import { configure, defineDoc, defineExtension, LiveDoc, type Agent, type AgentChange, type Conversation, type EntryId, type Harness, type LiveState, type RegistrySnapshot } from '@earendil-works/pi-durable';
 import type { ModelChoice, RunnerConfig } from '../../packages/protocol/index.ts';
 
-const RunProfile = defineDoc<{ first?: EntryId; config?: RunnerConfig }>({
+const RunConfig = defineDoc<{ first?: EntryId; config?: RunnerConfig }>({
+  // Keep the stored key so an active run resumes with its pinned configuration.
   kind: 'cloud.run-profile',
   version: 1,
   scope: 'conversation',
@@ -16,7 +17,7 @@ type AgentResolver = {
   resolveAgent(id: Conversation['id'], registry: RegistrySnapshot | undefined, ctx: Context): Promise<Agent>;
 };
 
-export function makeProfile(initialConfig: RunnerConfig, selectModel: (choice?: ModelChoice) => AgentChange) {
+export function makeRunConfig(initialConfig: RunnerConfig, selectModel: (choice?: ModelChoice) => AgentChange) {
   function resolve(config: RunnerConfig) {
     const orchestrator = selectModel(config.orchestrator);
     const worker = config.worker;
@@ -34,22 +35,22 @@ export function makeProfile(initialConfig: RunnerConfig, selectModel: (choice?: 
   let active = next;
   let run: LiveState['run'];
 
-  function pin(root: Conversation, first: EntryId | undefined, profile: typeof active) {
+  function pin(root: Conversation, first: EntryId | undefined, pinned: typeof active) {
     return root.commit(async tx => {
-      await configure(tx, root.id, profile.orchestrator);
-      const saved = await tx.doc(RunProfile, root.id);
+      await configure(tx, root.id, pinned.orchestrator);
+      const saved = await tx.doc(RunConfig, root.id);
       if (first === undefined) delete saved.first;
       else saved.first = first;
-      saved.config = profile.config;
+      saved.config = pinned.config;
     }, context);
   }
 
   return {
     extension: defineExtension({
+      // Stored conversations can select this extension by name.
       name: 'cloud-profile',
       sections: [{ key: 'cloud-profile', tag: false, render: () => `Your agent name is ${active.config.name}.\n\n${active.config.instructions}` }],
     }),
-    get coding() { return active.config.coding; },
     get orchestrator() { return active.orchestrator; },
     get worker() { return active.worker; },
     async attach(harness: Harness, root: Conversation) {
@@ -62,7 +63,7 @@ export function makeProfile(initialConfig: RunnerConfig, selectModel: (choice?: 
         if (id === root.id) await pending;
         return resolveAgent(id, registry, ctx);
       };
-      const saved = await harness.snapshot(RunProfile, root.id, context);
+      const saved = await harness.snapshot(RunConfig, root.id, context);
       const observation = (await harness.observeDoc(LiveDoc, root.id, {
         advance(call) {
           if (call.kind !== 'value') return;
@@ -73,9 +74,9 @@ export function makeProfile(initialConfig: RunnerConfig, selectModel: (choice?: 
           active = next;
           if (!run) return;
           const { first } = run;
-          const profile = active;
+          const pinned = active;
           // Do not call the Session from its synchronous observer.
-          pending = Promise.resolve().then(() => pin(root, first, profile));
+          pending = Promise.resolve().then(() => pin(root, first, pinned));
           void pending.catch(console.error);
         },
         end() {},

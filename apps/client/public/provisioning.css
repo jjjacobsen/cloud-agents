@@ -1,0 +1,17 @@
+#provisioning { margin-block: 12px; }
+#provisioning > button { min-height: 32px; }
+#provisioning > .save-status:not(:empty), .provisioning-jobs:not(:empty) { margin-top: 6px; }
+.provisioning-jobs, .provisioning-host-status { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.provisioning-jobs [data-error] { color: var(--error); }
+.provisioning-host-status:empty { display: none; }
+.provisioning-dialog {
+  width: min(25rem, 94vw);
+  max-height: 86dvh;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+}
+.provisioning-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.provisioning-actions { display: flex; justify-content: flex-end; gap: 8px; }

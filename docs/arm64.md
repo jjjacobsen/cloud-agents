@@ -2,6 +2,20 @@
 
 Use Lima 2.3 on Apple silicon. Start the web client separately. Keep it on loopback. Anyone who can submit prompts can execute commands as `agent` in the VM, including commands with network access
 
+## Register a VM host
+
+On the Mac, sign in as the Lima owner. Use Node 24 from mise and verify `ssh -o BatchMode=yes WEB_HOST true` works. From a trusted copy of the release, run:
+
+```sh
+bash ops/enable-mac.sh WEB_HOST --host build-mac
+```
+
+Replace `build-mac` with a unique lowercase host ID. Append existing VM names if they also need supervised tunnels. The script copies the runner and VM template into the user's private application directory and starts a provisioning worker at login. Rerun it to refresh the template
+
+From **Settings → Agents → New agent**, choose a name and an online host. Each request creates a fresh VM with its own persistent disk. Configure the model and optional Git workspace after it connects. A failed VM stays on the Mac for inspection with `limactl list`. No VM is automatically deleted or reused
+
+## Manual creation
+
 From the repository root on the VM host, create a fresh instance:
 
 ```sh

@@ -35,16 +35,23 @@ export type ProviderEvent =
   | { status: 'done'; catalog?: ModelCatalog }
   | { status: 'error'; error: string };
 type Choices = { orchestrator?: ModelChoice; worker?: ModelChoice };
-export type Agent = { id: string; slug: string; name: string; profile: string; coding: boolean; status: View['status'] | 'offline' };
+export type WorkspaceRequest =
+  | { action: 'status' | 'generate' }
+  | { action: 'identity'; name: string; email: string }
+  | { action: 'test' | 'clone'; url: string };
+export type WorkspaceInfo = {
+  directory: string; name: string; email: string; publicKey: string; remote: string; occupied: boolean;
+};
+export type Agent = { id: string; slug: string; name: string; status: View['status'] | 'offline' };
 
 export type Settings = {
   system: string;
   global: string;
-  profiles: { id: string; name: string; instructions: string; coding: boolean }[];
-  agents: (Choices & { id: string; name: string; profile: string; instructions: string; catalog?: ModelCatalog })[];
+  agents: (Choices & { id: string; name: string; instructions: string; catalog?: ModelCatalog })[];
 };
-export type RunnerConfig = Choices & { name: string; instructions: string; coding: boolean };
+export type RunnerConfig = Choices & { name: string; instructions: string };
 export type RunnerMessage = ClientMessage
+  | { type: 'workspace'; id: string; request: WorkspaceRequest }
   | { type: 'authorize'; id: string; request: ProviderRequest }
   | { type: 'authReply'; id: string; promptId: string; answer: string }
   | { type: 'cancelAuth'; id: string }
@@ -52,6 +59,7 @@ export type RunnerMessage = ClientMessage
 
 export type ClientMessage = { type: 'submit'; id: string; author: string; text: string };
 export type ServerMessage =
+  | { type: 'workspace'; id: string; result: WorkspaceInfo | { error: string } }
   | { type: 'authorization'; id: string; event: ProviderEvent }
   | { type: 'catalog'; catalog: ModelCatalog }
   | { type: 'view'; view: View }
