@@ -22,6 +22,12 @@ For direct browser access without an SSH tunnel, forward a private HTTPS reverse
 
 Never expose port 4310. It accepts trusted runner connections without authentication. Keep the web host and runner tunnels private
 
+## Voice
+
+Install FFmpeg on the web host. In **Settings → Voice**, an administrator downloads the English Parakeet model once. Use HTTPS or localhost for microphone access. The microphone and optional keyboard shortcut apply only to this browser
+
+Select the microphone beside Send, then Stop. The web host transcribes audio in memory and does not save recordings. Each transcript goes into the draft at the cursor. Review it before sending
+
 ## Configure agents
 
 In **Settings → Agents**, choose a display name and profile. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Profile → Agent. Administrators edit the last three layers. Changes apply on the next turn or after an offline runner reconnects

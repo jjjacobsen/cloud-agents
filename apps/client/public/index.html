@@ -8,6 +8,7 @@
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="/controls.css">
+    <link rel="stylesheet" href="/voice.css">
     <script type="module" src="/app.ts"></script>
   </head>
   <body class="pairing">
@@ -130,10 +131,34 @@
           <a href="/settings/global">Global instructions</a>
           <a href="/settings/profiles">Profiles</a>
           <a href="/settings/agents">Agents</a>
+          <a href="/settings/voice">Voice</a>
         </nav>
       </aside>
       <div class="settings-content" id="settings-content">
         <p class="save-status" id="settings-status" role="status" hidden></p>
+        <section data-section="voice" aria-labelledby="voice-title" hidden>
+          <h2 id="voice-title">Voice</h2>
+          <div class="settings-list">
+            <section class="settings-card voice-settings">
+              <h3>Parakeet · English</h3>
+              <div class="save-actions">
+                <p id="voice-model" class="save-status" role="status"></p>
+                <button id="voice-download" hidden>Download model · 731 MB</button>
+              </div>
+            </section>
+            <section class="settings-card voice-settings">
+              <h3>This browser</h3>
+              <label>Microphone<select id="voice-device"><option value="">System default</option></select></label>
+              <button class="secondary" id="voice-detect">Detect microphones</button>
+              <p id="voice-device-error" role="alert" class="error" hidden></p>
+              <div class="save-actions">
+                <span>Record shortcut</span>
+                <button class="secondary" id="voice-shortcut">Set shortcut</button>
+                <button class="secondary" id="voice-clear" hidden>Clear</button>
+              </div>
+            </section>
+          </div>
+        </section>
         <section data-section="devices" aria-labelledby="devices-title" hidden>
           <h2 id="devices-title">Devices</h2>
           <p class="error" id="devices-error" role="alert"></p>

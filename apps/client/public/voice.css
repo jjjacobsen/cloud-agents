@@ -1,0 +1,20 @@
+button.voice-control {
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--muted);
+}
+button.voice-control:hover:not(:disabled) { background: var(--subtle); color: var(--text); }
+button.voice-control[data-stage="recording"] { background: var(--error-wash); color: var(--error); }
+.voice-wave { display: none; width: min(35%, 180px); height: 16px; margin-block-end: 9px; }
+.voice-wave.active { display: block; }
+.voice-wave path { fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
+.voice-status { padding: 4px 3px 0; color: var(--muted); font-size: 12px; }
+.voice-status:empty { display: none; }
+.voice-status[data-error] { color: var(--error); overflow-wrap: anywhere; }
+.voice-settings { display: grid; gap: 12px; }
+.voice-settings > button { justify-self: start; }

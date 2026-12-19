@@ -102,7 +102,7 @@ function makeView({ docs, items }: TranscriptView): View {
     } else if (message?.role === 'toolResult') {
       let activity = message.toolName === subagentName ? workerActivity(message.details) : undefined;
       if (activity?.status === 'running' && message.isError) {
-        activity = { ...activity, status: 'failed', detail: `${activity.detail}\n\nWorker stopped before returning a summary` };
+        activity = { ...activity, status: 'failed', detail: 'Worker stopped before returning a summary' };
       }
       const text = activity ? 'Subagent' : `${message.toolName}:\n${contentText(message.content)}`;
       messages.push({ id: `tool:${message.toolCallId}`, role: 'tool', text, ...(activity ? { activity } : {}) });

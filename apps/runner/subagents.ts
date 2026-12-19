@@ -1,5 +1,5 @@
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { AssistantEntry, configure, defineExtension, defineTool, LiveDoc, type AgentChange, type ConversationView, type Harness, type LiveState } from '@earendil-works/pi-durable';
+import { AssistantEntry, configure, defineExtension, defineTool, LiveDoc, type AgentChange, type ConversationView, type Harness, type LiveState, type ToolSlot } from '@earendil-works/pi-durable';
 
 import type { WorkerActivity } from '../../packages/protocol/index.ts';
 
@@ -12,26 +12,34 @@ export function workerActivity(details: unknown) {
   return activity?.task === undefined ? undefined : activity;
 }
 
-function completedTools(entries: ConversationView['entries']) {
+function latestBash(entries: ConversationView['entries']) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const message = entries[i].model?.[0];
+    if (message?.role !== 'assistant' || message.stopReason === 'aborted' || message.stopReason === 'error') continue;
+    for (let j = message.content.length - 1; j >= 0; j--) {
+      const call = message.content[j];
+      if (call.type !== 'toolCall' || call.name !== 'bash' || typeof call.arguments.command !== 'string') continue;
+      const command = call.arguments.command.trim();
+      const line = command.split(/[\r\n]/, 1)[0].slice(0, 160).trimEnd();
+      if (line) return `$ ${line}${line.length < command.length ? '…' : ''}`;
+    }
+  }
+}
+
+function toolLines(entries: ConversationView['entries'], bash: string | undefined, live: ToolSlot[] = []) {
   const tools = new Map<string, string>();
   for (const entry of entries) {
     const message = entry.model?.[0];
-    if (message?.role === 'toolResult') tools.set(message.toolCallId, `${message.toolName.slice(0, 64)}: ${message.isError ? 'failed' : 'done'}`);
+    if (message?.role === 'toolResult' && message.toolName !== 'bash') {
+      tools.set(message.toolCallId, `${message.toolName.slice(0, 64)}: ${message.isError ? 'failed' : 'done'}`);
+    }
   }
-  return tools;
-}
-
-function toolLines(tools: Map<string, string>) {
-  return [...tools.values()].slice(-12).join('\n');
-}
-
-function progress({ docs, entries }: ConversationView) {
-  const live = docs[LiveDoc.definition.kind] as LiveState;
-  const tools = completedTools(entries);
-  for (const tool of live.tools ?? []) {
-    if (!tools.has(tool.callId)) tools.set(tool.callId, `${tool.name.slice(0, 64)}: ${tool.status}`);
+  for (const tool of live) {
+    if (tool.name !== 'bash' && !tools.has(tool.callId)) tools.set(tool.callId, `${tool.name.slice(0, 64)}: ${tool.status}`);
   }
-  return toolLines(tools);
+  const lines = [...tools.values()].slice(bash ? -11 : -12);
+  if (bash) lines.push(bash);
+  return lines.join('\n');
 }
 
 export function makeSubagents(getHarness: () => Harness, workerModel: () => AgentChange | undefined) {
@@ -75,12 +83,15 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
         };
         const worker = (await api.conversation(id, ctx))!;
         const watch = await conversation.watch(ctx);
-        let detail = '';
-        async function update(view: ConversationView) {
-          const next = progress(view) || 'Working';
-          if (next === detail) return;
-          detail = next;
-          await api.details({ ...activity, status: 'running', detail }, ctx);
+        let bash: string | undefined;
+        let lastTools: string | undefined;
+        async function update({ docs, entries }: ConversationView) {
+          const live = docs[LiveDoc.definition.kind] as LiveState;
+          bash = latestBash(entries) ?? bash;
+          const tools = toolLines(entries, bash, live.tools);
+          if (tools === lastTools) return;
+          lastTools = tools;
+          await api.details({ ...activity, status: 'running', detail: '', tools }, ctx);
         }
         try {
           await update(watch.value);
@@ -96,11 +107,12 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
           const summary = (text.length > maxSummary ? `${text.slice(0, maxSummary - 1)}…` : text)
             || (result.status === 'unanswered' ? `Worker failed: ${result.reason}` : 'Worker ended without a summary');
           const recent = await conversation.entries({}, 50, undefined, ctx);
-          const tools = toolLines(completedTools([...recent.items].reverse()));
+          const entries = [...recent.items].reverse();
+          const tools = toolLines(entries, latestBash(entries) ?? bash);
           return {
             output: [{ type: 'text', text: summary }],
             isError: !text,
-            details: { ...activity, status: text ? 'done' : 'failed', detail: tools ? `${tools}\n\n${summary}` : summary },
+            details: { ...activity, status: text ? 'done' : 'failed', detail: summary, tools },
           };
         } finally {
           await watch.stop();

@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import { downloadVoice, transcribe, voiceState } from './voice.ts';
 import { settings, updateSettings } from './settings.ts';
 
 export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
@@ -125,10 +126,54 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
 
 const slug = /^(?=[a-z0-9-]{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+let transcribing = false;
+
+async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: Device | undefined) {
+  if (!device) return fail(res, 401, 'Pair this device first');
+  if (req.url === '/api/voice' && req.method === 'GET') return json(res, 200, { state: voiceState() });
+  if (req.method !== 'POST') return fail(res, 405, 'Method not allowed');
+  if (req.url === '/api/voice/download') {
+    if (!device.admin) return fail(res, 403, 'Admin access required');
+    try {
+      await downloadVoice();
+      return json(res, 200, { state: voiceState() });
+    } catch {
+      return fail(res, 502, 'Could not download and verify the voice model');
+    }
+  }
+  if (req.url !== '/api/voice/transcribe') return fail(res, 404, 'Not found');
+  if (!/^audio\/(webm|mp4|ogg)(;|$)/i.test(req.headers['content-type'] ?? '')) return fail(res, 415, 'Unsupported audio format');
+  if (voiceState() !== 'ready') return fail(res, 503, 'Set up the model in Settings → Voice');
+  if (transcribing) return fail(res, 409, 'Another recording is being transcribed');
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  transcribing = true;
+  try {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > 24 * 1024 * 1024) {
+        req.resume();
+        return fail(res, 413, 'Recording exceeds 24 MiB');
+      }
+      chunks.push(chunk);
+    }
+    if (!identify(req)) return fail(res, 401, 'Pair this device first');
+    const text = await transcribe(Buffer.concat(chunks), controller.signal);
+    json(res, 200, { text });
+  } catch {
+    if (!controller.signal.aborted) fail(res, 422, 'Could not transcribe this recording');
+  } finally {
+    transcribing = false;
+  }
+}
+
 export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string) => void, sync: () => void,
 ): Promise<void> {
   const path = req.url?.split('?', 1)[0];
+  if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
   const method = path === '/api/settings' && req.method === 'POST' ? 'POST'
     : path === '/api/settings' || path === '/api/me' || path === '/api/devices' ? 'GET'
     : path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;

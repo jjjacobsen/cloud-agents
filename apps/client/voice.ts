@@ -1,0 +1,139 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { createWriteStream, statSync } from 'node:fs';
+import { mkdir, rename, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import type { TranscribeModel as VoiceModel } from 'transcribe-cpp';
+
+const modelFile = 'parakeet-unified-en-0.6b-Q8_0.gguf';
+const modelDir = join(homedir(), '.local/share/cloud-agents-client/models');
+const modelPath = join(modelDir, modelFile);
+const modelUrl = 'https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/' + modelFile;
+const modelSize = 731357568;
+const modelHash = '4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795';
+const sampleRate = 16000;
+const maxSeconds = 10 * 60;
+let available: boolean | undefined;
+let download: Promise<void> | undefined;
+let model: VoiceModel | undefined;
+let idle: ReturnType<typeof setTimeout> | undefined;
+
+function hasVoiceTools() {
+  try {
+    import.meta.resolve('transcribe-cpp');
+  } catch {
+    return false;
+  }
+  return spawnSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 2000, killSignal: 'SIGKILL' }).status === 0;
+}
+
+export function voiceState(): 'ready' | 'missing' | 'downloading' | 'unavailable' {
+  if (!(available ??= hasVoiceTools())) return 'unavailable';
+  if (download) return 'downloading';
+  const file = statSync(modelPath, { throwIfNoEntry: false });
+  return file?.isFile() && file.size === modelSize ? 'ready' : 'missing';
+}
+
+async function fetchModel() {
+  await mkdir(modelDir, { recursive: true, mode: 0o700 });
+  const temporary = `${modelPath}.${randomUUID()}.part`;
+  const signal = AbortSignal.timeout(30 * 60_000);
+  try {
+    const response = await fetch(modelUrl, { signal });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw new Error('Cannot download the voice model');
+    }
+    const hash = createHash('sha256');
+    let size = 0;
+    await pipeline(response.body, async function* (source) {
+      for await (const chunk of source) {
+        size += chunk.length;
+        if (size > modelSize) throw new Error('Voice model exceeds the expected size');
+        hash.update(chunk);
+        yield chunk;
+      }
+    }, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }), { signal });
+    if (size !== modelSize || hash.digest('hex') !== modelHash) throw new Error('Voice model failed verification');
+    await rename(temporary, modelPath);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+export function downloadVoice(): Promise<void> {
+  if (download) return download;
+  const state = voiceState();
+  if (state === 'ready') return Promise.resolve();
+  if (state === 'unavailable') return Promise.reject(new Error('Voice is unavailable'));
+  download = fetchModel().finally(() => { download = undefined; });
+  return download;
+}
+
+function decode(audio: Buffer, signal: AbortSignal) {
+  const pcm = new Float32Array(maxSeconds * sampleRate);
+  const bytes = new Uint8Array(pcm.buffer);
+  const decodeSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  return new Promise<Float32Array>((resolve, reject) => {
+    const child = spawn('ffmpeg', [
+      '-nostdin', '-max_alloc', '67108864', '-filter_threads', '1',
+      '-protocol_whitelist', 'pipe', '-format_whitelist', 'matroska,webm,ogg,mov,mp4,m4a,3gp,3g2,mj2',
+      '-max_streams', '8', '-threads', '1', '-i', 'pipe:0', '-map', '0:a:0',
+      '-t', String(maxSeconds), '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1',
+    ], { signal: decodeSignal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] });
+    let size = 0;
+    let failed = false;
+    child.once('error', () => { failed = true; });
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (size + chunk.length > bytes.length) {
+        failed = true;
+        child.kill('SIGKILL');
+      } else {
+        bytes.set(chunk, size);
+        size += chunk.length;
+      }
+    });
+    child.once('close', code => {
+      if (decodeSignal.aborted) reject(decodeSignal.reason);
+      else if (failed || code !== 0 || !size || size % 4) reject(new Error('Cannot decode audio'));
+      else resolve(pcm.subarray(0, size / 4));
+    });
+    // FFmpeg can close the input pipe before reading all bytes at the duration limit.
+    child.stdin.on('error', error => {
+      if ((error as NodeJS.ErrnoException).code !== 'EPIPE') failed = true;
+    });
+    child.stdin.end(audio);
+  });
+}
+
+export async function transcribe(audio: Buffer, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
+  if (voiceState() !== 'ready') throw new Error('Voice is not ready');
+  if (!audio.length) throw new Error('Audio is empty');
+  const pcm = await decode(audio, signal);
+  signal.throwIfAborted();
+  clearTimeout(idle);
+  try {
+    if (!model) {
+      const { TranscribeModel } = await import('transcribe-cpp');
+      model = await TranscribeModel.load(modelPath, { backend: 'cpu' });
+    }
+    signal.throwIfAborted();
+    const result = await model.transcribe(pcm, { language: 'en', timestamps: 'none', signal }).catch(() => {
+      // Native errors can include a partial transcript.
+      signal.throwIfAborted();
+      throw new Error('Voice transcription failed');
+    });
+    signal.throwIfAborted();
+    if (result.aborted || result.truncated) throw new Error('Voice transcription did not finish');
+    return result.text.trim();
+  } finally {
+    const warm = model;
+    if (warm) idle = setTimeout(() => {
+      model = undefined;
+      warm.dispose();
+    }, 3 * 60_000).unref();
+  }
+}

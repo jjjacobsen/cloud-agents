@@ -1,4 +1,5 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelFields } from './controls.ts';
+import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
 import type { Agent, View, ClientMessage, ServerMessage, Settings } from '../../../packages/protocol/index.ts';
 
@@ -87,6 +88,11 @@ let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
 let view: View | undefined;
 let outbox = loadOutbox();
+let voiceBusy = false;
+const voice = setupVoice(prompt, send, busy => {
+  voiceBusy = busy;
+  updateSend();
+});
 
 function agentPath(agent: Agent) {
   return `/c/${encodeURIComponent(agent.slug)}`;
@@ -155,7 +161,7 @@ function resizePrompt() {
 }
 
 function updateSend() {
-  send.disabled = live?.readyState !== WebSocket.OPEN || !prompt.value.trim();
+  send.disabled = voiceBusy || live?.readyState !== WebSocket.OPEN || !prompt.value.trim();
 }
 
 function renderFeedback() {
@@ -235,8 +241,8 @@ function updateMessage(row: Element, message: Message, previous?: Message) {
     activity.querySelector('.activity-title')!.textContent = 'Subagent · ' + title;
     renderMarkdown(activity.querySelector<HTMLElement>('.activity-task')!, info.task);
   }
-  if (info.detail !== previousInfo?.detail || info.status !== previousInfo?.status) {
-    const { tools, result } = activityParts(info.status, info.detail);
+  if (info.detail !== previousInfo?.detail || info.tools !== previousInfo?.tools || info.status !== previousInfo?.status) {
+    const { tools, result } = info.tools === undefined ? activityParts(info.status, info.detail) : { tools: info.tools, result: info.detail };
     const output = activity.querySelector<HTMLElement>('.activity-tools')!;
     const summary = activity.querySelector<HTMLElement>('.activity-detail')!;
     output.hidden = activity.querySelector<HTMLElement>('.activity-tools-heading')!.hidden = !tools;
@@ -402,6 +408,7 @@ function selectAgent(agent: Agent | undefined) {
     return;
   }
 
+  voice.cancel();
   stopLive?.();
   stopLive = undefined;
   live = undefined;
@@ -449,7 +456,8 @@ function syncRoute() {
   const section = Array.from(settingsPanels).find(panel => `/settings/${panel.dataset.section}` === location.pathname)?.dataset.section;
   if (preview.open) preview.close();
   const previous = settingsSection;
-  settingsSection = currentDevice?.admin ? section : undefined;
+  settingsSection = (currentDevice?.admin || section === 'voice') ? section : undefined;
+  if (settingsSection) voice.cancel();
   sidebar.hidden = conversation.hidden = Boolean(settingsSection);
   settingsPage.hidden = !settingsSection;
   syncAgents(true);
@@ -467,8 +475,9 @@ function syncRoute() {
     else link.removeAttribute('aria-current');
   }
   settingsContent.scrollTop = 0;
-  settingsStatus.hidden = settingsSection === 'devices';
-  if (settingsSection === 'devices') void loadDevices(currentDevice!);
+  settingsStatus.hidden = settingsSection === 'devices' || settingsSection === 'voice';
+  if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
+  else if (settingsSection === 'devices') void loadDevices(currentDevice!);
   else if (!settings && !loadingSettings) void loadSettings(currentDevice!);
 }
 
@@ -525,7 +534,9 @@ function startSession(profile: Device) {
   pairForm.reset();
   pairScreen.hidden = true;
   document.body.classList.remove('pairing');
-  openSettings.hidden = !profile.admin;
+  openSettings.hidden = false;
+  openSettings.href = profile.admin ? '/settings/devices' : '/settings/voice';
+  for (const link of settingsNav) link.hidden = !profile.admin && link.pathname !== '/settings/voice';
   syncRoute();
   stopDirectory = connect('/agents', data => {
     const message: { type: 'agents'; agents: Agent[] } = JSON.parse(data);
@@ -826,7 +837,7 @@ prompt.addEventListener('keydown', event => {
 composer.addEventListener('submit', event => {
   event.preventDefault();
   const text = prompt.value.trim();
-  if (live?.readyState !== WebSocket.OPEN || !text) return;
+  if (voiceBusy || live?.readyState !== WebSocket.OPEN || !text) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text };
   outbox.pending.push(request);
   prompt.value = '';

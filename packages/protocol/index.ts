@@ -12,6 +12,7 @@ export type WorkerActivity = {
   label?: string;
   status: string;
   detail: string;
+  tools?: string;
   model?: { provider: string; modelId: string; thinking: string };
 };
 export type ModelChoice = { provider?: string; modelId: string; thinking: string };
