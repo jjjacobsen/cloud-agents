@@ -26,8 +26,7 @@
   transform: rotate(45deg);
   content: '';
 }
-.select-trigger:hover:not(:disabled), .select-trigger[aria-expanded="true"] { background: var(--subtle); }
-.select-trigger[aria-expanded="true"] { border-color: var(--accent); }
+.select-trigger:is(:hover, :focus-visible):not(:disabled), .select-trigger[aria-expanded="true"] { background: var(--subtle); }
 .sidebar-edit-row .select-control { flex: 0 0 min(34%, 140px); }
 .sidebar-edit-row .select-trigger { gap: 6px; min-height: 38px; padding-inline: 7px 10px; font-size: inherit; }
 @media (max-width: 620px) {
@@ -58,7 +57,7 @@
   font: inherit;
   font-size: 16px;
 }
-.select-popup > input:focus { outline: 0; border-color: var(--accent); }
+.select-popup > input:focus-visible { background: var(--hover); }
 .select-options { display: block; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .select-options > [role="option"] {
   display: flex;
@@ -82,7 +81,7 @@
   transform: rotate(-45deg);
   content: '';
 }
-.select-options > [data-active], .select-options > :not([aria-disabled]):hover { background: var(--accent-wash); }
+.select-options > [data-active], .select-options > :not([aria-disabled]):hover { background: var(--hover); }
 .select-options > [aria-disabled] { color: var(--muted); cursor: default; }
 .select-empty { padding: 5px 8px; color: var(--muted); }
 

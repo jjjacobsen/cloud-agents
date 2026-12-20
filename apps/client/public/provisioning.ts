@@ -415,12 +415,12 @@ function mountMachine(section: HTMLElement) {
       <button type="button" class="secondary machine-delete" value="delete">Delete</button>
     </div>
     <p class="provisioning-resources"><span id="backup-machine-note" hidden>A running VM stops and restarts automatically during backup. </span><a href="/settings/backups">View backups</a></p>
-    <details class="machine-ssh" hidden>
-      <summary>Administrator SSH</summary>
-      <p class="provisioning-resources">Run on <strong></strong> as the Lima owner. This account has sudo access</p>
-      <div class="key-value"><code></code><button type="button" class="secondary" aria-label="Copy SSH command">Copy</button></div>
-    </details>
     <p class="machine-status save-status" role="status"></p>
+    <section class="machine-ssh" aria-labelledby="machine-ssh-title" hidden>
+      <h4 id="machine-ssh-title">Administrator SSH</h4>
+      <p class="provisioning-resources">Run on <strong></strong> as the Lima owner, the Mac user account that manages this VM. The SSH login has sudo access in the VM</p>
+      <div class="key-value"><code></code><button type="button" class="secondary" aria-label="Copy SSH command">Copy</button></div>
+    </section>
     <dialog class="provisioning-dialog" aria-labelledby="delete-machine-title" aria-describedby="delete-machine-warning">
       <form class="settings-card">
         <h3 id="delete-machine-title">Delete agent</h3>
@@ -438,7 +438,7 @@ function mountMachine(section: HTMLElement) {
   const resources = section.querySelector<HTMLElement>('.provisioning-resources')!;
   const status = section.querySelector<HTMLElement>('.machine-status')!;
   const buttons = section.querySelectorAll<HTMLButtonElement>('.machine-actions button');
-  const ssh = section.querySelector<HTMLDetailsElement>('.machine-ssh')!;
+  const ssh = section.querySelector<HTMLElement>('.machine-ssh')!;
   const command = ssh.querySelector('code')!;
   setupCopy(ssh.querySelector('button')!, () => command.textContent);
   const backupNote = section.querySelector<HTMLElement>('#backup-machine-note')!;
@@ -594,7 +594,6 @@ function mountMachine(section: HTMLElement) {
       stopRefresh();
       dialog.close();
       id = next;
-      ssh.open = false;
       command.textContent = `ssh -o ClearAllForwardings=yes -F "\${LIMA_HOME:-$HOME/.lima}/${id}/ssh.config" lima-${id}`;
       section.hidden = !id;
       machine = undefined;

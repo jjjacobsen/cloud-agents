@@ -9,8 +9,9 @@ button.voice-control {
   background: var(--hover);
   color: var(--muted);
 }
-button.voice-control:hover:not(:disabled) { background: var(--subtle); color: var(--text); }
+button.voice-control:is(:hover, :focus-visible):not(:disabled, [data-stage="recording"]) { background: var(--subtle); color: var(--text); }
 button.voice-control[data-stage="recording"] { background: var(--error-wash); color: var(--error); }
+button.voice-control[data-stage="recording"]:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--error-wash), var(--error) 8%); }
 button.voice-control:is([data-stage="opening"], [data-stage="transcribing"])::after {
   content: '';
   position: absolute;

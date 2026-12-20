@@ -24,6 +24,12 @@ The script stages the runner and VM template on the Mac and starts the provision
 
 From an admin browser, open **Settings → Agents → New agent**, enter a name, and select the online host (`build-mac` in the example). Each request creates a new VM with its own persistent disk. Configure the model and optional Git workspace after it connects. Failed instances remain on the Mac for inspection with `limactl list`
 
+## Guest tools
+
+Each VM includes mise, Node, Git, SSH, GitHub CLI, Cloudflare `cf`, Vercel, Supabase, Google Workspace `gws`, Google Cloud, Clerk, Resend, Turso, yt-dlp, FFmpeg and headless Chromium with `agent-browser`. Provisioning installs the tools without personal credentials. See [CLI versions](../images/base/install-tools.sh) and [browser setup](../images/base/install-browser.sh)
+
+The browser profile persists in the VM. All users and workers with access to the agent can use its signed-in sessions. Backups include those sessions. Use one browser worker at a time
+
 ## Manage a VM
 
 In **Settings → Agents → New agent → Advanced**, set CPUs, memory and disk. The defaults are 2 CPUs, 3 GiB of memory and 24 GiB of disk. The host reports logical CPUs, estimated available memory and free storage on the Lima volume. These are live estimates, not reservations

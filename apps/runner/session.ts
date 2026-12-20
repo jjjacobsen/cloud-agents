@@ -1,7 +1,7 @@
 import { userInfo } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
-import { createModels } from '@earendil-works/pi-ai/models';
+import { createModels, type Models } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -9,6 +9,7 @@ import {
   CompactionTask,
   ConversationTranscript,
   createRegistry,
+  DEFAULT_COMPACTION_POLICY,
   defineEntry,
   defineExtension,
   defineTool,
@@ -16,6 +17,7 @@ import {
   hook,
   InboxDoc,
   LiveDoc,
+  type CompactionSettings,
   type ContextView,
   type InboxState,
   type LiveState,
@@ -70,6 +72,17 @@ function makeDemoModels() {
     },
   });
   return models;
+}
+
+function realCompactionSettings(models: Models): CompactionSettings {
+  const stock = DEFAULT_COMPACTION_POLICY;
+  const modelOverrides: Record<string, { backgroundTokens: number }> = {};
+  for (const { provider, id, contextWindow } of models.getModels()) {
+    // Change only the background trigger. The reserve also sets the summary output limit.
+    const backgroundTokens = contextWindow - stock.reserveTokens - 200_000;
+    if (backgroundTokens > stock.backgroundTokens) modelOverrides[`${provider}/${id}`] = { backgroundTokens };
+  }
+  return { modelOverrides };
 }
 
 function contextTokens(view: ContextView) {
@@ -138,6 +151,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
   }
   const model = modelConfig ?? demoModel;
   const models = modelConfig ? await makeRealModels(modelConfig) : makeDemoModels();
+  let compaction = modelConfig ? realCompactionSettings(models) : { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 };
   const { catalog, select } = await makeModelSelection(models, model);
   const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
@@ -178,7 +192,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       settings: () => ({
         extensions,
         afterFailedRun: 'continue',
-        ...(modelConfig ? {} : { compaction: { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 } }),
+        compaction,
       }),
     }, context);
 
@@ -235,8 +249,9 @@ export async function openSession(path: string, publish: (view: View) => void, m
 
     return {
       catalog: providerCatalog,
-      authorize(request: ProviderRequest, interaction: ProviderInteraction) {
-        return authorize(providerModels, providerCatalog, request, interaction);
+      async authorize(request: ProviderRequest, interaction: ProviderInteraction) {
+        await authorize(providerModels, providerCatalog, request, interaction);
+        if (modelConfig) compaction = realCompactionSettings(models);
       },
       async submit(id: string, author: string, text: string) {
         await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);

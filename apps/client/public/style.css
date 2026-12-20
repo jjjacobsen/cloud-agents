@@ -44,10 +44,7 @@ body {
 h1, h2, h3, p { margin: 0; }
 a { color: var(--accent); }
 ::selection { background: var(--accent); color: var(--accent-ink); }
-:is(a, button, input, select, textarea, summary):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
+:focus-visible { outline: none; background-color: var(--hover); }
 
 .sidebar { position: relative; z-index: 1; min-height: 0; }
 .sidebar-panel {
@@ -61,7 +58,6 @@ a { color: var(--accent); }
   border-inline-end: 1px solid var(--line);
   background: var(--sidebar);
 }
-.sidebar :is(a, button):focus-visible { outline-offset: -2px; }
 .brand, .agent, #open-settings {
   position: relative;
   display: flex;
@@ -94,7 +90,7 @@ a { color: var(--accent); }
 .agent-group-links { padding-inline-start: 10px; }
 #mobile-agents { display: none; }
 .sidebar-action { min-height: 32px; padding: 4px 7px; border-radius: 6px; background: transparent; color: var(--muted); }
-.sidebar-action:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.sidebar-action:is(:hover, :focus-visible):not(:disabled) { background: var(--hover); color: var(--text); }
 .sidebar-action:disabled { background: transparent; opacity: .45; }
 .agent-group-toggle { width: 100%; justify-content: start; text-align: start; }
 .agent-group-toggle::before {
@@ -110,9 +106,8 @@ a { color: var(--accent); }
 .agent-group-toggle[aria-expanded="true"]::before { transform: translateY(-2px) rotate(45deg); }
 .agent-group-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent { min-height: 42px; line-height: 1.25; }
-:is(.brand, .agent, #open-settings, #settings-nav a):hover { background: var(--hover); }
 .agent[aria-current="true"], #settings-nav a[aria-current], #open-settings[aria-current="page"] { background: var(--accent-wash); }
-.sidebar :is(.brand, .agent):focus-visible { outline: none; background: var(--hover); }
+:is(.brand, .agent, #open-settings, #settings-nav a):is(:hover, :focus-visible) { background: var(--hover); }
 .agent .dot { margin-inline: auto 4px; }
 .agent-label { min-width: 0; }
 .agent-label strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -157,7 +152,7 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 #open-settings svg { flex: none; width: 34px; height: 20px; }
 .picker { position: relative; }
 .picker button { background: transparent; color: inherit; }
-.picker button:hover:not(:disabled), .picker-trigger[aria-expanded="true"] { background: var(--hover); }
+.picker button:is(:hover, :focus-visible):not(:disabled), .picker-trigger[aria-expanded="true"] { background: var(--hover); }
 .picker .picker-trigger { justify-content: center; width: 42px; height: 42px; padding: 0; border-radius: 0; }
 .picker-menu {
   position: absolute;
@@ -237,7 +232,7 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 }
 .activity[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; }
 .activity[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
-.activity > summary:hover { background: var(--subtle); }
+.activity > summary:is(:hover, :focus-visible) { background: var(--subtle); }
 .activity-title { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .activity-model:not(:empty) { display: block; color: var(--muted); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
 .activity-status {
@@ -268,7 +263,7 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 .markdown :is(ul, ol) { padding-inline-start: 1.5em; }
 .markdown li + li { margin-top: .2em; }
 .markdown a { text-decoration-thickness: .08em; text-underline-offset: .15em; }
-.markdown a:hover { color: var(--accent-hover); }
+.markdown a:is(:hover, :focus-visible) { color: var(--accent-hover); }
 .markdown code { font: .9em/1.5 var(--mono); }
 .markdown :not(pre) > code { padding: .12em .3em; border-radius: 4px; background: var(--subtle); }
 .markdown pre, .tool-output {
@@ -336,7 +331,7 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   border-radius: 9px;
   background: var(--surface);
 }
-.compose-box:focus-within { border-color: var(--accent); }
+.compose-box:has(#prompt:focus-visible) { background: var(--subtle); }
 #prompt, #prompt-measure {
   grid-area: 1 / 1;
   width: 100%;
@@ -357,7 +352,6 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   resize: none;
   field-sizing: content;
   border: 0;
-  outline: 0;
   background: transparent;
   color: inherit;
 }
@@ -381,7 +375,7 @@ button {
   font: 600 13px/1.1 system-ui, sans-serif;
 }
 button svg { width: 17px; }
-button:hover:not(:disabled) { background: var(--accent-hover); }
+button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent-hover); }
 button:disabled { background: var(--hover); color: var(--muted); cursor: default; }
 .composer-meta { padding: 4px 3px 0; color: var(--muted); font-size: 12px; }
 .composer-stats { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
@@ -395,7 +389,7 @@ button:disabled { background: var(--hover); color: var(--muted); cursor: default
 #feedback[data-error], .error, .save-status[data-error] { color: var(--error); overflow-wrap: anywhere; }
 
 .secondary:not(:disabled) { border: 1px solid var(--line); background: var(--surface); color: var(--accent); }
-.secondary:hover:not(:disabled) { background: var(--subtle); }
+.secondary:is(:hover, :focus-visible):not(:disabled) { background: var(--subtle); }
 .error:empty, .save-status:empty { display: none; }
 body.pairing { display: block; height: auto; }
 .pair-screen { min-height: 100vh; min-height: 100svh; padding: 16px; }
@@ -410,7 +404,7 @@ body.pairing { display: block; height: auto; }
 }
 .pair-card form, #invite-form { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
 .pair-card label { width: 100%; }
-.pair-card input, #invite-url, .settings-card :is(input, textarea), :where(.settings-card select), #agent-search, #sidebar-group-form input {
+:where(.pair-card input, #invite-url, .settings-card :is(input, select, textarea), #agent-search, #sidebar-group-form input) {
   display: block;
   width: 100%;
   min-width: 0;
@@ -422,6 +416,7 @@ body.pairing { display: block; height: auto; }
   color: inherit;
   font: inherit;
   font-size: 16px;
+  &:focus-visible { background: var(--subtle); }
 }
 .pair-card input { margin-top: 4px; }
 .pair-card h1 { font-size: 22px; }
@@ -569,6 +564,7 @@ form.settings-card { display: grid; gap: 12px; }
 #invite-agents { width: 100%; min-width: 0; margin: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .choice { display: flex; align-items: center; gap: 6px; min-height: 32px; overflow-wrap: anywhere; }
 .choice input { flex: none; accent-color: var(--accent); }
+.choice:has(input:focus-visible) { background: var(--hover); }
 #invite-result { display: grid; gap: 6px; margin-top: 14px; }
 .invite-link { display: flex; gap: 6px; }
 #invite-qr { width: min(160px, 100%); height: auto; image-rendering: pixelated; }
