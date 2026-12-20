@@ -227,7 +227,7 @@ export async function api(
   }
   if (target) {
     if (!allowed(device, target)) return fail(res, 403, 'Agent access required');
-    if (typeof body.action !== 'string' || !['status', 'generate', 'identity', 'test', 'clone'].includes(body.action)) {
+    if (typeof body.action !== 'string' || !['status', 'generate', 'identity', 'test', 'clone', 'github-register', 'github-check', 'github-disconnect'].includes(body.action)) {
       return fail(res, 400, 'Invalid workspace action');
     }
     const result = await workspace(target, body as WorkspaceRequest);

@@ -74,6 +74,8 @@ Each installation has its own trust records. No central login, organization dire
 2. Pair a browser by QR code or link. Exchange the invitation for a revocable device credential. Grant access to specific agents, not the whole installation. Keep administration separate from chat. Revocation must close active subscriptions too
 3. Check grants on every history request, subscription, and command. Keep provider keys and tool credentials inside the VM. Never send raw credentials to browsers. Treat prompts, replies, tool output, and audio as sensitive. Keep them out of application logs
 
+For GitHub CLI, the admin browser returns a one-time app registration code through the web client. The runner exchanges it with GitHub and keeps the app key private. Only the short-lived installation token for the bound repository is available to the tool account. The VM does not need an inbound webhook or a public callback address
+
 **Sharing an agent shares its history and the authority of its tools.** A VM separates agents, not people using the same agent. Give a shared agent only the permissions every participant should have
 
 The web server can see content and, if compromised, could impersonate a device under this design. Use a separate installation for sensitive agents until the runner can independently verify device authorization. Do not give the public web process host administration keys. Keep VM management on a separate operator path

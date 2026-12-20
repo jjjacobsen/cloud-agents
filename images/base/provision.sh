@@ -17,6 +17,7 @@ done
 
 useradd -m -s /bin/bash agent
 useradd -m -s /bin/bash cloud-runner
+bash /opt/cloud-agents/images/base/install-gh.sh
 chmod 700 /home/cloud-runner
 install -d -o agent -g agent /home/agent/workspace
 install -d -o cloud-runner -g cloud-runner -m 700 /home/cloud-runner/.config/cloud-agents /home/cloud-runner/.local/state/cloud-agents

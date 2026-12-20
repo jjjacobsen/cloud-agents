@@ -1,6 +1,7 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelFields } from './controls.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
+import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupHosts, setupProvisioning } from './provisioning.ts';
 import type { Agent, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
@@ -624,10 +625,13 @@ function showEditor() {
   form.querySelector('textarea')!.value = agent.instructions;
   form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
   agentEditors.append(editor);
-  setupWorkspace(editor.querySelector<HTMLElement>('.workspace-settings')!, agent.id);
+  setupWorkspace(editor, agent.id);
 }
 
-function setupWorkspace(section: HTMLElement, agentId: string) {
+function setupWorkspace(editor: HTMLElement, agentId: string) {
+  const section = editor.querySelector<HTMLElement>('.workspace-settings')!;
+  const sendRequest = (body: WorkspaceRequest) => api<WorkspaceInfo>('/api/workspace/' + encodeURIComponent(agentId), body);
+  const updateGitHub = setupGitHub(editor.querySelector<HTMLElement>('.github-settings')!, sendRequest, agentId);
   const fields = section.querySelector('fieldset')!;
   const directory = section.querySelector('.workspace-path')!;
   const identity = section.querySelector<HTMLFormElement>('.workspace-identity')!;
@@ -653,7 +657,8 @@ function setupWorkspace(section: HTMLElement, agentId: string) {
     retry.hidden = true;
     setStatus(progress);
     try {
-      const info = await api<WorkspaceInfo>('/api/workspace/' + encodeURIComponent(agentId), body);
+      const info = await sendRequest(body);
+      updateGitHub(info);
       if (body.action === 'status' || body.action === 'identity') {
         name.value = info.name;
         email.value = info.email;

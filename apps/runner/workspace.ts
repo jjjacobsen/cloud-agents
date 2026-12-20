@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import type { WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import { GitHubError, githubInfo, manageGitHub } from './github.ts';
 import { makeGuestTools } from './tools.ts';
 
 const home = '/home/agent';
@@ -78,6 +79,9 @@ export async function workspace(request: WorkspaceRequest): Promise<WorkspaceInf
     }
 
     switch (request.action) {
+      case 'github-register':
+      case 'github-check':
+      case 'github-disconnect':
       case 'status':
         break;
       case 'generate':
@@ -119,9 +123,13 @@ export async function workspace(request: WorkspaceRequest): Promise<WorkspaceInf
       occupied(),
     ]);
     // A remote from outside this setup may contain credentials. Do not return it.
-    return { directory, name, email, publicKey, remote: sshUrl(origin) ? origin : '', occupied: inUse };
+    const remote = sshUrl(origin) ? origin : '';
+    if (request.action === 'github-register' || request.action === 'github-check' || request.action === 'github-disconnect') {
+      await manageGitHub(request, remote);
+    }
+    return { directory, name, email, publicKey, remote, occupied: inUse, github: githubInfo() };
   } catch (error) {
-    if (error instanceof WorkspaceError) throw error;
+    if (error instanceof WorkspaceError || error instanceof GitHubError) throw error;
     throw new Error(signal.aborted ? 'Workspace request timed out' : 'Could not manage the agent workspace');
   } finally {
     await connection.close().catch(() => { throw new Error('Could not close the workspace connection'); });

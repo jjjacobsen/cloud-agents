@@ -35,11 +35,19 @@ export type ProviderEvent =
   | { status: 'done'; catalog?: ModelCatalog }
   | { status: 'error'; error: string };
 type Choices = { orchestrator?: ModelChoice; worker?: ModelChoice };
+export type GitHubInfo = {
+  repository: string; slug: string; status: 'install' | 'connected' | 'error'; message?: string;
+} | null;
+export type GitHubRequest =
+  | { action: 'github-register'; code: string; repository: string }
+  | { action: 'github-check' | 'github-disconnect' };
 export type WorkspaceRequest =
+  | GitHubRequest
   | { action: 'status' | 'generate' }
   | { action: 'identity'; name: string; email: string }
   | { action: 'test' | 'clone'; url: string };
 export type WorkspaceInfo = {
+  github: GitHubInfo;
   directory: string; name: string; email: string; publicKey: string; remote: string; occupied: boolean;
 };
 export type Agent = { id: string; slug: string; name: string; status: View['status'] | 'offline' };

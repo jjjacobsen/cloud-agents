@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
 import type { ProviderEvent, RunnerConfig, RunnerMessage, ServerMessage, View } from '../../packages/protocol/index.ts';
+import { startGitHub } from './github.ts';
 import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
 
@@ -37,6 +38,7 @@ function start(config: RunnerConfig) {
     if (socket) send(socket, { type: 'view', view });
   }, model, guest, config);
 }
+if (guest) startGitHub();
 let session = await start(initialConfig);
 let managingWorkspace = false;
 let cloning = false;

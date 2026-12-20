@@ -18,6 +18,8 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/github.ts', ['text/javascript', stripTypeScriptTypes(asset('github.ts'))]],
+  ['/github.css', ['text/css', asset('github.css')]],
   ['/copy.ts', ['text/javascript', stripTypeScriptTypes(asset('copy.ts'))]],
   ['/provisioning.css', ['text/css', asset('provisioning.css')]],
   ['/provisioning.ts', ['text/javascript', stripTypeScriptTypes(asset('provisioning.ts'))]],
@@ -161,7 +163,8 @@ function workspace(agent: string, request: WorkspaceRequest): Promise<WorkspaceR
 }
 
 function serve(req: IncomingMessage, res: ServerResponse) {
-  res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; form-action 'self' https://github.com");
+  res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();

@@ -52,6 +52,14 @@ With a real model, agents can delegate work to temporary subagents. Agents have 
 
 To clone a repository into `/home/agent/workspace`, open **Settings → Agents → Workspace** for the connected agent. Save the Git name and email. Select **Generate key**. On GitHub, add the public key under the repository’s **Settings → Deploy keys**, not your account settings. Allow write access only if the agent needs to push. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**
 
+## Connect GitHub CLI
+
+After cloning a GitHub repository over SSH, open **Settings → Agents → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**
+
+The runner keeps the app key private. It renews a short-lived token for that repository only. The agent uses `gh` as the app, not your personal account. Anyone who can prompt the agent can use its access, including changing workflows and triggering deployments. Git over SSH still uses the separate deploy key
+
+**Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub to revoke the installation. For older guests, run `sudo bash images/base/install-gh.sh` from the updated release inside the VM
+
 ## Connect a model
 
 Each runner registers with a unique lowercase ID. The standalone default is `atlas`. Use `node server.ts --agent nova` in `apps/runner` to name a runner on another host. Open `/c/nova` to select it by display name

@@ -1,0 +1,14 @@
+.github-settings, .github-settings form, .github-app { display: grid; gap: 10px; }
+.github-settings form > button { justify-self: start; }
+.github-settings .select-field { max-width: 24rem; }
+.github-settings .secondary:disabled { border: 1px solid transparent; }
+.github-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.github-feedback {
+  block-size: 3em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.github-feedback[data-error] { color: var(--error); }
