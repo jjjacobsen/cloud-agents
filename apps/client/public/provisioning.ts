@@ -1,7 +1,9 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
 import { setupCopy } from './copy.ts';
 
-type Host = { id: string; busy: boolean; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number };
+type Sizes = { cpus: number; memory: number; disk: number };
+type Capacity = Sizes & { availableMemory: number; availableDisk: number };
+type Host = Capacity & { id: string; busy: boolean };
 type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
 type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string };
 const timeout = 10_000;
@@ -11,7 +13,20 @@ let refreshHosts: (() => Promise<void>) | undefined;
 
 const size = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1, roundingMode: 'floor' });
 
-function hostResources(host: Host) {
+const sizing = [
+  { name: 'cpus', label: 'CPUs', min: 1, max: 64, value: 2 },
+  { name: 'memory', label: 'RAM (GiB)', min: 1, max: 512, value: 3 },
+  { name: 'disk', label: 'Disk (GiB)', min: 8, max: 4096, value: 24 },
+] as const;
+const sizeInputs = `<div class="provisioning-sizes">${sizing.map(({ name, label, min, max, value }) =>
+  `<label>${label}<input name="${name}" type="number" min="${min}" max="${max}" value="${value}" required></label>`).join('')}</div>`;
+
+function readSizes(fields: HTMLInputElement[]): Sizes {
+  const [cpus, memory, disk] = fields.map(field => field.valueAsNumber);
+  return { cpus, memory, disk };
+}
+
+function hostResources(host: Capacity) {
   return `CPU: ${host.cpus} logical · RAM: ~${size.format(host.availableMemory)}/${size.format(host.memory)} GiB available · Disk: ${size.format(host.availableDisk)}/${size.format(host.disk)} GiB free`;
 }
 
@@ -119,11 +134,7 @@ function mountProvisioning() {
         </div>
         <details>
           <summary>Advanced</summary>
-          <div class="provisioning-sizes">
-            <label>CPUs<input name="cpus" type="number" min="1" max="64" value="2" required></label>
-            <label>RAM (GiB)<input name="memory" type="number" min="1" max="512" value="3" required></label>
-            <label>Disk (GiB)<input name="disk" type="number" min="8" max="4096" value="24" required></label>
-          </div>
+          ${sizeInputs}
         </details>
         <div class="provisioning-actions">
           <button type="button" class="secondary">Cancel</button>
@@ -146,7 +157,6 @@ function mountProvisioning() {
   const resources = form.querySelector<HTMLElement>('.provisioning-resources')!;
   const guide = form.querySelector<HTMLElement>('.provisioning-host-status')!;
   const fields = [...form.querySelectorAll<HTMLInputElement>('input[type="number"]')];
-  const limits = fields.map(field => Number(field.max));
   const cancel = form.querySelector<HTMLButtonElement>('button[type="button"]')!;
   const create = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   enhanceSelect(select);
@@ -164,7 +174,8 @@ function mountProvisioning() {
     const host = hosts?.find(host => host.id === select.value);
     const capacity = host && [host.cpus, host.availableMemory, host.availableDisk];
     fields.forEach((field, index) => {
-      field.max = String(capacity ? Math.min(limits[index], Math.floor(capacity[index])) : limits[index]);
+      const { max } = sizing[index];
+      field.max = String(capacity ? Math.min(max, Math.floor(capacity[index])) : max);
     });
     const fits = fields.every(field => field.validity.valid);
     const message = status.textContent || (!hosts ? 'Checking for online hosts…' : !hosts.length ? 'No hosts are online'
@@ -334,8 +345,7 @@ function mountProvisioning() {
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submitting || create.disabled) return;
-    const [cpus, memory, disk] = fields.map(field => field.valueAsNumber);
-    const agent = { host: select.value, name: name.value.trim(), cpus, memory, disk };
+    const agent = { host: select.value, name: name.value.trim(), ...readSizes(fields) };
     const target = { ...agent, started: Date.now(), previousId: jobs.find(job => job.host === agent.host)?.id };
     submitting = true;
     request?.abort();
@@ -375,14 +385,12 @@ function mountProvisioning() {
   return syncRoute;
 }
 
-type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'delete';
-type Machine = {
+type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'resize' | 'delete';
+type Machine = Sizes & {
   host: string;
   arch?: string;
   status: 'running' | 'stopped' | 'unknown' | 'host-offline' | 'unmanaged';
-  cpus: number;
-  memory: number;
-  disk: number;
+  capacity?: Capacity;
   runner: 'offline' | 'idle' | 'running' | 'finished' | 'error';
   busy: boolean;
   action?: string;
@@ -412,6 +420,7 @@ function mountMachine(section: HTMLElement) {
       <button type="button" class="secondary" value="stop">Stop</button>
       <button type="button" class="secondary" value="restart">Restart</button>
       <button type="button" class="secondary" value="backup" aria-describedby="backup-machine-note">Back up</button>
+      <button type="button" class="secondary" value="resize" aria-haspopup="dialog">Edit resources</button>
       <button type="button" class="secondary machine-delete" value="delete">Delete</button>
     </div>
     <p class="provisioning-resources"><span id="backup-machine-note" hidden>A running VM stops and restarts automatically during backup. </span><a href="/settings/backups">View backups</a></p>
@@ -421,6 +430,18 @@ function mountMachine(section: HTMLElement) {
       <p class="provisioning-resources">Run on <strong></strong> as the Lima owner, the Mac user account that manages this VM. The SSH login has sudo access in the VM</p>
       <div class="key-value"><code></code><button type="button" class="secondary" aria-label="Copy SSH command">Copy</button></div>
     </section>
+    <dialog class="provisioning-dialog machine-resize-dialog" aria-labelledby="resize-machine-title">
+      <form class="settings-card">
+        <h3 id="resize-machine-title">Edit resources</h3>
+        <p class="provisioning-resources"></p>
+        ${sizeInputs}
+        <p class="provisioning-host-status" role="status"></p>
+        <div class="provisioning-actions">
+          <button type="button" class="secondary">Cancel</button>
+          <button type="submit" disabled>Save</button>
+        </div>
+      </form>
+    </dialog>
     <dialog class="provisioning-dialog" aria-labelledby="delete-machine-title" aria-describedby="delete-machine-warning">
       <form class="settings-card">
         <h3 id="delete-machine-title">Delete agent</h3>
@@ -442,7 +463,13 @@ function mountMachine(section: HTMLElement) {
   const command = ssh.querySelector('code')!;
   setupCopy(ssh.querySelector('button')!, () => command.textContent);
   const backupNote = section.querySelector<HTMLElement>('#backup-machine-note')!;
-  const dialog = section.querySelector('dialog')!;
+  const resizeDialog = section.querySelector<HTMLDialogElement>('.machine-resize-dialog')!;
+  const resizeForm = resizeDialog.querySelector('form')!;
+  const resizeFields = [...resizeForm.querySelectorAll<HTMLInputElement>('input')];
+  const resizeResources = resizeForm.querySelector<HTMLElement>('.provisioning-resources')!;
+  const resizeGuide = resizeForm.querySelector<HTMLElement>('.provisioning-host-status')!;
+  const save = resizeForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const dialog = section.querySelector<HTMLDialogElement>('[aria-labelledby="delete-machine-title"]')!;
   const form = dialog.querySelector('form')!;
   const name = form.querySelector('strong')!;
   const confirmation = form.querySelector('input')!;
@@ -465,20 +492,48 @@ function mountMachine(section: HTMLElement) {
     if (!machine || machine.action || posting.has(id) || working()) return false;
     if (action === 'backup') return machine.status === 'stopped' ||
       (machine.status === 'running' && (machine.runner === 'idle' || machine.runner === 'finished'));
+    if (action === 'resize') return machine.status === 'stopped' && machine.runner === 'offline' && Boolean(machine.capacity);
     return machine.status === (action === 'start' || action === 'delete' ? 'stopped' : 'running');
+  }
+
+  function updateResize() {
+    if (!resizeDialog.open) return;
+    if (!can('resize')) {
+      resizeDialog.close();
+      return;
+    }
+    const current = machine!;
+    const capacity = current.capacity!;
+    const limits = [capacity.cpus, capacity.availableMemory, current.disk + capacity.availableDisk];
+    resizeFields.forEach((field, index) => {
+      const { name, max } = sizing[index];
+      field.max = String(Math.min(max, Math.floor(Math.max(current[name], limits[index]))));
+    });
+    const disk = resizeFields[2];
+    disk.min = String(Math.max(sizing[2].min, current.disk));
+    const fits = resizeFields.every(field => field.validity.valid);
+    text(resizeResources, hostResources(capacity));
+    text(resizeGuide, disk.validity.rangeUnderflow ? 'Disk size cannot decrease' : !fits ? 'Check the CPU, RAM and disk sizes' : '');
+    save.disabled = !fits || resizeFields.every((field, index) => field.valueAsNumber === current[sizing[index].name]);
+  }
+
+  function closeDialogs() {
+    dialog.close();
+    resizeDialog.close();
   }
 
   function updateControls() {
     const pending = posting.get(id);
     const action = pending ?? machine?.action;
     const error = !pending && (loadError || commandError || machine?.error);
-    text(status, error || (action === 'backup' ? 'Backing up…' : action ? `In progress: ${action}` : !machine ? 'Checking machine…'
+    text(status, error || (action === 'backup' ? 'Backing up…' : action === 'resize' ? 'Resizing VM…' : action ? `In progress: ${action}` : !machine ? 'Checking machine…'
       : machine.busy ? 'Host is busy' : working() ? 'Agent is working'
       : machine.status === 'running' && machine.runner === 'offline' ? 'Runner offline. Work may still be in progress'
       : machine.backupComplete ? 'Backup complete' : ''));
     status.toggleAttribute('data-error', Boolean(error));
     if (machine && action !== 'backup') backupNote.hidden = machine.status !== 'running';
     for (const button of buttons) button.disabled = !can(button.value as MachineAction);
+    updateResize();
     if (!dialog.open) return;
     if (!can('delete')) dialog.close();
     else {
@@ -505,7 +560,7 @@ function mountMachine(section: HTMLElement) {
   async function refresh() {
     if (!visible()) {
       stopRefresh();
-      dialog.close();
+      closeDialogs();
       return;
     }
     window.clearTimeout(timer);
@@ -542,12 +597,14 @@ function mountMachine(section: HTMLElement) {
   async function send(action: MachineAction) {
     if (!visible() || !can(action)) return;
     if (action === 'delete' && confirmation.value !== machine!.name) return;
+    if (action === 'resize' && (!resizeDialog.open || save.disabled)) return;
     const target = id;
-    const body = action === 'delete' ? { action, confirmation: confirmation.value } : { action };
+    const body = action === 'delete' ? { action, confirmation: confirmation.value }
+      : action === 'resize' ? { action, ...readSizes(resizeFields) } : { action };
     posting.set(target, action);
     loadError = commandError = '';
     stopRefresh();
-    dialog.close();
+    closeDialogs();
     updateControls();
     let error = '';
     try {
@@ -559,7 +616,7 @@ function mountMachine(section: HTMLElement) {
       });
       if (response.status !== 202) error = (await response.json()).error;
     } catch {
-      error = `Could not ${action === 'backup' ? 'back up' : action} agent`;
+      error = action === 'resize' ? 'Could not resize VM' : `Could not ${action === 'backup' ? 'back up' : action} agent`;
     }
     posting.delete(target);
     if (target !== id) return;
@@ -571,12 +628,22 @@ function mountMachine(section: HTMLElement) {
 
   for (const button of buttons) button.addEventListener('click', () => {
     const action = button.value as MachineAction;
-    if (action !== 'delete') void send(action);
-    else if (visible() && can('delete')) {
+    if (!visible() || !can(action)) return;
+    if (action === 'resize') {
+      resizeFields.forEach((field, index) => { field.value = String(machine![sizing[index].name]); });
+      resizeDialog.showModal();
+      updateResize();
+    } else if (action === 'delete') {
       confirmation.value = '';
       dialog.showModal();
       updateControls();
-    }
+    } else void send(action);
+  });
+  resizeForm.addEventListener('input', updateResize);
+  resizeForm.querySelector('button[type="button"]')!.addEventListener('click', () => resizeDialog.close());
+  resizeForm.addEventListener('submit', event => {
+    event.preventDefault();
+    void send('resize');
   });
   confirmation.addEventListener('input', updateControls);
   cancel.addEventListener('click', () => dialog.close());
@@ -592,7 +659,7 @@ function mountMachine(section: HTMLElement) {
   return (next: string) => {
     if (id !== next) {
       stopRefresh();
-      dialog.close();
+      closeDialogs();
       id = next;
       command.textContent = `ssh -o ClearAllForwardings=yes -F "\${LIMA_HOME:-$HOME/.lima}/${id}/ssh.config" lima-${id}`;
       section.hidden = !id;

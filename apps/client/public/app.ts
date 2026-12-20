@@ -63,6 +63,7 @@ const queue = document.querySelector<HTMLElement>('#queue')!;
 const queueCount = document.querySelector('#queue-count')!;
 const queuedPrompts = document.querySelector('#queued-prompts')!;
 const typing = document.querySelector('#typing')!;
+const compacting = document.querySelector<HTMLElement>('#compacting')!;
 const composer = document.querySelector<HTMLFormElement>('#composer')!;
 const prompt = document.querySelector<HTMLTextAreaElement>('#prompt')!;
 const send = document.querySelector<HTMLButtonElement>('#send')!;
@@ -237,6 +238,7 @@ function updateMessage(row: Element, message: Message, previous?: Message) {
 }
 
 function renderMetadata(next: View) {
+  compacting.hidden = !live || !next.compacting;
   if (git.textContent !== (next.gitStatus ?? '')) git.textContent = next.gitStatus ?? '';
   if (next.modelRequired) {
     context.textContent = '';
@@ -384,6 +386,7 @@ function receiveLive(data: string, socket: WebSocket) {
     }
     case 'offline':
       live = undefined;
+      compacting.hidden = true;
       updateSend();
       break;
     case 'ack':
@@ -424,7 +427,7 @@ function selectAgent(agent: Agent | undefined) {
   git.textContent = context.textContent = modelInfo.textContent = '';
   messages.replaceChildren();
   queuedPrompts.replaceChildren();
-  queue.hidden = empty.hidden = true;
+  compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
   prompt.value = outbox.draft;
   resizePrompt();
@@ -436,6 +439,7 @@ function selectAgent(agent: Agent | undefined) {
     stopLive = connect(`/live/${encodeURIComponent(agent.id)}`, receiveLive, () => {
       live = undefined;
       stopTyping();
+      compacting.hidden = true;
       typing.textContent = '';
       updateSend();
     });

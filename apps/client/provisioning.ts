@@ -7,7 +7,8 @@ import { backupMetadata, restoreAgent, machineRecord, provisionJobs, rememberMac
 
 type Size = { cpus: number; memory: number; disk: number };
 type Vm = Size & { version: string; id: string; arch: string; status: 'running' | 'stopped' | 'unknown' };
-type Inventory = Size & { version: string; availableMemory: number; availableDisk: number; vms: Vm[] };
+type Capacity = Size & { availableMemory: number; availableDisk: number };
+type Inventory = Capacity & { version: string; vms: Vm[] };
 type Operation = { id: string; requestId: string; action: string; restore?: BackupMetadata };
 type Progress = { id: string; name: string; action: 'backup' | 'restore' | 'start'; done?: boolean; error?: string };
 const progress = new Map<string, Progress>();
@@ -27,13 +28,16 @@ export function updateHosts() {
   return new Map([...hosts].map(([id, host]) => [id, { inventory: live(host), socket: host.socket, busy: busy(id) }]));
 }
 
+function hostCapacity({ cpus, memory, availableMemory, disk, availableDisk }: Inventory): Capacity {
+  return { cpus, memory, availableMemory, disk, availableDisk };
+}
+
 export function provisioning() {
   const available = [];
   for (const [id, host] of hosts) {
     const inventory = live(host);
     if (!inventory) continue;
-    const { cpus, memory, availableMemory, disk, availableDisk } = inventory;
-    available.push({ id, busy: busy(id), cpus, memory, availableMemory, disk, availableDisk });
+    available.push({ id, busy: busy(id), ...hostCapacity(inventory) });
   }
   return { hosts: available, jobs: provisionJobs() };
 }
@@ -78,10 +82,11 @@ export function managing(id: string) {
   return updating() || [...hosts.values()].some(host => host.operation?.id === id);
 }
 
-function run(host: Host, id: string, action: string, requestId = randomUUID(), restore?: BackupMetadata) {
+function run(host: Host, id: string, action: string, options?: { requestId?: string; restore?: BackupMetadata; resources?: Size }) {
+  const requestId = options?.requestId ?? randomUUID();
   errors.delete(id);
-  host.operation = { id, requestId, action, restore };
-  host.socket.send(JSON.stringify({ type: 'manage', id, action, requestId }));
+  host.operation = { id, requestId, action, restore: options?.restore };
+  host.socket.send(JSON.stringify({ type: 'manage', id, action, requestId, ...options?.resources }));
 }
 
 function complete(operation: Operation, error?: string) {
@@ -136,7 +141,7 @@ export async function restoreBackup(body: Record<string, unknown>, lookup: Looku
   const requestId = randomUUID();
   prepareRestore(requestId, body.file);
   progress.set(data.id, { id: data.id, name: data.name, action: 'restore' });
-  run(hosts.get(data.host)!, data.id, 'restore', requestId, data);
+  run(hosts.get(data.host)!, data.id, 'restore', { requestId, restore: data });
 }
 
 export function machine(agent: Agent, working: boolean, command?: Record<string, unknown>) {
@@ -151,10 +156,10 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
   if (!command) return {
     host: owner, name, status, arch: vm?.arch, runner: working ? 'running' : agent.status,
     cpus: record?.cpus ?? 0, memory: record?.memory ?? 0, disk: record?.disk ?? 0,
-    busy: busy(owner), action, error: errors.get(id),
+    capacity: inventory && hostCapacity(inventory), busy: busy(owner), action, error: errors.get(id),
     backupComplete: progress.get(id)?.action === 'backup' && progress.get(id)?.done,
   };
-  if (!host || !vm) throw new Error('No connected host manages this VM');
+  if (!host || !inventory || !vm) throw new Error('No connected host manages this VM');
   if (busy(owner)) throw new Error('Host busy');
   if (working || agent.status === 'running') throw new Error('Wait for the agent to finish');
   const operation = command.action;
@@ -166,7 +171,16 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
     const requestId = randomUUID();
     prepareBackup(requestId, { ...backupMetadata(id), vmVersion: vm.version });
     progress.set(id, { id, name, action: 'backup' });
-    run(host, id, operation, requestId);
+    run(host, id, operation, { requestId });
+    return { ok: true };
+  }
+  if (operation === 'resize') {
+    if (status !== 'stopped' || agent.status !== 'offline') throw new Error('The VM must be stopped');
+    const cpus = size(command.cpus, 1, Math.min(64, Math.max(vm.cpus, inventory.cpus)));
+    const memory = size(command.memory, 1, Math.min(512, Math.max(vm.memory, inventory.availableMemory)));
+    const disk = size(command.disk, 8, Math.min(4096, vm.disk + inventory.availableDisk));
+    if (disk < vm.disk) throw new Error('The disk cannot be reduced');
+    run(host, id, operation, { resources: { cpus, memory, disk } });
     return { ok: true };
   }
   if (operation !== 'start' && operation !== 'restart' && operation !== 'stop' && operation !== 'delete') throw new Error('Invalid VM action');

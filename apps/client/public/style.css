@@ -304,7 +304,9 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 .queue ol { min-width: 0; max-height: min(88px, 18dvh); overflow-y: auto; margin: 0; padding-left: 23px; color: var(--muted); }
 .queue li { overflow-wrap: anywhere; }
 #composer { position: relative; }
-#typing:not(:empty) {
+.live-status:has(#compacting:not([hidden]), #typing:not(:empty)) {
+  display: flex;
+  gap: 10px;
   position: absolute;
   bottom: calc(100% + 3px);
   left: 0;
@@ -320,6 +322,9 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   text-overflow: ellipsis;
   pointer-events: none;
 }
+.live-status { display: none; }
+#compacting { color: var(--accent); }
+#typing { overflow: hidden; text-overflow: ellipsis; }
 .compose-box {
   position: relative;
   display: grid;

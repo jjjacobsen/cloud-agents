@@ -142,7 +142,7 @@ function makeView({ docs, items }: TranscriptView): View {
   const status = live.runFailure || live.compactionFailure ? 'error'
     : live.run || live.compactions?.length ? 'running'
     : messages.length ? 'finished' : 'idle';
-  return { status, messages, queue };
+  return { status, messages, queue, compacting: Boolean(live.compactions?.length) };
 }
 
 export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig) {

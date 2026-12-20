@@ -34,7 +34,7 @@ The browser profile persists in the VM. All users and workers with access to the
 
 In **Settings → Agents → New agent → Advanced**, set CPUs, memory and disk. The defaults are 2 CPUs, 3 GiB of memory and 24 GiB of disk. The host reports logical CPUs, estimated available memory and free storage on the Lima volume. These are live estimates, not reservations
 
-Under **Virtual machine**, stop or restart an idle VM. Stopping disables automatic startup until you start it again. If the runner is offline it can still be working. Check the VM before interrupting it
+Under **Virtual machine**, stop an idle VM before selecting **Edit resources**. You can increase or decrease CPUs and RAM. Disk size can only increase. Start the VM to apply the changes. Stopping disables automatic startup until you start it again. If the runner is offline it can still be working. Check the VM before interrupting it
 
 To delete a stopped VM, type the agent name. This removes the VM disk, conversation, workspace and local credentials without a backup. Revoke any external credentials separately
 

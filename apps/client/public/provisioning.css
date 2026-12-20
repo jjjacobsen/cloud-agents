@@ -6,7 +6,9 @@
 .provisioning-jobs [data-error] { color: var(--error); }
 .provisioning-resources { display: block; font-variant-numeric: tabular-nums; }
 .provisioning-capacity { min-height: 2.6em; }
-.provisioning-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); gap: 8px; margin-top: 8px; }
+.provisioning-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); gap: 8px; }
+.provisioning-dialog details .provisioning-sizes { margin-top: 8px; }
+.machine-resize-dialog .provisioning-host-status { min-height: 1.5em; }
 .provisioning-dialog summary { cursor: pointer; }
 .provisioning-progress { display: grid; justify-items: start; gap: 12px; }
 [data-section="agents"]:has(> #provisioning[data-focused]) > :is(#no-settings-agents, #editor-switcher, #machine, #agent-editors),

@@ -2,6 +2,7 @@ export type View = {
   status: 'idle' | 'running' | 'finished' | 'error';
   messages: { id: string; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; activity?: WorkerActivity }[];
   queue: string[];
+  compacting?: boolean;
   modelRequired?: boolean;
   context?: { usedTokens: number; contextWindow: number; provider: string; modelId: string; thinking: string };
   gitStatus?: string;

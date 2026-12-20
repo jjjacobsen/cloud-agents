@@ -36,7 +36,8 @@ type State = { type: 'state'; id: string; status: 'creating' | 'ready' | 'failed
 type Vm = { id: string; version: string; arch: string; status: 'running' | 'stopped' | 'unknown'; cpus: number; memory: number; disk: number };
 type Inventory = { type: 'inventory'; version: string; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
 type Action = 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore';
-type Manage = { id: string; requestId: string; action: Action };
+type Resize = { action: 'resize'; cpus: unknown; memory: unknown; disk: unknown };
+type Manage = { id: string; requestId: string } & ({ action: Action } | Resize);
 class ActionError extends Error {}
 
 let state: State | undefined;
@@ -291,7 +292,25 @@ async function restore(id: string, requestId: string) {
   }
 }
 
-async function applyAction({ id, action, requestId }: Manage) {
+async function resize({ id, cpus, memory, disk }: Manage & Resize) {
+  if (!integer(cpus, 1, 64) || !integer(memory, 1, 512) || !integer(disk, 8, 4096)) {
+    throw new ActionError('Invalid CPU, memory or disk size');
+  }
+  const capacity = await freshInventory();
+  const vm = capacity.vms.find(vm => vm.id === id);
+  if (!vm) throw new ActionError('VM is not managed by Cloud Agents');
+  if (vm.status !== 'stopped') throw new ActionError('Stop the VM before resizing it');
+  if (disk < vm.disk) throw new ActionError('The disk cannot be reduced');
+  if (cpus > Math.max(vm.cpus, capacity.cpus) || memory > Math.max(vm.memory, capacity.availableMemory) || disk - vm.disk > capacity.availableDisk) {
+    throw new ActionError('Check CPU, memory and disk sizes against available host resources');
+  }
+  // Lima applies the configured disk growth on the next start, not during edit.
+  await step('Could not resize the VM', 'limactl', 'edit', '--tty=false', '--start=false',
+    '--cpus', String(cpus), '--memory', String(memory), '--disk', String(disk), id);
+  return 'stopped' as const;
+}
+
+async function applyAction({ id, action, requestId }: Exclude<Manage, Resize>) {
   const status = await vmStatus(id);
   if (!status) throw new ActionError('VM is not managed by Cloud Agents');
   if (action === 'backup') {
@@ -329,9 +348,13 @@ async function manage(request: Manage) {
     try {
       if (action === 'restore') await restore(id, requestId);
       else {
-        const expected = await applyAction(request);
+        const expected = action === 'resize' ? await resize(request) : await applyAction(request);
         const { vms } = await freshInventory().catch(() => { throw new ActionError('Could not refresh host inventory'); });
-        if (vms.find(vm => vm.id === id)?.status !== expected) throw new ActionError('VM did not reach the requested state');
+        const vm = vms.find(vm => vm.id === id);
+        if (vm?.status !== expected) throw new ActionError('VM did not reach the requested state');
+        if (action === 'resize' && (vm?.cpus !== request.cpus || vm?.memory !== request.memory || vm?.disk !== request.disk)) {
+          throw new ActionError('VM inventory does not match the requested sizes');
+        }
       }
     } catch (cause) {
       error = cause instanceof ActionError ? cause.message : 'Could not manage the VM';
@@ -407,10 +430,13 @@ function receive(data: unknown) {
   const { type, id, cpus, memory, disk, action, requestId } = message;
   if (type === 'create' && /^ca-[a-f0-9]{12}$/.test(id) && Object.keys(message).length === 5) {
     void create(id, cpus, memory, disk);
-  } else if (type === 'manage' && Object.keys(message).length === 4 &&
-      (action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore') &&
-      typeof requestId === 'string' && uuid.test(requestId)) {
-    void manage({ id, action, requestId });
+  } else if (type === 'manage' && typeof requestId === 'string' && uuid.test(requestId)) {
+    const fields = Object.keys(message).length;
+    if (action === 'resize' && fields === 7) void manage({ id, action, requestId, cpus, memory, disk });
+    else if (fields === 4 &&
+        (action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore')) {
+      void manage({ id, action, requestId });
+    }
   }
 }
 
