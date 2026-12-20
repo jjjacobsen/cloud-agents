@@ -18,6 +18,7 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/copy.ts', ['text/javascript', stripTypeScriptTypes(asset('copy.ts'))]],
   ['/provisioning.css', ['text/css', asset('provisioning.css')]],
   ['/provisioning.ts', ['text/javascript', stripTypeScriptTypes(asset('provisioning.ts'))]],
   ['/voice.css', ['text/css', asset('voice.css')]],
@@ -171,7 +172,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   const path = req.url!.split('?', 1)[0];
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|voice))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|hosts|voice))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });

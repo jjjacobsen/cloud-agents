@@ -1,4 +1,5 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
+import { setupCopy } from './copy.ts';
 
 type Host = { id: string; busy: boolean };
 type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
@@ -6,9 +7,81 @@ type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previ
 const timeout = 10_000;
 const active = (job: Job) => job.status === 'creating' || job.status === 'connecting';
 let refreshProvisioning: (() => void) | undefined;
+let refreshHosts: (() => Promise<void>) | undefined;
+
+function text(element: HTMLElement, value: string) {
+  if (element.textContent !== value) element.textContent = value;
+}
+
+async function loadProvisioning(signal: AbortSignal): Promise<{ hosts: Host[]; jobs: Job[] }> {
+  const response = await fetch('/api/provision', { signal });
+  if (!response.ok) throw new Error();
+  return response.json();
+}
 
 export function setupProvisioning() {
   (refreshProvisioning ??= mountProvisioning())();
+}
+
+export function setupHosts() {
+  void (refreshHosts ??= mountHosts())();
+}
+
+function mountHosts() {
+  const mount = document.querySelector<HTMLElement>('#hosts')!;
+  const command = 'bash ops/enable-mac.sh WEB_HOST --host HOST_ID';
+  const example = 'bash ops/enable-mac.sh ops@web.example.com --host build-mac';
+  const prompt = 'Register this Apple silicon Mac as a Cloud Agents VM host. Follow “Register a Mac host” in docs/arm64.md in the Cloud Agents repository. Ask for the web server SSH destination and a unique host ID. Verify the host appears in Settings → Hosts. Do not create a VM.';
+  mount.innerHTML = `
+    <section class="settings-card" aria-labelledby="connected-hosts-title">
+      <h3 id="connected-hosts-title">Connected hosts</h3>
+      <p class="save-status" role="status">Checking for connected hosts…</p>
+      <ul class="provisioning-hosts" aria-live="polite" hidden></ul>
+    </section>
+    <section class="settings-card" aria-labelledby="register-host-title">
+      <h3 id="register-host-title">Register a host</h3>
+      <label>Host type<select name="host-type"><option>Apple silicon Mac (Lima)</option></select></label>
+      <p>Give this prompt to an agent on the new Mac with access to the Cloud Agents repository</p>
+      <pre data-host-prompt></pre>
+      <button type="button" class="secondary">Copy prompt</button>
+      <h4>Manual setup</h4>
+      <p>On the Mac, use Lima 2.3 or later and Node 24 from PATH or mise. Run this from the Cloud Agents repository as the user who owns the VMs:</p>
+      <pre><code>${command}</code></pre>
+      <p><code>WEB_HOST</code> is the SSH destination of the server running the web client. Only the Mac needs passwordless SSH access to that server, not the reverse</p>
+      <p><code>HOST_ID</code> is a unique name you choose for this Mac. Use up to 32 lowercase letters, digits and single hyphens</p>
+      <p>Example: <code>${example}</code></p>
+      <p>At macOS login, the worker, tunnels and provisioned VMs start automatically. If a VM stays offline, check <code>limactl list</code> on the Mac</p>
+    </section>`;
+  mount.querySelector<HTMLElement>('[data-host-prompt]')!.textContent = prompt;
+  setupCopy(mount.querySelector('button')!, () => prompt);
+  enhanceSelect(mount.querySelector('select')!);
+  const status = mount.querySelector<HTMLElement>('.save-status')!;
+  const list = mount.querySelector('ul')!;
+  const visible = () => location.pathname === '/settings/hosts' && !mount.closest('[hidden]');
+  let hosts: Host[] | undefined;
+  let timer: number | undefined;
+  let loading = false;
+
+  return async function refresh() {
+    window.clearTimeout(timer);
+    if (!visible() || loading) return;
+    loading = true;
+    const next = await loadProvisioning(AbortSignal.timeout(timeout)).then(data => data.hosts, () => undefined);
+    loading = false;
+    if (!visible()) return;
+    text(status, !next ? 'Could not load connected hosts' : !next.length ? 'No hosts are connected' : '');
+    status.toggleAttribute('data-error', !next);
+    list.hidden = !next?.length;
+    if (next && JSON.stringify(next) !== JSON.stringify(hosts)) {
+      hosts = next;
+      list.replaceChildren(...next.map(host => {
+        const row = document.createElement('li');
+        row.textContent = `${host.id} (${host.busy ? 'busy' : 'available'})`;
+        return row;
+      }));
+    }
+    timer = window.setTimeout(refresh, 2_000);
+  };
 }
 
 function mountProvisioning() {
@@ -17,7 +90,6 @@ function mountProvisioning() {
     <div class="provisioning-overview">
       <div class="provisioning-toolbar">
         <button type="button" class="secondary" aria-haspopup="dialog">New agent</button>
-        <button type="button" class="secondary" aria-haspopup="dialog">Hosts</button>
       </div>
       <p class="save-status" role="status" data-error></p>
       <div class="provisioning-jobs" aria-live="polite"></div>
@@ -38,30 +110,15 @@ function mountProvisioning() {
           <button type="submit" disabled>Create</button>
         </div>
       </form>
-    </dialog>
-    <dialog class="provisioning-dialog" aria-labelledby="provisioning-hosts-title">
-      <form class="settings-card" method="dialog">
-        <h3 id="provisioning-hosts-title">Online hosts</h3>
-        <p class="provisioning-host-status" role="status"></p>
-        <ul class="provisioning-hosts"></ul>
-        <h3>Register a host</h3>
-        <p>Sign in as the Lima owner on an Apple silicon Mac with Lima 2.3 and Node 24 from mise. Verify passwordless SSH access to the running web host</p>
-        <p>From the root of a trusted copy of the release, run:</p>
-        <pre><code>bash ops/enable-mac.sh WEB_HOST --host HOST_ID</code></pre>
-        <p>Use the SSH destination for <code>WEB_HOST</code>. Use a unique <code>HOST_ID</code> of up to 32 characters: lowercase letters, digits, and single hyphens between them</p>
-        <div class="provisioning-actions"><button class="secondary">Close</button></div>
-      </form>
     </dialog>`;
   const overview = mount.querySelector<HTMLElement>('.provisioning-overview')!;
-  const [open, openHosts] = overview.querySelectorAll('button');
+  const open = overview.querySelector('button')!;
   const status = overview.querySelector<HTMLElement>('.save-status')!;
   const list = overview.querySelector<HTMLElement>('.provisioning-jobs')!;
   const progress = mount.querySelector<HTMLElement>('.provisioning-progress')!;
   const title = progress.querySelector('h3')!;
   const progressStatus = progress.querySelector<HTMLElement>('.save-status')!;
-  const [dialog, hostsDialog] = mount.querySelectorAll('dialog');
-  const hostsStatus = hostsDialog.querySelector<HTMLElement>('.provisioning-host-status')!;
-  const hostList = hostsDialog.querySelector('ul')!;
+  const dialog = mount.querySelector('dialog')!;
   const form = dialog.querySelector('form')!;
   const name = form.querySelector('input')!;
   const select = form.querySelector('select')!;
@@ -79,14 +136,8 @@ function mountProvisioning() {
   const visible = () => location.pathname === '/settings/agents' && !mount.closest('[hidden]');
   const focused = () => visible() ? history.state?.provisioning as Focus | undefined : undefined;
 
-  function text(element: HTMLElement, value: string) {
-    if (element.textContent !== value) element.textContent = value;
-  }
-
   function updateControls() {
     const message = status.textContent || (!hosts ? 'Checking for online hosts…' : !hosts.length ? 'No hosts are online' : '');
-    text(hostsStatus, message);
-    hostList.hidden = Boolean(message);
     text(guide, message || (!select.value ? 'All online hosts are busy' : ''));
     open.disabled = submitting;
     select.disabled = Boolean(message || !select.value);
@@ -107,11 +158,6 @@ function mountProvisioning() {
     select.replaceChildren(...options);
     select.value = available.some(host => host.id === selected) ? selected : available[0]?.id ?? '';
     refreshSelect(select);
-    hostList.replaceChildren(...next.map(host => {
-      const row = document.createElement('li');
-      row.textContent = host.busy ? `${host.id} (busy)` : host.id;
-      return row;
-    }));
   }
 
   function showJobs(next: Job[]) {
@@ -149,7 +195,7 @@ function mountProvisioning() {
       title.textContent = target.name;
       showProgress(target.error ?? 'Checking creation status…', Boolean(target.error));
       title.focus();
-    } else if (wasFocused && visible()) (open.disabled ? openHosts : open).focus();
+    } else if (wasFocused && visible()) open.focus();
   }
 
   function enterProgress(target: Focus) {
@@ -184,11 +230,9 @@ function mountProvisioning() {
   }
 
   async function load(signal: AbortSignal) {
-    let data: { hosts: Host[]; jobs: Job[] };
+    let data;
     try {
-      const response = await fetch('/api/provision', { signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
-      if (!response.ok) throw new Error();
-      data = await response.json();
+      data = await loadProvisioning(AbortSignal.any([signal, AbortSignal.timeout(timeout)]));
     } catch {
       if (signal.aborted || !visible()) return;
       const message = 'Could not load provisioning status';
@@ -213,7 +257,6 @@ function mountProvisioning() {
     window.clearTimeout(timer);
     if (!visible()) {
       dialog.close();
-      hostsDialog.close();
       return;
     }
     if (request || submitting) return;
@@ -221,7 +264,7 @@ function mountProvisioning() {
     void load(controller.signal).then(waiting => {
       if (controller !== request) return;
       request = undefined;
-      if (visible() && (waiting || dialog.open || hostsDialog.open || jobs.some(active))) {
+      if (visible() && (waiting || dialog.open || jobs.some(active))) {
         timer = window.setTimeout(refresh, 2_000);
       }
     });
@@ -245,11 +288,6 @@ function mountProvisioning() {
     name.value = '';
     updateControls();
     dialog.showModal();
-    refresh();
-  });
-  openHosts.addEventListener('click', () => {
-    updateControls();
-    hostsDialog.showModal();
     refresh();
   });
   cancel.addEventListener('click', () => dialog.close());

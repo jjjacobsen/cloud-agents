@@ -20,6 +20,11 @@
   color: var(--text);
 }
 .provisioning-dialog::backdrop { background: rgb(0 0 0 / 45%); }
-.provisioning-dialog pre { padding: 8px; border-radius: 6px; background: var(--subtle); white-space: pre-wrap; overflow-wrap: anywhere; }
-.provisioning-hosts { padding-inline-start: 20px; overflow-wrap: anywhere; }
 .provisioning-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#hosts, #hosts .settings-card { display: grid; gap: 12px; }
+#hosts .select-field { max-width: 24rem; }
+#hosts .settings-card > button { justify-self: start; }
+#hosts h4, #hosts pre, .provisioning-hosts { margin: 0; }
+#hosts pre { padding: 8px; border-radius: 6px; background: var(--subtle); white-space: pre-wrap; }
+#hosts :is(code, pre), .provisioning-hosts { overflow-wrap: anywhere; }
+.provisioning-hosts { padding-inline-start: 20px; }

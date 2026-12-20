@@ -16,6 +16,22 @@ valid_name() {
   [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 32 ]]
 }
 
+node24() {
+  local node check='
+    if (!process.version.startsWith("v24.")) process.exit(1);
+    console.log(process.execPath);
+  '
+  # Save the executable, not a shell shim that needs the checkout or shell setup.
+  if node -e "$check" 2>/dev/null; then
+    return
+  fi
+  if command -v mise >/dev/null && node=$(mise which node) && "$node" -e "$check"; then
+    return
+  fi
+  printf 'Node 24 is required on PATH or via mise.\n' >&2
+  return 1
+}
+
 pack() {
   COPYFILE_DISABLE=1 tar --exclude='.*' --exclude=node_modules -cf - "$@"
 }
@@ -64,12 +80,11 @@ main() {
     valid_name "$vm" || usage
   done
 
-  local node="$HOME/.local/share/mise/installs/node/24/bin/node"
-  if [[ -n $host && ! -x $node ]]; then
-    printf 'Node 24 not found at %s\n' "$node" >&2
-    exit 1
-  fi
   cd "$(dirname "$0")/.."
+  local node
+  if [[ -n $host ]]; then
+    node=$(node24)
+  fi
   mac_setup
   if [[ -n $host ]]; then
     pack ops/{create-vm,enable-mac,tunnel}.sh ops/host.ts images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |

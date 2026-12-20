@@ -127,11 +127,16 @@
           <a href="/settings/devices">Devices</a>
           <a href="/settings/global">Global instructions</a>
           <a href="/settings/agents">Agents</a>
+          <a href="/settings/hosts">Hosts</a>
           <a href="/settings/voice">Voice</a>
         </nav>
       </aside>
       <div class="settings-content" id="settings-content">
         <p class="save-status" id="settings-status" role="status" hidden></p>
+        <section data-section="hosts" aria-labelledby="hosts-title" hidden>
+          <h2 id="hosts-title">Hosts</h2>
+          <div id="hosts"></div>
+        </section>
         <section data-section="voice" aria-labelledby="voice-title" hidden>
           <h2 id="voice-title">Voice</h2>
           <div class="settings-list">
@@ -223,6 +228,7 @@
                       <label>Git name<input name="name" required autocomplete="off"></label>
                       <label>Git email<input name="email" type="email" required autocomplete="off"></label>
                     </div>
+                    <p class="git-hint">For GitHub contribution credit, use an email linked to your account or your <a href="https://github.com/settings/emails" target="_blank" rel="noreferrer">GitHub noreply address</a></p>
                     <div class="save-actions"><button class="secondary" type="submit">Save Git identity</button></div>
                   </form>
                   <div class="workspace-key">
@@ -239,7 +245,7 @@
                         Copy
                       </button>
                     </div>
-                    <p class="key-access">For access to one GitHub repository, add this key under repository Settings → Deploy keys</p>
+                    <p class="git-hint">On GitHub, open the repository’s <a href="https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys" target="_blank" rel="noreferrer">Settings → Deploy keys</a>. Allow write access to push. Issues and pull requests need separate API access</p>
                   </div>
                   <p class="workspace-occupied" hidden>Workspace is not empty</p>
                   <form class="workspace-repository" method="post" hidden>

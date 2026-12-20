@@ -10,23 +10,27 @@ export function makeGuestTools() {
     command: ['/usr/bin/sudo', '-n', '-u', 'agent', '-H', '--', '/usr/local/bin/cloud-agent-tools'],
   });
   const env = () => new RemoteExecutionEnv({ connection, id: 'pi-env:cloud-agent', cwd });
+  async function git(...args: string[]) {
+    let output = '';
+    const result = await env().exec(['git', ...args], {
+      cwd,
+      env: { GIT_CEILING_DIRECTORIES: dirname(cwd) },
+      timeout: 5,
+      onOutput(text, _ctx, { stream }) {
+        if (stream === 'stdout') output += text;
+      },
+    }, context);
+    if (result.ok && result.value.exitCode === 0) return output.trimEnd();
+  }
   return {
     cwd,
     connection,
     extension: CodingTools,
     env,
     async gitStatus() {
-      let output = '';
-      const result = await env().exec(['git', '--no-optional-locks', 'status', '--porcelain=v1', '--branch'], {
-        cwd,
-        env: { GIT_CEILING_DIRECTORIES: dirname(cwd) },
-        timeout: 5,
-        onOutput(text, _ctx, { stream }) {
-          if (stream === 'stdout') output += text;
-        },
-      }, context);
-      if (!result.ok || result.value.exitCode !== 0) return;
-      const [head, ...changes] = output.trimEnd().split('\n');
+      const output = await git('--no-optional-locks', 'status', '--porcelain=v1', '--branch');
+      if (output === undefined) return;
+      const [head, ...changes] = output.split('\n');
       const branch = head.replace(/^## (?:No commits yet on )?/, '').split('...')[0];
       const ahead = Number(head.match(/\bahead (\d+)/)?.[1] ?? 0);
       const behind = Number(head.match(/\bbehind (\d+)/)?.[1] ?? 0);
@@ -38,8 +42,15 @@ export function makeGuestTools() {
           if (worktree !== ' ') changed++;
         }
       }
-      return [branch, ahead && '↑' + ahead, behind && '↓' + behind, changed && '*' + changed,
+      const status = [branch, ahead && '↑' + ahead, behind && '↓' + behind, changed && '*' + changed,
         untracked && '?' + untracked, staged && '+' + staged].filter(Boolean).join(' ');
+      const origin = await git('config', '--get', 'remote.origin.url');
+      if (!origin) return status;
+      const path = /^(?:https?|ssh):\/\/[^\s\\]+$/i.test(origin)
+        ? URL.parse(origin)?.pathname
+        : origin.match(/^(?:[\w.-]+@)?(?:[\w.-]+|\[[\da-f:]+\]):([\w./~-]+)$/i)?.[1];
+      const repo = path?.match(/(?:^|\/)([\w.-]+)\/?$/)?.[1].replace(/\.git$/, '');
+      return repo && repo !== '.' && repo !== '..' ? `${repo} · ${status}` : status;
     },
   };
 }

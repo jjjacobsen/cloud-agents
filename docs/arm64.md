@@ -1,18 +1,28 @@
 # ARM64 development VM
 
-Use Lima 2.3 on Apple silicon. Start the web client separately. Keep it on loopback. Anyone who can submit prompts can execute commands as `agent` in the VM, including commands with network access
+Use Lima 2.3 or later on Apple silicon. [Set up the Linux web host](../README.md#set-up-the-web-host) first. Keep its runner port on loopback. Anyone who can submit prompts can execute commands as `agent` in the VM, including commands with network access
 
-## Register a VM host
+## Register a Mac host
 
-On the Mac, sign in as the Lima owner. Use Node 24 from mise and verify `ssh -o BatchMode=yes WEB_HOST true` works. From a trusted copy of the release, run:
+Sign in to macOS as the non-root Lima owner. Use Lima's default `~/.lima` directory and install `limactl` where the login service can find it, such as `/opt/homebrew/bin`. Make Node 24 available on `PATH` or through mise in the release checkout. Setup saves the Node executable path so the login service does not need shell startup files. The Mac and guest need network access to download the VM image and guest dependencies
+
+From the Mac, configure SSH to the web host with a trusted host key and an identity that works without prompts after login. Stop any manual Cloud Agents forwards on the Mac. From the root of a trusted copy of the release, run `bash ops/enable-mac.sh WEB_HOST --host HOST_ID`:
+
+- `WEB_HOST` is the Mac's SSH destination on Linux: an SSH alias or `user@host`, not a browser URL
+- `HOST_ID` is the Mac's label in Cloud Agents, not an SSH destination. Use a unique ID of up to 32 characters: lowercase letters, digits, and single hyphens between them
+
+Example: `ops@web.example.test` is the web SSH destination and `build-mac` is the Mac's label:
 
 ```sh
-bash ops/enable-mac.sh WEB_HOST --host build-mac
+ssh -S none -o BatchMode=yes ops@web.example.test true
+bash ops/enable-mac.sh ops@web.example.test --host build-mac
 ```
 
-Replace `build-mac` with a unique lowercase host ID. Append existing VM names if they also need supervised tunnels. The script copies the runner and VM template into the user's private application directory and starts a provisioning worker at login. Rerun it to refresh the template
+The Mac opens SSH to the web host and forwards Mac loopback port 4311 to web loopback port 4310. The Mac also opens SSH to each Lima guest to forward the guest's private socket to Mac port 4311. The web host does not SSH to the Mac or guests. For browser access, use a [separate SSH tunnel or private HTTPS proxy](../README.md#pair-a-browser)
 
-From **Settings → Agents → New agent**, choose a name and an online host. Each request creates a fresh VM with its own persistent disk. Configure the model and optional Git workspace after it connects. A failed VM stays on the Mac for inspection with `limactl list`. No VM is automatically deleted or reused
+The script stages the runner and VM template on the Mac and starts the provisioning worker. Rerun it to refresh the template or update the saved Node path. Append existing VM names if they also need supervised tunnels
+
+From an admin browser, open **Settings → Agents → New agent**, enter a name, and select the online host (`build-mac` in the example). Each request creates a new VM with its own persistent disk. Configure the model and optional Git workspace after it connects. Failed instances remain on the Mac for inspection with `limactl list`
 
 ## Manual creation
 
@@ -38,18 +48,13 @@ If the runner is already active, run `vm sudo systemctl restart cloud-runner` af
 
 For API keys use the [same configuration files](../README.md#connect-a-model) under `/home/cloud-runner`. Keep the runner home private. Tool commands run as `agent` in `/home/agent/workspace`, not as the runner
 
-## Automatic startup
+## Startup and recovery
 
-On the Linux web host, run `bash ops/enable-web.sh` from the checkout instead of starting the web client manually. Enable lingering once with `loginctl enable-linger "$USER"` so the user service starts without login. Rerun the script if the checkout or mise Node path changes
+For existing VMs, run `bash ops/enable-mac.sh WEB_HOST VM [VM ...]` on the Mac to enable Lima autostart and the tunnels without registering a host. The provisioning worker enables the same autostart and tunnel for each VM it creates
 
-On the Mac, sign in as the Lima owner. Verify `ssh -o BatchMode=yes WEB_HOST true` works without a password. Stop manual Cloud Agents forwards, then run:
+- **Linux web host:** With lingering enabled by web setup, systemd starts the web client at boot without login and restarts it if it exits
+- **Mac:** At graphical login, Lima starts registered VMs. LaunchAgents start the provisioning worker and SSH tunnels and restart those processes when they exit. FileVault still requires an unlock after a cold boot
+- **Guest:** systemd starts the runner at guest boot and restarts it if it exits. An SSH outage does not restart the guest or runner. The runner reconnects when the tunnels return
+- **VM failure:** [Lima autostart](https://lima-vm.io/docs/reference/limactl_autostart_enable/) retries if the Lima host agent exits unexpectedly. Cloud Agents does not check guest health or restart or replace a failed VM. If a VM stays offline, use `limactl list` on the Mac and inspect the instance. For a stopped VM, use `limactl start VM` to start it again
 
-```sh
-bash ops/enable-mac.sh WEB_HOST atlas nova
-```
-
-List only existing VMs. Lima starts them at macOS login. FileVault still requires an unlock after a cold boot. Each guest starts its runner at boot. For older guests, run `vm sudo systemctl enable --now cloud-runner` once per VM
-
-LaunchAgents keep the shared loopback tunnel and each VM's private socket forward open. They retry when SSH or the network drops. The runner reconnects without restarting its conversation
-
-Check `systemctl --user status cloud-agents-client` on the web host and `vm systemctl status cloud-runner` in the guest. On the Mac, use `limactl list` and `launchctl print gui/$(id -u)/local.cloud-agents.web`. Replace `web` with `link.atlas` to check one VM tunnel
+Check the web client with `systemctl --user status cloud-agents-client` on the web host and the runner with `vm systemctl status cloud-runner` from the Mac. On the Mac, use `launchctl print gui/$(id -u)/local.cloud-agents.web` for the web tunnel. Replace `web` with `host` for the worker or `link.atlas` for the `atlas` tunnel

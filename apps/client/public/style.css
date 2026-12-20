@@ -92,6 +92,7 @@ a { color: var(--accent); }
 .agent { min-height: 42px; line-height: 1.25; }
 :is(.brand, .agent, #open-settings, #settings-nav a):hover { background: var(--hover); }
 .agent[aria-current="true"], #settings-nav a[aria-current], #open-settings[aria-current="page"] { background: var(--accent-wash); }
+.sidebar :is(.brand, .agent):focus-visible { outline: none; background: var(--hover); }
 .agent .dot { margin-inline: auto 4px; }
 .agent-label { min-width: 0; }
 .agent-label strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -446,7 +447,18 @@ form.settings-card { display: grid; gap: 12px; }
 .key-value { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-radius: 6px; background: var(--subtle); }
 .key-value code { flex: 1; min-width: 0; user-select: all; }
 .copy-key { display: inline-flex; align-items: center; gap: 6px; }
-.key-access { color: var(--muted); font-size: 13px; }
+.secondary[data-copy]:not(:disabled) { position: relative; color: transparent; }
+.secondary[data-copy]::after {
+  content: attr(data-copy);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  font-size: 17px;
+}
+.secondary[data-copy="✕"]::after { color: var(--error); }
+.git-hint { color: var(--muted); font-size: 13px; }
 .workspace-retry { justify-self: start; }
 .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .preview-button { margin-left: auto; }

@@ -1,7 +1,8 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelFields } from './controls.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
-import { setupProvisioning } from './provisioning.ts';
+import { setupCopy } from './copy.ts';
+import { setupHosts, setupProvisioning } from './provisioning.ts';
 import type { Agent, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
@@ -507,12 +508,13 @@ function syncRoute() {
     else link.removeAttribute('aria-current');
   }
   settingsContent.scrollTop = 0;
-  settingsStatus.hidden = settingsSection === 'devices' || settingsSection === 'voice';
+  settingsStatus.hidden = settingsSection !== 'agents' && settingsSection !== 'global';
   if (settingsSection === 'agents') {
     setupProvisioning();
     if (settings?.agents.length) showEditor();
   }
-  if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
+  if (settingsSection === 'hosts') setupHosts();
+  else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
   else if (settingsSection === 'devices') void loadDevices(currentDevice!);
   else if (!settings && !loadingSettings) void loadSettings(currentDevice!);
 }
@@ -659,7 +661,6 @@ function setupWorkspace(section: HTMLElement, agentId: string) {
       directory.textContent = info.directory;
       publicKey.textContent = info.publicKey;
       publicKey.parentElement!.hidden = !info.publicKey;
-      section.querySelector<HTMLElement>('.key-access')!.hidden = !info.publicKey || Boolean(info.remote);
       generate.hidden = Boolean(info.publicKey);
       remote.querySelector('code')!.textContent = info.remote;
       remote.hidden = !info.remote;
@@ -682,14 +683,7 @@ function setupWorkspace(section: HTMLElement, agentId: string) {
     void request({ action: 'identity', name: name.value.trim(), email: email.value.trim() }, 'Saving Git identity…', 'Git identity saved');
   });
   generate.addEventListener('click', () => void request({ action: 'generate' }, 'Generating SSH key…', 'SSH key generated'));
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(publicKey.textContent!);
-      setStatus('Public key copied');
-    } catch (error) {
-      setStatus((error as Error).message, true);
-    }
-  });
+  setupCopy(copy, () => publicKey.textContent!);
   repository.addEventListener('submit', event => {
     event.preventDefault();
     const remoteUrl = url.value.trim();
@@ -887,7 +881,6 @@ inviteForm.addEventListener('submit', async event => {
     const url = new URL('/', location.origin);
     url.hash = `pair=${encodeURIComponent(code)}`;
     inviteUrl.value = url.href;
-    copyInvite.textContent = 'Copy';
     inviteExpires.textContent = `Expires: ${new Date(expires).toLocaleString()}`;
     inviteResult.hidden = false;
 
@@ -914,15 +907,9 @@ inviteForm.addEventListener('submit', async event => {
   }
 });
 
-copyInvite.addEventListener('click', async () => {
-  inviteUrl.focus();
+setupCopy(copyInvite, () => {
   inviteUrl.select();
-  try {
-    await navigator.clipboard.writeText(inviteUrl.value);
-    copyInvite.textContent = 'Copied';
-  } catch {
-    inviteError.textContent = 'Copy the selected URL';
-  }
+  return inviteUrl.value;
 });
 
 document.addEventListener('visibilitychange', () => {
