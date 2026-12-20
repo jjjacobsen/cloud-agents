@@ -37,7 +37,7 @@ function mountBackups() {
     </section>
     <p>Restore a stopped or deleted VM on its original host</p>
     <p class="save-status backup-status" role="status">Loading backups…</p>
-    <p class="save-status restore-status" role="status"></p>
+    <p class="save-status backup-action-status" role="status"></p>
     <ul class="backup-operations" aria-live="polite" hidden></ul>
     <ul class="backup-list settings-list" hidden></ul>
     <template>
@@ -48,7 +48,10 @@ function mountBackups() {
           <p><code></code></p>
           <p class="save-status backup-reason"></p>
         </div>
-        <button type="button" class="secondary" aria-haspopup="dialog">Restore</button>
+        <div class="backup-actions">
+          <button type="button" class="secondary" value="restore" aria-haspopup="dialog">Restore</button>
+          <button type="button" class="secondary backup-delete" value="delete" aria-haspopup="dialog">Delete</button>
+        </div>
       </li>
     </template>
     <dialog class="provisioning-dialog backup-confirmation" aria-labelledby="restore-backup-title">
@@ -62,19 +65,34 @@ function mountBackups() {
           <button type="submit" disabled>Restore backup</button>
         </div>
       </form>
+    </dialog>
+    <dialog class="provisioning-dialog backup-confirmation" aria-labelledby="delete-backup-title" aria-describedby="delete-backup-archive delete-backup-warning">
+      <form class="settings-card">
+        <h3 id="delete-backup-title">Delete backup</h3>
+        <p id="delete-backup-archive"><code></code> · <time></time></p>
+        <p class="error" id="delete-backup-warning">This permanently deletes the archive from the web host</p>
+        <label class="choice"><input type="checkbox" required>Confirm deletion</label>
+        <div class="provisioning-actions">
+          <button type="button" class="secondary" autofocus>Cancel</button>
+          <button type="submit" class="secondary backup-delete" disabled>Delete permanently</button>
+        </div>
+      </form>
     </dialog>`;
   const directory = mount.querySelector<HTMLElement>('.backup-directory')!;
   const loadStatus = mount.querySelector<HTMLElement>('.backup-status')!;
-  const restoreStatus = mount.querySelector<HTMLElement>('.restore-status')!;
+  const actionStatus = mount.querySelector<HTMLElement>('.backup-action-status')!;
   const operations = mount.querySelector<HTMLUListElement>('.backup-operations')!;
   const list = mount.querySelector<HTMLUListElement>('.backup-list')!;
   const template = mount.querySelector('template')!;
-  const dialog = mount.querySelector('dialog')!;
+  const [dialog, deleteDialog] = mount.querySelectorAll('dialog');
   const form = dialog.querySelector('form')!;
   const warning = dialog.querySelector<HTMLElement>('#restore-backup-warning')!;
   const name = dialog.querySelector('strong')!;
   const confirmation = form.querySelector('input')!;
   const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const deleteForm = deleteDialog.querySelector('form')!;
+  const checkbox = deleteForm.querySelector('input')!;
+  const confirmDelete = deleteForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   let data: Backups | undefined;
   let target: Backup | undefined;
   let request: AbortController | undefined;
@@ -94,10 +112,10 @@ function mountBackups() {
     created.textContent = date.format(new Date(backup.created));
     row.querySelector('code')!.textContent = backup.file;
     row.querySelector('.backup-reason')!.textContent = backup.canRestore ? '' : backup.reason || 'Restore unavailable';
-    const button = row.querySelector('button')!;
-    button.setAttribute('aria-label', `Restore backup for ${backup.name}`);
-    button.disabled = !backup.canRestore;
-    button.addEventListener('click', () => {
+    const restore = row.querySelector<HTMLButtonElement>('button[value="restore"]')!;
+    restore.setAttribute('aria-label', `Restore backup for ${backup.name}`);
+    restore.disabled = !backup.canRestore;
+    restore.addEventListener('click', () => {
       target = backup;
       warning.hidden = !backup.existing;
       dialog.setAttribute('aria-describedby', backup.existing ? 'restore-backup-warning restore-backup-note' : 'restore-backup-note');
@@ -106,11 +124,28 @@ function mountBackups() {
       submit.disabled = true;
       dialog.showModal();
     });
+    const remove = row.querySelector('button[value="delete"]')!;
+    remove.setAttribute('aria-label', `Delete backup for ${backup.name}, ${created.textContent}`);
+    remove.addEventListener('click', () => {
+      target = backup;
+      deleteDialog.querySelector('code')!.textContent = backup.file;
+      const time = deleteDialog.querySelector('time')!;
+      time.dateTime = created.dateTime;
+      time.textContent = created.textContent;
+      checkbox.checked = false;
+      confirmDelete.disabled = true;
+      deleteDialog.showModal();
+    });
     return row;
   }
 
+  function closeConfirmations() {
+    dialog.close();
+    deleteDialog.close();
+  }
+
   function render(next?: Backups) {
-    if (dialog.open && JSON.stringify(next?.backups.find(backup => backup.file === target?.file)) !== JSON.stringify(target)) dialog.close();
+    if ((dialog.open || deleteDialog.open) && JSON.stringify(next?.backups.find(backup => backup.file === target?.file)) !== JSON.stringify(target)) closeConfirmations();
     if (next?.directory !== data?.directory) {
       directory.querySelector('code')!.textContent = next?.directory ?? '';
       directory.hidden = !next;
@@ -136,7 +171,7 @@ function mountBackups() {
   async function refresh() {
     window.clearTimeout(timer);
     if (!visible()) {
-      dialog.close();
+      closeConfirmations();
       return;
     }
     if (document.hidden || request || posting) return;
@@ -157,36 +192,47 @@ function mountBackups() {
     }
   }
 
-  confirmation.addEventListener('input', () => { submit.disabled = confirmation.value !== target?.name; });
-  form.querySelector('button[type="button"]')!.addEventListener('click', () => dialog.close());
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (!target || confirmation.value !== target.name || posting || !visible()) return;
-    const body = { file: target.file, confirmation: confirmation.value };
+  async function send(action: 'restore' | 'delete', body: { file: string; confirmation: string } | { file: string; created: string; confirmation: boolean }) {
+    if (posting || !visible()) return;
+    const deleting = action === 'delete';
     const buttons = list.querySelectorAll<HTMLButtonElement>('button:enabled');
     posting = true;
     window.clearTimeout(timer);
     request?.abort();
     request = undefined;
-    dialog.close();
+    closeConfirmations();
     for (const button of buttons) button.disabled = true;
-    status(restoreStatus, 'Requesting restore…');
+    status(actionStatus, deleting ? 'Deleting backup…' : 'Requesting restore…');
     let error = '';
     try {
-      const response = await fetch('/api/backups', {
+      const response = await fetch(deleting ? '/api/backups/delete' : '/api/backups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeout),
       });
-      if (response.status !== 202) error = (await response.json()).error;
+      if (!response.ok) error = (await response.json()).error;
     } catch {
-      error = 'Could not request restore';
+      error = deleting ? 'Could not delete backup' : 'Could not request restore';
     }
-    status(restoreStatus, error, Boolean(error));
+    status(actionStatus, error || (deleting ? 'Backup deleted' : ''), Boolean(error));
     posting = false;
     for (const button of buttons) button.disabled = false;
     void refresh();
+  }
+
+  confirmation.addEventListener('input', () => { submit.disabled = confirmation.value !== target?.name; });
+  checkbox.addEventListener('change', () => { confirmDelete.disabled = !checkbox.checked; });
+  for (const confirmationDialog of [dialog, deleteDialog]) {
+    confirmationDialog.querySelector('button[type="button"]')!.addEventListener('click', () => confirmationDialog.close());
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (target && confirmation.value === target.name) void send('restore', { file: target.file, confirmation: confirmation.value });
+  });
+  deleteForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (target && checkbox.checked) void send('delete', { file: target.file, created: target.created, confirmation: true });
   });
   window.addEventListener('popstate', () => void refresh());
   window.addEventListener('pageshow', event => { if (event.persisted) void refresh(); });

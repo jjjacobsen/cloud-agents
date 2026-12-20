@@ -1,3 +1,4 @@
+import { updating } from './updates.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import type { Agent } from '../../packages/protocol/index.ts';
@@ -5,8 +6,8 @@ import { backupDirectory, finishTransfer, listBackups, prepareBackup, prepareRes
 import { backupMetadata, restoreAgent, machineRecord, provisionJobs, rememberMachine, retireAgent, saveProvisionJob, slugFor, settings } from './settings.ts';
 
 type Size = { cpus: number; memory: number; disk: number };
-type Vm = Size & { id: string; arch: string; status: 'running' | 'stopped' | 'unknown' };
-type Inventory = Size & { availableMemory: number; availableDisk: number; vms: Vm[] };
+type Vm = Size & { version: string; id: string; arch: string; status: 'running' | 'stopped' | 'unknown' };
+type Inventory = Size & { version: string; availableMemory: number; availableDisk: number; vms: Vm[] };
 type Operation = { id: string; requestId: string; action: string; restore?: BackupMetadata };
 type Progress = { id: string; name: string; action: 'backup' | 'restore' | 'start'; done?: boolean; error?: string };
 const progress = new Map<string, Progress>();
@@ -15,11 +16,15 @@ const hosts = new Map<string, Host>();
 const errors = new Map<string, string>();
 
 function busy(id: string) {
-  return Boolean(hosts.get(id)?.operation) || provisionJobs().some(job => job.host === id && (job.status === 'creating' || job.status === 'connecting'));
+  return updating() || Boolean(hosts.get(id)?.operation) || provisionJobs().some(job => job.host === id && (job.status === 'creating' || job.status === 'connecting'));
 }
 
 function live(host: Host | undefined) {
   if (host?.socket.readyState === WebSocket.OPEN && Date.now() - host.updated < 35_000) return host.inventory;
+}
+
+export function updateHosts() {
+  return new Map([...hosts].map(([id, host]) => [id, { inventory: live(host), socket: host.socket, busy: busy(id) }]));
 }
 
 export function provisioning() {
@@ -70,7 +75,7 @@ export function createAgent(body: Record<string, unknown>) {
 }
 
 export function managing(id: string) {
-  return [...hosts.values()].some(host => host.operation?.id === id);
+  return updating() || [...hosts.values()].some(host => host.operation?.id === id);
 }
 
 function run(host: Host, id: string, action: string, requestId = randomUUID(), restore?: BackupMetadata) {
@@ -159,7 +164,7 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
       throw new Error('Wait for an idle agent or stop the VM first');
     }
     const requestId = randomUUID();
-    prepareBackup(requestId, backupMetadata(id));
+    prepareBackup(requestId, { ...backupMetadata(id), vmVersion: vm.version });
     progress.set(id, { id, name, action: 'backup' });
     run(host, id, operation, requestId);
     return { ok: true };

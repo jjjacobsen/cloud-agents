@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
+import { version } from '../../packages/protocol/version.ts';
+import { resumeUpdate, updating } from './updates.ts';
 import { transfer } from './backups.ts';
 import { registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
@@ -19,6 +21,9 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/updates.css', ['text/css', asset('updates.css')]],
+  ['/updates.ts', ['text/javascript', stripTypeScriptTypes(asset('updates.ts'))]],
+  ['/sidebar.ts', ['text/javascript', stripTypeScriptTypes(asset('sidebar.ts'))]],
   ['/backups.ts', ['text/javascript', stripTypeScriptTypes(asset('backups.ts'))]],
   ['/github.ts', ['text/javascript', stripTypeScriptTypes(asset('github.ts'))]],
   ['/github.css', ['text/css', asset('github.css')]],
@@ -193,6 +198,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     void transfer(req, res).catch(() => res.destroy());
     return;
   }
+  if (req.url === '/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version }));
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
     api(req, res, identify(req), revoke, syncSettings, machineRequest, workspace).catch(error => {
@@ -202,12 +208,14 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   const path = req.url!.split('?', 1)[0];
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|hosts|backups|voice))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|hosts|backups|updates|voice))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
   res.end(file[1]);
 }
+
+resumeUpdate();
 
 // Only the browser listener may sit behind an HTTPS reverse proxy.
 for (const port of [4310, 4312]) {
@@ -224,7 +232,7 @@ for (const port of [4310, 4312]) {
     sockets.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
       if (host) return registerHost(peer, id, removeMachine, syncSettings);
-      if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
+      if (runner) return updating() || machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
       if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);

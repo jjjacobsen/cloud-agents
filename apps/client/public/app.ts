@@ -2,6 +2,8 @@ import { enhanceSelect, refreshSelect, modelChoices, modelFields } from './contr
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
 import { setupBackups } from './backups.ts';
+import { setupUpdates } from './updates.ts';
+import { setupSidebar } from './sidebar.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
@@ -46,9 +48,7 @@ const inviteUrl = document.querySelector<HTMLInputElement>('#invite-url')!;
 const copyInvite = document.querySelector<HTMLButtonElement>('#copy-invite')!;
 const inviteExpires = document.querySelector('#invite-expires')!;
 const inviteQr = document.querySelector<HTMLCanvasElement>('#invite-qr')!;
-const agentList = document.querySelector('#agents')!;
-const agentLink = document.querySelector<HTMLTemplateElement>('#agent-link')!;
-const agentSelect = document.querySelector<HTMLSelectElement>('#agent-select')!;
+const agentSidebar = setupSidebar(agentPath);
 const home = document.querySelector<HTMLElement>('#home')!;
 const context = document.querySelector<HTMLElement>('#context')!;
 const modelInfo = document.querySelector('#model-info')!;
@@ -74,7 +74,6 @@ editorSelect.addEventListener('change', showEditor);
 const preview = document.querySelector<HTMLDialogElement>('.instruction-preview')!;
 preview.querySelector('button')!.addEventListener('click', () => preview.close());
 
-const statusLabels = { idle: 'Idle', running: 'Running', finished: 'Finished', error: 'Error', offline: 'Offline', connecting: 'Connecting', reconnecting: 'Reconnecting' };
 let agents: Agent[] = [];
 let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
 let selected: Agent | undefined;
@@ -114,33 +113,6 @@ function saveOutbox() {
   const key = outboxKey(selected!);
   if (outbox.draft || outbox.pending.length || outbox.error) sessionStorage.setItem(key, JSON.stringify(outbox));
   else sessionStorage.removeItem(key);
-}
-
-function renderAgents() {
-  const links = new Map(Array.from(agentList.querySelectorAll('a'), link => [link.pathname, link]));
-  const placeholder = new Option('Agents', '');
-  placeholder.disabled = placeholder.hidden = true;
-  const options = [placeholder];
-  for (const [index, agent] of agents.entries()) {
-    const path = agentPath(agent);
-    const state = listState ?? agent.status;
-    const link = links.get(path) ?? agentLink.content.firstElementChild!.cloneNode(true) as HTMLAnchorElement;
-    link.href = path;
-    link.title = agent.name;
-    link.setAttribute('aria-label', `${agent.name}: ${statusLabels[state]}`);
-    link.setAttribute('aria-current', String(agent.id === selected?.id));
-    link.querySelector('.avatar')!.textContent = agent.name.charAt(0).toUpperCase();
-    link.querySelector('strong')!.textContent = agent.name;
-    link.querySelector('.agent-status')!.textContent = statusLabels[state];
-    link.querySelector<HTMLElement>('.dot')!.dataset.state = state;
-    if (agentList.children[index] !== link) agentList.insertBefore(link, agentList.children[index] ?? null);
-    options.push(new Option(`${agent.name} · ${statusLabels[state]}`, path));
-  }
-  while (agentList.childElementCount > agents.length) agentList.lastElementChild!.remove();
-  agentSelect.replaceChildren(...options);
-  agentSelect.disabled = !agents.length;
-  agentSelect.value = selected ? agentPath(selected) : '';
-  refreshSelect(agentSelect);
 }
 
 function renderAgent() {
@@ -482,10 +454,11 @@ function syncAgents(navigate = false) {
     if (location.pathname !== path) history.replaceState(null, '', path);
   }
   settingsBack.href = next ? agentPath(next) : '/';
-  renderAgents();
+  agentSidebar.render(currentDevice?.id, agents, selected?.id, listState);
 }
 
 function syncRoute() {
+  agentSidebar.close();
   const section = Array.from(settingsPanels).find(panel => `/settings/${panel.dataset.section}` === location.pathname)?.dataset.section;
   if (preview.open) preview.close();
   const previous = settingsSection;
@@ -517,6 +490,7 @@ function syncRoute() {
     if (settings?.agents.length) showEditor();
   }
   if (settingsSection === 'backups') setupBackups();
+  else if (settingsSection === 'updates') setupUpdates();
   else if (settingsSection === 'hosts') setupHosts();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
   else if (settingsSection === 'devices') void loadDevices(currentDevice!);
@@ -553,7 +527,7 @@ function showPairing(error = '') {
   listState = 'connecting';
   settingsSection = undefined;
   selectAgent(undefined);
-  renderAgents();
+  agentSidebar.render(undefined, agents, undefined, listState);
   clearSettings();
   loadingSettings = savingSettings = false;
   deviceList.replaceChildren();
@@ -967,8 +941,6 @@ function navigate(path: string) {
   syncRoute();
 }
 
-enhanceSelect(agentSelect);
-agentSelect.addEventListener('change', () => navigate(agentSelect.value));
 document.addEventListener('click', event => {
   if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const link = (event.target as Element).closest<HTMLAnchorElement>('#brand, #agents a, #settings-nav a, #settings-back, #open-settings, #machine a');

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants, linkSync } from 'node:fs';
+import { constants, linkSync, unlinkSync } from 'node:fs';
 import { mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -10,7 +10,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 
 export type BackupMetadata = {
-  version: 1; id: string; host: string; created: string; name: string; instructions: string;
+  version: 1; vmVersion?: string; id: string; host: string; created: string; name: string; instructions: string;
   choices: string; cpus: number; memory: number; disk: number;
 };
 
@@ -41,7 +41,8 @@ function parseMetadata(bytes: Buffer): BackupMetadata {
     data = JSON.parse(utf8.decode(bytes));
     if (typeof data?.choices === 'string') choices = JSON.parse(data.choices);
   } catch { throw new InvalidArchive(); }
-  if (!data || Object.keys(data).length !== 10 || data.version !== 1 ||
+  if (!data || Object.keys(data).length !== (data.vmVersion === undefined ? 10 : 11) ||
+    (data.vmVersion !== undefined && (typeof data.vmVersion !== 'string' || !/^v\d+\.\d+\.\d+$/.test(data.vmVersion))) || data.version !== 1 ||
     typeof data.id !== 'string' || !slug.test(data.id) || typeof data.host !== 'string' || !slug.test(data.host) ||
     typeof data.name !== 'string' || data.name.length > 64 || !/[\p{L}\p{N}]/u.test(data.name) ||
     typeof data.instructions !== 'string' || typeof data.created !== 'string' || !Number.isFinite(Date.parse(data.created)) ||
@@ -161,6 +162,16 @@ export async function readBackup(file: string): Promise<BackupMetadata> {
   await using handle = await openBackup(file);
   await fileSize(handle);
   return await inspect(handle);
+}
+
+export async function deleteBackup(body: Record<string, unknown>): Promise<void> {
+  const { file, created, confirmation } = body;
+  if (typeof file !== 'string' || typeof created !== 'string' || confirmation !== true) throw new Error('Confirm backup deletion');
+  const metadata = await readBackup(file);
+  if (metadata.created !== created) throw new Error('The backup changed');
+  if ([...operations.values()].some(operation => operation.file === file)) throw new Error('Backup transfer in progress');
+  // Do not yield between checking transfers and removing the archive.
+  unlinkSync(join(backupDirectory, file));
 }
 
 function prepare(requestId: string, operation: Operation) {

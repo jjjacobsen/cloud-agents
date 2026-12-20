@@ -29,6 +29,7 @@ async function get(url: string, signal: AbortSignal) {
 function checkMetadata(bytes: Buffer, id: string, host: string) {
   const metadata = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (metadata?.version !== 1 || metadata.id !== id || metadata.host !== host) throw new Error('Backup belongs to another VM or host');
+  return metadata;
 }
 
 export async function backupMetadata(requestId: string, id: string, host: string) {
@@ -196,6 +197,7 @@ export async function extractArchive(requestId: string, destination: string, id:
     await Promise.allSettled([extracted, done]);
   }
   const metadata = join(destination, metadataName);
-  checkMetadata(await readFile(metadata), id, host);
+  const { vmVersion } = checkMetadata(await readFile(metadata), id, host);
   await unlink(metadata);
+  return vmVersion;
 }

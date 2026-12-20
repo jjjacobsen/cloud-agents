@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/voice.css">
     <link rel="stylesheet" href="/provisioning.css">
     <link rel="stylesheet" href="/github.css">
+    <link rel="stylesheet" href="/updates.css">
     <script type="module" src="/app.ts"></script>
   </head>
   <body class="loading">
@@ -31,11 +32,16 @@
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Zm0 9 8-4m-8 4L4 8m8 4v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
           <span class="rail-label">Cloud Agents</span>
         </a>
-        <h2>Agents</h2>
-        <nav id="agents" aria-label="Agents"></nav>
-        <div class="mobile-agents">
-          <select id="agent-select" aria-label="Agents" disabled><option>Agents</option></select>
+        <div class="sidebar-heading">
+          <h2>Agents</h2>
+          <button class="select-trigger" id="mobile-agents" type="button" popovertarget="agents" aria-controls="agents" aria-expanded="false"><span>Agents</span></button>
+          <button class="sidebar-action" id="edit-sidebar" type="button" aria-label="Edit agent groups" aria-haspopup="dialog" aria-controls="sidebar-organizer">Edit</button>
         </div>
+        <nav id="agents" aria-label="Agents">
+          <input id="agent-search" type="search" aria-label="Search agents" placeholder="Search…" autocomplete="off">
+          <div id="agent-links"></div>
+          <p id="agent-search-empty" role="status" hidden>No matching agents</p>
+        </nav>
         <div class="sidebar-footer">
           <div class="sidebar-tools">
             <div class="picker" id="theme-picker">
@@ -79,6 +85,20 @@
         </a>
       </template>
     </aside>
+    <dialog id="sidebar-organizer" aria-labelledby="sidebar-organizer-title">
+      <header>
+        <h2 id="sidebar-organizer-title">Edit agent groups</h2>
+        <button type="button" id="sidebar-done" autofocus>Done</button>
+      </header>
+      <div><button type="button" class="secondary" id="sidebar-new-group">New group</button></div>
+      <form id="sidebar-group-form" hidden>
+        <label>Group name<input required maxlength="64" autocomplete="off"></label>
+        <button type="submit">Save</button>
+        <button type="button" class="secondary">Cancel</button>
+      </form>
+      <div id="sidebar-editor"></div>
+      <p class="sidebar-status" id="sidebar-status" role="status"></p>
+    </dialog>
     <main id="home">
       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Zm0 9 8-4m-8 4L4 8m8 4v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
       <h1>Cloud Agents</h1>
@@ -130,6 +150,7 @@
           <a href="/settings/agents">Agents</a>
           <a href="/settings/hosts">Hosts</a>
           <a href="/settings/backups">Backups</a>
+          <a href="/settings/updates">Updates</a>
           <a href="/settings/voice">Voice</a>
         </nav>
       </aside>
@@ -142,6 +163,10 @@
         <section data-section="backups" aria-labelledby="backups-title" hidden>
           <h2 id="backups-title">Backups</h2>
           <div id="backups"></div>
+        </section>
+        <section data-section="updates" aria-labelledby="updates-title" hidden>
+          <h2 id="updates-title">Updates</h2>
+          <div id="updates"></div>
         </section>
         <section data-section="voice" aria-labelledby="voice-title" hidden>
           <h2 id="voice-title">Voice</h2>

@@ -36,6 +36,41 @@ pack() {
   COPYFILE_DISABLE=1 tar --exclude='.*' --exclude=node_modules -cf - "$@"
 }
 
+pack_runner() {
+  pack apps/runner/*.ts apps/runner/package*.json packages/protocol images/base
+}
+
+guest() {
+  ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+    -o ClearAllForwardings=yes -F "${LIMA_HOME:-$HOME/.lima}/$vm/ssh.config" "lima-$vm" "$@"
+}
+
+stage_host() (
+  local release
+  mkdir -p "$dir/releases"
+  release=$(mktemp -d "$dir/releases/install-XXXXXXXX")
+  pack ops/{create-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive,update-host,launch-host}.ts \
+    images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
+    (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$release")
+  "$1" "$release/ops/host.ts" --check
+  "$1" -e '
+    const { renameSync, symlinkSync } = require("node:fs");
+    const [release, link] = process.argv.slice(1);
+    const { randomUUID } = require("node:crypto");
+    const temporary = link + "." + randomUUID();
+    symlinkSync("releases/" + require("node:path").basename(release), temporary);
+    renameSync(temporary, link);
+  ' -- "$release" "$dir/current"
+)
+
+tunnel_script() {
+  if [[ -L $dir/current ]]; then
+    printf '%s\n' "$dir/current/ops/tunnel.sh"
+  else
+    printf '%s\n' "$dir/ops/tunnel.sh"
+  fi
+}
+
 write_plist() {
   local label=$1 plist=$2
   shift 2
@@ -67,13 +102,13 @@ register_link() (
   local label="local.cloud-agents.link.$1" temp
   temp=$(mktemp "$agents/.cloud-agents-link.XXXXXXXX")
   trap 'rm -f "$temp"' EXIT
-  write_plist "$label" "$temp" /bin/bash "$dir/ops/tunnel.sh" link "$1"
+  write_plist "$label" "$temp" /bin/bash "$(tunnel_script)" link "$1"
   ln "$temp" "$agents/$label.plist"
 )
 
 enable_link() {
   limactl autostart enable "$1"
-  supervise "link.$1" /bin/bash "$dir/ops/tunnel.sh" link "$1"
+  supervise "link.$1" /bin/bash "$(tunnel_script)" link "$1"
 }
 
 usage() {
@@ -102,19 +137,19 @@ main() {
   fi
   mac_setup
   if [[ -n $host ]]; then
-    pack ops/{create-vm,enable-mac,tunnel}.sh ops/{host,archive}.ts images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
-      (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$dir")
-  else
+    stage_host "$node"
+  elif [[ ! -L $dir/current ]]; then
     mkdir -p "$dir/ops"
     install -m 755 ops/tunnel.sh "$dir/ops/tunnel.sh"
   fi
 
-  supervise web /bin/bash "$dir/ops/tunnel.sh" web "$web"
+  supervise web /bin/bash "$(tunnel_script)" web "$web"
   for vm in "$@"; do
     enable_link "$vm"
   done
   if [[ -n $host ]]; then
-    supervise host "$node" "$dir/ops/host.ts" "$host"
+    install -m 600 ops/launch-host.ts "$dir/launch-host.ts"
+    supervise host "$node" "$dir/launch-host.ts" "$host"
   fi
 }
 

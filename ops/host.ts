@@ -5,9 +5,16 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { version } from '../packages/protocol/version.ts';
 import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
+import { baseline, rememberVmVersion, updateHost, UpdateError, updatePending, validVersion, vmVersions } from './update-host.ts';
+import type { Update } from './update-host.ts';
+
+if (!validVersion(version)) throw new Error('Invalid host release version');
+if (process.argv.length === 3 && process.argv[2] === '--check') process.exit(0);
 
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const host = process.argv[2];
 if (process.argv.length !== 3 || !validName.test(host) || host.length > 32) {
   throw new Error('Expected one host ID');
@@ -20,13 +27,14 @@ const domain = `gui/${userInfo().uid}`;
 const linkPrefix = 'local.cloud-agents.link.';
 const createScript = fileURLToPath(new URL('./create-vm.sh', import.meta.url));
 const enableScript = fileURLToPath(new URL('./enable-mac.sh', import.meta.url));
+const updateScript = fileURLToPath(new URL('./update-vm.sh', import.meta.url));
 const env = { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH}` };
 const exec = promisify(execFile);
 const GiB = 2 ** 30;
 
 type State = { type: 'state'; id: string; status: 'creating' | 'ready' | 'failed' };
-type Vm = { id: string; arch: string; status: 'running' | 'stopped' | 'unknown'; cpus: number; memory: number; disk: number };
-type Inventory = { type: 'inventory'; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
+type Vm = { id: string; version: string; arch: string; status: 'running' | 'stopped' | 'unknown'; cpus: number; memory: number; disk: number };
+type Inventory = { type: 'inventory'; version: string; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
 type Action = 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore';
 type Manage = { id: string; requestId: string; action: Action };
 class ActionError extends Error {}
@@ -34,10 +42,13 @@ class ActionError extends Error {}
 let state: State | undefined;
 let socket: WebSocket;
 let busy = false;
+let updating = false;
 let reading: Promise<Inventory> | undefined;
 
 function send(message: object) {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+  if (socket.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(message));
+  return true;
 }
 
 async function run(program: string, args: string[], timeout = 5_000) {
@@ -55,10 +66,11 @@ async function managedVms(): Promise<Vm[]> {
   const names = (await run('limactl', ['list', '--quiet'])).trim().split('\n').filter(name => registered.has(name));
   if (!names.length) return [];
   const output = await run('limactl', ['list', '--json', ...names]);
+  const versionOf = vmVersions();
   return output.trim().split('\n').filter(Boolean).map(line => {
     const { name, arch, status, cpus, memory, disk } = JSON.parse(line);
     return {
-      id: name, arch: arch === 'aarch64' ? 'ARM64' : arch, status: status === 'Running' ? 'running' : status === 'Stopped' ? 'stopped' : 'unknown',
+      id: name, version: versionOf(name), arch: arch === 'aarch64' ? 'ARM64' : arch, status: status === 'Running' ? 'running' : status === 'Stopped' ? 'stopped' : 'unknown',
       cpus: cpus ?? 0, memory: (memory ?? 0) / GiB, disk: (disk ?? 0) / GiB,
     };
   });
@@ -86,14 +98,14 @@ async function collectInventory(): Promise<Inventory> {
   const free = Number(pressure.match(/^System-wide memory free percentage: (\d+)%$/m)?.[1]);
   if (!(cpus > 0 && memory > 0 && free >= 0 && free <= 100)) throw new Error('Could not read host resources');
   return {
-    type: 'inventory', cpus, memory, availableMemory: memory * free / 100,
+    type: 'inventory', version, cpus, memory, availableMemory: memory * free / 100,
     disk: storage.blocks * storage.bsize / GiB, availableDisk: storage.bavail * storage.bsize / GiB, vms,
   };
 }
 
 function refreshInventory() {
   return reading ??= collectInventory().then(inventory => {
-    send(inventory);
+    if (send(inventory) && process.connected) process.send!('ready');
     return inventory;
   }).finally(() => { reading = undefined; });
 }
@@ -115,7 +127,7 @@ function integer(value: unknown, min: number, max: number): value is number {
 async function create(id: string, cpus: unknown, memory: unknown, disk: unknown) {
   if (state?.id === id) return send(state);
   if (state?.status === 'creating') return;
-  if (busy) {
+  if (busy || updatePending()) {
     state = { type: 'state', id, status: 'failed' };
     send(state);
     return;
@@ -127,7 +139,8 @@ async function create(id: string, cpus: unknown, memory: unknown, disk: unknown)
   try {
     if (integer(cpus, 1, 64) && integer(memory, 1, 512) && integer(disk, 8, 4096)) {
       const capacity = await freshInventory();
-      if (cpus <= capacity.cpus && memory <= capacity.availableMemory && disk <= capacity.availableDisk) {
+      if (cpus <= capacity.cpus && memory <= capacity.availableMemory && disk <= capacity.availableDisk && !capacity.vms.some(vm => vm.id === id)) {
+        rememberVmVersion(id, version);
         ready = await new Promise(resolve => {
           const child = spawn('/bin/bash', [createScript, id, String(cpus), String(memory), String(disk)], { stdio: 'ignore' });
           child.once('error', () => {}); // close also fires after a spawn error.
@@ -242,7 +255,7 @@ async function restore(id: string, requestId: string) {
   let saved = false, installed = false, registered = false, keepStage = false;
   try {
     await mkdir(staged, { mode: 0o700 });
-    await extractArchive(requestId, staged, id, host).catch(() => { throw new ActionError('Could not extract the VM backup for this host'); });
+    const archivedVersion = await extractArchive(requestId, staged, id, host).catch(() => { throw new ActionError('Could not extract the VM backup for this host'); });
     const { instance, plist } = await restoreTarget(id, target);
     if (instance) await disableAutostart(id);
     else {
@@ -260,8 +273,9 @@ async function restore(id: string, requestId: string) {
       await step('Could not register the restored VM tunnel', '/bin/bash', enableScript, '--register-link', id);
       registered = true;
     }
-    const { vms } = await freshInventory().catch(() => { throw new ActionError('Could not refresh host inventory'); });
-    if (vms.find(vm => vm.id === id)?.status !== 'stopped') throw new ActionError('Restored VM is not stopped');
+    if (await vmStatus(id) !== 'stopped') throw new ActionError('Restored VM is not stopped');
+    rememberVmVersion(id, validVersion(archivedVersion) ? archivedVersion : baseline);
+    await freshInventory().catch(logInventoryError);
   } catch (error) {
     try {
       if (installed) await rename(target, staged);
@@ -295,6 +309,7 @@ async function applyAction({ id, action, requestId }: Manage) {
     await disableAutostart(id);
     await unload(linkService(id));
     await step('Could not delete the VM', 'limactl', 'delete', '--tty=false', id);
+    rememberVmVersion(id);
     await unlink(linkPlist(id)).catch(() => console.error('Deleted VM but could not remove its link registration'));
     return undefined;
   }
@@ -306,8 +321,8 @@ async function applyAction({ id, action, requestId }: Manage) {
 async function manage(request: Manage) {
   const { id, action, requestId } = request;
   let error: string | undefined;
-  if (busy) {
-    await refreshInventory().catch(logInventoryError);
+  if (busy || updatePending()) {
+    if (!updating) await refreshInventory().catch(logInventoryError);
     error = 'Host is busy';
   } else {
     busy = true;
@@ -327,21 +342,74 @@ async function manage(request: Manage) {
   send({ type: 'managed', id, requestId, action, ok: !error, error });
 }
 
+async function maintainGuest(id: string, action: 'stage' | 'rollback', key: string, source: string) {
+  if (await vmStatus(id) !== 'stopped') throw new UpdateError(`Stop ${id} before updating`);
+  await disableAutostart(id);
+  await disableLink(id);
+  try {
+    await step(`Could not boot ${id} for maintenance`, 'limactl', 'start', '--tty=false', '--timeout=2m', id);
+    await step(`Could not ${action === 'stage' ? 'install or check' : 'roll back'} the runner on ${id}`, '/bin/bash', updateScript, id, action, key, source);
+  } finally {
+    if (await vmStatus(id).catch(logInventoryError) !== 'stopped') {
+      await step(`Could not stop ${id} after maintenance`, 'limactl', 'stop', '--tty=false', id);
+      if (await vmStatus(id) !== 'stopped') throw new UpdateError(`${id} did not stop after maintenance`);
+    }
+  }
+}
+
+async function update(request: Update) {
+  const { requestId } = request;
+  if (busy) return send({ type: 'updated', requestId, ok: false, error: 'Host is busy' });
+  busy = updating = true;
+  await reading?.catch(logInventoryError);
+  let restart = false;
+  let error: string | undefined;
+  try {
+    restart = await updateHost(request, { inventory: managedVms, guest: maintainGuest });
+  } catch (cause) {
+    error = cause instanceof UpdateError || cause instanceof ActionError ? cause.message : 'Could not update the host';
+  }
+  await freshInventory().catch(logInventoryError);
+  if (send({ type: 'updated', requestId, ok: !error, error }) && restart) {
+    // The WebSocket close handshake flushes the reply before launchd restarts us.
+    socket.onclose = () => process.exit(0);
+    socket.close();
+    setTimeout(() => process.exit(0), 5_000);
+    return;
+  }
+  busy = updating = false;
+}
+
+function validId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 32 && validName.exec(value)?.[0] === value;
+}
+
 function receive(data: unknown) {
-  if (typeof data !== 'string' || data.length > 1024) return;
+  if (typeof data !== 'string' || data.length > 65_536) return;
   let message;
   try {
     message = JSON.parse(data);
   } catch {
     return;
   }
-  if (typeof message?.id !== 'string' || message.id.length > 32 || !validName.test(message.id)) return;
+  if (message?.type === 'update') {
+    const { action, requestId, version, ids, jobId } = message;
+    if (typeof requestId !== 'string' || !uuid.test(requestId)) return;
+    if (Object.keys(message).length !== 6 || typeof jobId !== 'string' || !uuid.test(jobId) || (action !== 'stage' && action !== 'commit' && action !== 'rollback') ||
+        !validVersion(version) || !Array.isArray(ids) ||
+        !ids.every(validId) || new Set(ids).size !== ids.length) {
+      return send({ type: 'updated', requestId, ok: false, error: 'Invalid update request' });
+    }
+    void update({ action, requestId, version, ids, jobId });
+    return;
+  }
+  if (data.length > 1024 || !validId(message?.id)) return;
   const { type, id, cpus, memory, disk, action, requestId } = message;
   if (type === 'create' && /^ca-[a-f0-9]{12}$/.test(id) && Object.keys(message).length === 5) {
     void create(id, cpus, memory, disk);
   } else if (type === 'manage' && Object.keys(message).length === 4 &&
       (action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore') &&
-      typeof requestId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId)) {
+      typeof requestId === 'string' && uuid.test(requestId)) {
     void manage({ id, action, requestId });
   }
 }
@@ -350,7 +418,7 @@ function connect() {
   socket = new WebSocket(`ws://127.0.0.1:4311/host/${host}`);
   socket.onopen = () => {
     if (state) send(state);
-    void refreshInventory().catch(logInventoryError);
+    if (!updating) void refreshInventory().catch(logInventoryError);
   };
   socket.onclose = () => setTimeout(connect, 1500);
   socket.onmessage = ({ data }) => receive(data);
@@ -358,5 +426,5 @@ function connect() {
 
 connect();
 setInterval(() => {
-  if (socket.readyState === WebSocket.OPEN) void refreshInventory().catch(logInventoryError);
+  if (!updating && socket.readyState === WebSocket.OPEN) void refreshInventory().catch(logInventoryError);
 }, 10_000);

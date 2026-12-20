@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 User=cloud-runner
 WorkingDirectory=/opt/cloud-agents/apps/runner
+# Maintenance boots have no live tunnel. A stale socket file is not enough.
+ExecStartPre=/bin/sh -ec 'test -n "$(ss -xHl src /var/lib/cloud-link/client.sock)"'
 ExecStart=/usr/local/bin/node server.ts --guest
 Restart=always
 RestartSec=5

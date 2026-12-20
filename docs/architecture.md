@@ -92,12 +92,11 @@ The web server can see content and, if compromised, could impersonate a device u
 
 Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. The web client combines the release's system instructions with global and agent instructions from its private settings database. Each runner caches its own configuration. Active work keeps the instructions and tools it started with. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
 
-Target one operator command per installation, later an admin button with a preview and confirmation. A release pins the web client, protocol, runner, Pi Durable, CLI tools, and image digests for each architecture. Build once, not 20 independent upgrades. Pi Durable is experimental, so verify storage compatibility for each release
+Publish stable GitHub Releases with tags matching `packages/protocol/version.ts`, starting at `v0.1.0`. Use patch for fixes, minor for smaller features and major for large changes. Do not move published tags
 
-1. Check protocol compatibility and available backups. Update the web client with support for both current and next runners. If incompatible, schedule a maintenance window
-2. Stop new submissions to one trial agent. Let active work finish at a safe point. If a tool cannot stop safely, report it and wait. Do not force a replay
-3. Stop the writer, snapshot persistent state, replace the image, reattach the data, and reopen the conversation. Verify identity, history, connectivity, and tool health before admitting work
-4. Continue in small batches. Stop on failure and report each agent's version and status. Roll back only with compatible state. Never restore a snapshot over newer work automatically
+In **Settings → Updates**, check the release and stop all agents before selecting **Update all**. Keep the web service and hosts connected. The updater blocks new work and VM controls, skips current versions and downloads the tagged source directly from GitHub. It briefly boots outdated VMs with their tunnels disabled, checks runner code with a temporary session and leaves the VMs stopped. It then activates and checks the host workers and web service. Start the agents manually afterward
+
+A separate systemd user job prepares web releases under `~/.local/share/cloud-agents-client/releases` and switches the `current` link without modifying the checkout. Keep the original checkout available. On failure the updater restores previous application code, not agent data. Reconnect offline hosts to finish a pending rollback. There are no automatic VM backups. Check storage compatibility before publishing a release
 
 ## Build order
 
