@@ -44,6 +44,16 @@ Install FFmpeg on the web host. In **Settings → Voice**, an administrator down
 
 Select the microphone beside Send, then Stop. The web host transcribes audio in memory and does not save recordings. Each transcript goes into the draft at the cursor. Review it before sending
 
+## Run controls and automations
+
+Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. **Finish now** requests a final response. **Stop** cancels the current run, not queued messages or completed tool actions
+
+Expand a completed run for elapsed time and reported token counts across the agent, workers and compaction. Token targets count input, output and cache writes. Totals also include cache reads. Elapsed time starts when execution begins and includes interruptions
+
+In **Settings → Automations**, choose an agent, prompt and schedule or webhook. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending run. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a run already accepted by the VM. Automations use the shared chat, workspace and credentials. Use a separate agent for independent work
+
+For webhooks, copy the URL and one-time secret. Send a JSON POST (up to 128 KiB) with `Authorization: Bearer SECRET` and a unique `Idempotency-Key` per event. GitHub can use its standard webhook secret and delivery ID. The sender must be able to reach the web host. Keep the UI and runner ports private. Only connect trusted senders. Event data goes to the model and shared conversation. The web host stores automation prompts, webhook secrets and pending deliveries outside VM backups
+
 ## Configure agents
 
 In **Settings → Agents**, choose a display name. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Administrators edit Global and Agent instructions. Changes apply on the next turn or after an offline runner reconnects

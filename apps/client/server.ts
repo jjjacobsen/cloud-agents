@@ -4,6 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
 import { version } from '../../packages/protocol/version.ts';
+import { validateOptions } from '../../packages/protocol/runs.ts';
+import { automationReply, startAutomations, webhook } from './automations.ts';
 import { resumeUpdate, updating } from './updates.ts';
 import { transfer } from './backups.ts';
 import { registerHost, machine, managing } from './provisioning.ts';
@@ -23,6 +25,10 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/automations.ts', ['text/javascript', stripTypeScriptTypes(asset('automations.ts'))]],
+  ['/automations.css', ['text/css', asset('automations.css')]],
+  ['/runs.ts', ['text/javascript', stripTypeScriptTypes(asset('runs.ts'))]],
+  ['/runs.css', ['text/css', asset('runs.css')]],
   ['/scroll.ts', ['text/javascript', stripTypeScriptTypes(asset('scroll.ts'))]],
   ['/skills.css', ['text/css', asset('skills.css')]],
   ['/skills.ts', ['text/javascript', stripTypeScriptTypes(asset('skills.ts'))]],
@@ -47,7 +53,7 @@ const files = new Map([
 
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
-type Registration = { queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
+type Registration = { modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string }>();
 
@@ -222,6 +228,11 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     void transfer(req, res).catch(() => res.destroy());
     return;
   }
+  const hook = req.url?.match(/^\/hooks\/([0-9a-f-]{36})$/);
+  if (hook) {
+    void webhook(req, res, hook[1]).catch(() => res.writeHead(500).end());
+    return;
+  }
   if (req.url === '/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version }));
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
@@ -232,7 +243,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   const path = req.url!.split('?', 1)[0];
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|hosts|backups|updates|voice))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|automations|hosts|backups|updates|voice))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
@@ -240,6 +251,15 @@ function serve(req: IncomingMessage, res: ServerResponse) {
 }
 
 resumeUpdate();
+
+startAutomations((agent, job) => {
+  const entry = agents.get(agent);
+  if (!entry || entry.runner?.readyState !== WebSocket.OPEN || !['idle', 'finished'].includes(entry.info.status)
+      || entry.queued || entry.submitting.size || managing(agent) || updating() || entry.modelRequired) return false;
+  entry.submitting.add(job.id);
+  entry.runner.send(JSON.stringify({ type: 'submit', ...job }));
+  return true;
+});
 
 // Only the browser listener may sit behind an HTTPS reverse proxy.
 for (const port of [4310, 4312]) {
@@ -278,6 +298,12 @@ for (const port of [4310, 4312]) {
           return peer.close(1007);
         }
         if (request?.type === 'typing') return setTyping(peer, id, request.active === true);
+        if (request?.type === 'control') {
+          if (typeof request.id !== 'string' || !['finish', 'stop'].includes(request.action)) return peer.close(1008);
+          const runner = agents.get(id)?.runner;
+          if (runner?.readyState === WebSocket.OPEN) runner.send(JSON.stringify({ type: 'control', id: request.id, action: request.action }));
+          return;
+        }
         if (request?.type !== 'submit') return peer.close(1008);
         setTyping(peer, id, false);
         if (managing(id)) {
@@ -290,8 +316,14 @@ for (const port of [4310, 4312]) {
           return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Use up to 6 images totaling 12 MiB or less' }));
         }
         if (entry && target?.readyState === WebSocket.OPEN && typeof request.id === 'string' && typeof text === 'string' && (text.trim() || images?.length)) {
+          let options;
+          try {
+            options = validateOptions(request.options);
+          } catch (error) {
+            return peer.send(JSON.stringify({ type: 'error', id: request.id, message: (error as Error).message }));
+          }
           entry.submitting.add(request.id);
-          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images }));
+          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options }));
         }
       });
     });
@@ -351,8 +383,12 @@ function register(peer: WebSocket, id: string) {
       catalogs.set(id, parsed.catalog);
       return;
     }
-    if (parsed.type === 'ack' || parsed.type === 'error') entry.submitting.delete(parsed.id);
+    if (parsed.type === 'ack' || parsed.type === 'error') {
+      entry.submitting.delete(parsed.id);
+      automationReply(parsed.id, parsed.type === 'error' ? parsed.message : undefined);
+    }
     if (parsed.type === 'view') {
+      entry.modelRequired = parsed.view.modelRequired;
       entry.queued = parsed.view.queue.length > 0;
       if (job && job.status !== 'ready') {
         job.status = 'ready';

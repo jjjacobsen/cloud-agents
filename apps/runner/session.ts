@@ -9,7 +9,6 @@ import {
   CompactionTask,
   createRegistry,
   DEFAULT_COMPACTION_POLICY,
-  defineEntry,
   defineExtension,
   defineTool,
   Harness,
@@ -29,6 +28,7 @@ import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { HistoryPage, ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
+import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
 import { makeImages, savePicture } from './images.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import { manageSkills } from './skills.ts';
@@ -37,6 +37,7 @@ import { makeCodemodeSandbox } from './codemode.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
 import type { ProviderInteraction } from './providers.ts';
 import { makeRunConfig } from './run-config.ts';
+import { budgetPrefix, earlyEnd, finishPrefix, makeRuns, Prompt, runText } from './runs.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
 export { loadModelConfig } from './models.ts';
@@ -44,7 +45,6 @@ export { loadModelConfig } from './models.ts';
 const demoModel = { provider: 'faux', modelId: 'faux-1' };
 const historyPageSize = 50;
 
-const Prompt = defineEntry<{ author: string; images?: ImageRef[] }>('cloud.prompt');
 const count = defineTool({
   name: 'sample_count',
   description: 'Count from one to five',
@@ -71,8 +71,13 @@ function makeDemoModels() {
     streamSimple(model, request, options) {
       // Derive each reply from stored history, not a script position lost on restart.
       const last = request.messages.findLast(message => message.role !== 'system');
+      const instruction = request.messages.at(-1);
+      const runInstruction = instruction?.role === 'system' ? contentText(instruction.content) : '';
+      const final = runInstruction.startsWith(finishPrefix) || (last?.role === 'user' && contentText(last.content).startsWith(finishPrefix));
+      const targeted = runInstruction.startsWith(budgetPrefix);
       const reply = last?.role === 'toolResult'
-        ? fauxAssistantMessage(last.isError ? 'The sample counter did not finish.' : 'The sample counter finished. It counted from one to five.')
+        ? fauxAssistantMessage(`${last.isError ? 'The sample counter did not finish.' : 'The sample counter finished. It counted from one to five.'}${targeted ? ` No further sample work remains. ${earlyEnd}` : ''}`)
+        : final ? fauxAssistantMessage('The sample run ended.')
         : fauxAssistantMessage([fauxText('I will run the sample counter.'), fauxToolCall(count.name, {})], { stopReason: 'toolUse' });
       faux.setResponses([reply]);
       return faux.provider.streamSimple(model, request, options);
@@ -108,16 +113,17 @@ function contextTokens(view: ContextView) {
   return total;
 }
 
-function entryMessages(entries: readonly EntryRecord[]): View['messages'] {
+function entryMessages(entries: readonly EntryRecord[], receipts?: ReadonlyMap<number, RunStats>): View['messages'] {
   const messages: View['messages'] = [];
   for (const entry of entries) {
     const entryId = entry.id;
     const message = entry.model?.[0];
     if (Prompt.is(entry) && message?.role === 'user') {
-      messages.push({ id: `user:${entryId}`, entryId, role: 'user', text: contentText(message.content), author: entry.data.author, images: entry.data.images });
+      const run = receipts?.get(entryId);
+      messages.push({ id: `user:${entryId}`, entryId, role: 'user', text: contentText(message.content), author: entry.data.author, images: entry.data.images, ...(run ? { run } : {}) });
     } else if (message?.role === 'assistant' && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
-      const text = contentText(message.content);
-      if (text) messages.push({ id: `assistant:${entry.byTaskId}`, entryId, role: 'assistant', text });
+      const text = runText(contentText(message.content));
+      if (text) messages.push({ id: `assistant:${entry.byTaskId}`, entryId, role: 'assistant', text, run: receipts?.get(entryId) });
     } else if (message?.role === 'toolResult') {
       let activity = message.toolName === subagentName ? workerActivity(message.details) : undefined;
       if (activity?.status === 'running' && message.isError) {
@@ -144,7 +150,7 @@ function makeView({ docs, entries, before }: ConversationView): View {
     }
   }
   if (live.run && live.generation?.message) {
-    const text = contentText(live.generation.message.content);
+    const text = runText(contentText(live.generation.message.content));
     if (text) messages.push({ id: `assistant:${live.run.taskId}`, role: 'assistant', text });
   }
   const queue = inbox.items.flatMap(item => {
@@ -169,6 +175,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
   const runConfig = makeRunConfig(initialConfig, select);
+  const runs = makeRuns();
   const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
   let skills = 'skills' in installed ? installed.skills : [];
   const library = defineExtension({
@@ -202,7 +209,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
         }),
       })],
     });
-    const extensions = [runConfig.extension, primary,
+    const extensions = [runConfig.extension, runs.extension, primary,
       ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
       ...(workspace ? [workspace.extension] : []),
       ...(modelConfig && workspace ? [library, search, makeImages(models, () => runConfig.image, workspace)] : []),
@@ -224,6 +231,8 @@ export async function openSession(path: string, publish: (view: View) => void, m
     await root.configure({ cwd }, context);
     await runConfig.attach(harness, root);
     const watch = await root.watch(context, { min: historyPageSize, max: historyPageSize });
+    runs.attach(harness, root, publishView);
+    await runs.preload(watch.value.entries);
     let current = makeView(watch.value);
     let usedTokens = contextTokens(await root.context(context));
     let tail = watch.value.entries.at(-1)?.id;
@@ -235,6 +244,13 @@ export async function openSession(path: string, publish: (view: View) => void, m
       const contextWindow = models.getModel(provider, modelId)!.contextWindow;
       publish({
         ...current,
+        messages: current.messages.map(message => {
+          const run = message.entryId && runs.recent.get(message.entryId);
+          return run ? { ...message, run } : message;
+        }),
+        queue: [...current.queue, ...runs.queue],
+        ...(runs.current ? { run: runs.current } : {}),
+        status: runs.failed || current.status === 'error' ? 'error' : runs.current ? 'running' : current.status,
         skills,
         gitStatus,
         ...(guest && !modelConfig ? { modelRequired: true } : {
@@ -258,6 +274,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
         tail = last;
       }
       current = makeView(call.value);
+      runs.prune(current.firstEntry);
       if (finishedTurn) await refreshGit();
       else publishView();
     });
@@ -266,13 +283,14 @@ export async function openSession(path: string, publish: (view: View) => void, m
       current = { ...makeView(watch.value), status: 'error' };
       publishView();
     });
+    await runs.resume();
     harness.resume();
 
     return {
       catalog: providerCatalog,
       async history(before: number): Promise<HistoryPage> {
         const { items, next } = await root.entries({ maxEntryId: (before - 1) as EntryId }, historyPageSize, undefined, context);
-        return { messages: entryMessages(items.toReversed()), firstEntry: items.at(-1)?.id, hasEarlier: next !== undefined };
+        return { messages: entryMessages(items.toReversed(), await runs.receipts(items)), firstEntry: items.at(-1)?.id, hasEarlier: next !== undefined };
       },
       async authorize(request: ProviderRequest, interaction: ProviderInteraction) {
         await authorize(providerModels, providerCatalog, request, interaction);
@@ -287,7 +305,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
         }
         return result;
       },
-      async submit(id: string, author: string, text: string, pictures?: Picture[]) {
+      async submit(id: string, author: string, text: string, pictures?: Picture[], options?: RunOptions) {
         const selected = runConfig.orchestrator.model!;
         if (pictures?.length && !models.getModel(selected.provider, selected.modelId)?.input.includes('image')) {
           throw new Error('A vision model is required');
@@ -298,14 +316,16 @@ export async function openSession(path: string, publish: (view: View) => void, m
           ...(text ? [{ type: 'text' as const, text }] : []),
           ...pictures.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
         ] : text;
-        await root.submit({ type: 'input', requestId: id, content, entry: { kind: Prompt.kind, data: images?.length ? { author, images } : { author } } }, context);
+        await runs.submit(id, author, content, images, options);
       },
+      control: runs.control,
       configure(config: RunnerConfig) {
         runConfig.configure(config);
         if (current.status !== 'running') publishView();
       },
       refreshGit,
       async close() {
+        runs.close();
         try {
           await watch.stop();
         } finally {
@@ -314,6 +334,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       },
     };
   } catch (error) {
+    runs.close();
     await closeHarness();
     throw error;
   }

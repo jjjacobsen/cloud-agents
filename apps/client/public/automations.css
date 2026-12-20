@@ -1,0 +1,28 @@
+#automations, .automation-controls, .automation-card, .automation-receipt { display: grid; gap: 12px; min-width: 0; }
+.automations-header, .automation-row, .automation-actions, .automation-hook {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.automations-header, .automation-row { justify-content: space-between; }
+#automations .automations-header h2 { margin: 0; }
+.automation-row > div:first-child { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
+.automation-controls, .automation-list { margin: 0; padding: 0; border: 0; }
+.automation-list { list-style: none; }
+.automation-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); align-items: end; gap: 8px 12px; }
+#automation-cron-format { grid-column: 1 / -1; }
+#automations .choice { display: flex; min-height: 42px; }
+#automations .choice input { width: auto; min-height: 0; }
+.automation-hook > .key-value { flex: 1 1 17rem; }
+.automation-hook button, .automation-receipt .key-value button { flex: none; }
+#automations code { font: 13px var(--mono); overflow-wrap: anywhere; }
+.automation-help summary { width: fit-content; font-weight: 600; cursor: pointer; }
+.automation-help p { margin-top: 8px; overflow-wrap: anywhere; }
+.automation-receipt { border-color: var(--accent); }
+.automation-receipt > button, .automation-retry { justify-self: start; }
+.automation-delete.secondary:not(:disabled) { color: var(--error); }
+.automation-delete.secondary:is(:hover, :focus-visible):not(:disabled) { background: var(--error-wash); }
+@media (max-width: 620px) {
+  #automations button { min-height: 42px; }
+}

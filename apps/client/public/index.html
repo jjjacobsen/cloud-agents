@@ -14,6 +14,8 @@
     <link rel="stylesheet" href="/updates.css">
     <link rel="stylesheet" href="/environment.css">
     <link rel="stylesheet" href="/skills.css">
+    <link rel="stylesheet" href="/runs.css">
+    <link rel="stylesheet" href="/automations.css">
     <link rel="stylesheet" href="/images.css">
     <script type="module" src="/app.ts"></script>
   </head>
@@ -168,6 +170,7 @@
           <a href="/settings/devices">Devices</a>
           <a href="/settings/global">Global instructions</a>
           <a href="/settings/agents">Agents</a>
+          <a href="/settings/automations">Automations</a>
           <a href="/settings/hosts">Hosts</a>
           <a href="/settings/backups">Backups</a>
           <a href="/settings/updates">Updates</a>
@@ -176,6 +179,7 @@
       </aside>
       <div class="settings-content" id="settings-content">
         <p class="save-status" id="settings-status" role="status" hidden></p>
+        <section data-section="automations" id="automations" hidden></section>
         <section data-section="hosts" aria-labelledby="hosts-title" hidden>
           <h2 id="hosts-title">Hosts</h2>
           <div id="hosts"></div>

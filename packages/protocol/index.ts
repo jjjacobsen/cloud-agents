@@ -1,15 +1,17 @@
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
+import type { RunOptions, RunStats } from './runs.ts';
 import type { Skill, SkillRequest, SkillResult } from './skills.ts';
 
 export type HistoryPage = { messages: View['messages']; firstEntry?: number; hasEarlier: boolean };
 
 export type View = {
+  run?: RunStats;
   firstEntry?: number;
   hasEarlier?: boolean;
   skills?: Skill[];
   status: 'idle' | 'running' | 'finished' | 'error';
-  messages: { id: string; entryId?: number; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity }[];
+  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity }[];
   queue: string[];
   compacting?: boolean;
   modelRequired?: boolean;
@@ -70,6 +72,7 @@ export type Settings = {
 };
 export type RunnerConfig = Choices & { name: string; instructions: string };
 export type RunnerMessage = ClientMessage
+  | { type: 'control'; id: string; action: 'finish' | 'stop' }
   | { type: 'history'; id: string; before: number }
   | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
@@ -80,8 +83,9 @@ export type RunnerMessage = ClientMessage
   | { type: 'cancelAuth'; id: string }
   | { type: 'configure'; config: RunnerConfig };
 
-export type ClientMessage = { type: 'submit'; id: string; author: string; text: string; images?: Picture[] };
+export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
 export type ServerMessage =
+  | { type: 'controlError'; id: string; message: string }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
   | { type: 'skills'; id: string; result: SkillResult }
   | { type: 'image'; id: string; picture?: Picture }

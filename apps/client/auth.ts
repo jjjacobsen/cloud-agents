@@ -10,6 +10,7 @@ import type { HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../package
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { deleteBackup } from './backups.ts';
+import { automationList, manageAutomation } from './automations.ts';
 import { checkRelease, startUpdate, updateStatus } from './updates.ts';
 import { backupStatus, createAgent, managing, provisioning, restoreBackup } from './provisioning.ts';
 import { settings, updateSettings } from './settings.ts';
@@ -125,7 +126,7 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > (req.url?.startsWith('/api/skills/') ? 7 * 1024 * 1024 : req.url === '/api/settings' ? 262_144 : 16_384)) {
+    if (size > (req.url?.startsWith('/api/skills/') ? 7 * 1024 * 1024 : req.url === '/api/settings' || req.url === '/api/automations' ? 262_144 : 16_384)) {
       req.resume();
       return fail(res, 413, 'Request body too large');
     }
@@ -212,7 +213,7 @@ export async function api(
   const env = path?.match(/^\/api\/environment\/([a-z0-9-]{1,32})$/)?.[1];
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
-  const method = vm || path === '/api/updates' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
+  const method = vm || path === '/api/automations' || path === '/api/updates' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
     : image || history || path === '/api/me' || path === '/api/devices' ? 'GET'
     : skills || env || target || path === '/api/backups/delete' || path === '/api/updates/check' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
@@ -247,6 +248,7 @@ export async function api(
       .all().map(toDevice));
   }
 
+  if (path === '/api/automations' && method === 'GET') return json(res, 200, automationList());
   if (path === '/api/updates' && method === 'GET') return json(res, 200, updateStatus(machine));
   if (path === '/api/backups' && method === 'GET') return json(res, 200, await backupStatus(machine));
   if (vm && method === 'GET') {
@@ -274,6 +276,13 @@ export async function api(
   // A device can be revoked while this request reads its body.
   if (!device || !db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)) {
     return fail(res, 401, 'Pair this device first');
+  }
+  if (path === '/api/automations') {
+    try {
+      return json(res, 200, manageAutomation(body));
+    } catch (error) {
+      return fail(res, 400, (error as Error).message);
+    }
   }
   if (skills) {
     if (!['list', 'install', 'github', 'remove'].includes(String(body.action))) return fail(res, 400, 'Invalid skill action');

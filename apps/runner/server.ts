@@ -174,12 +174,20 @@ function connect() {
       }
       return;
     }
-    const { type, id, author, text, images } = message;
+    if (message.type === 'control') {
+      try {
+        await session.control(message.id, message.action);
+      } catch {
+        send(connection, { type: 'controlError', id: message.id, message: 'Could not change the active run' });
+      }
+      return;
+    }
+    const { type, id, author, text, images, options } = message;
     if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || (!text.trim() && !images?.length)) return;
     if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select a model in agent settings first' });
     if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the repository to finish cloning' });
     try {
-      await session.submit(id, author, text, images);
+      await session.submit(id, author, text, images, options);
       send(connection, { type: 'ack', id });
     } catch (error) {
       send(connection, { type: 'error', id, message: images?.length ? 'Could not submit images. Use PNG, JPEG or WebP with a vision model' : 'Could not submit prompt' });

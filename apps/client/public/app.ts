@@ -2,6 +2,8 @@ import { enhanceSelect, refreshSelect, modelChoices, modelChoicesChanged, modelF
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
 import { setupBackups } from './backups.ts';
+import { setupRuns, renderRun } from './runs.ts';
+import { setupAutomations } from './automations.ts';
 import { setupUpdates } from './updates.ts';
 import { setupSidebar } from './sidebar.ts';
 import { setupGitHub } from './github.ts';
@@ -16,7 +18,7 @@ import type { Agent, HistoryPage, View, ClientMessage, ServerMessage, Settings, 
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 type Submission = Omit<ClientMessage, 'author' | 'images'> & { images?: DraftImage[] };
-type Outbox = { draft: string; images: DraftImage[]; pending: Submission[]; error: string };
+type Outbox = { options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
 
 const pairScreen = document.querySelector<HTMLElement>('#pair-screen')!;
@@ -120,6 +122,13 @@ const voice = setupVoice(prompt, send, busy => {
   updateSend();
 });
 
+const runs = setupRuns(prompt, (id, action) => {
+  if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'control', id, action }));
+}, options => {
+  outbox.options = options;
+  saveOutbox();
+});
+
 function agentPath(agent: Agent) {
   return `/c/${encodeURIComponent(agent.slug)}`;
 }
@@ -141,7 +150,7 @@ function loadOutbox(agent?: Agent): Outbox {
 function saveOutbox(agent = selected!, state = outbox) {
   if (state === outbox) state.draft = prompt.value;
   const key = outboxKey(agent);
-  if (state.draft || state.images.length || state.pending.length || state.error) sessionStorage.setItem(key, JSON.stringify(state));
+  if (state.options || state.draft || state.images.length || state.pending.length || state.error) sessionStorage.setItem(key, JSON.stringify(state));
   else sessionStorage.removeItem(key);
 }
 
@@ -254,6 +263,7 @@ function activityParts(status: string, detail: string) {
 function updateMessage(row: Element, message: Message, previous?: Message) {
   const text = row.querySelector<HTMLElement>('.message-text')!;
   if (message.role !== 'tool') {
+    if (message.run || previous?.run) renderRun(row.querySelector<HTMLElement>('.message-content')!, message.run);
     if (message.text !== previous?.text) {
       if (message.role === 'assistant') renderMarkdown(text, message.text);
       else text.textContent = message.text;
@@ -382,6 +392,7 @@ function renderView(next: View) {
     next = { ...next, firstEntry: view.firstEntry, hasEarlier: view.hasEarlier, messages: [...prior, ...next.messages] };
   }
   earlier.hidden = !next.hasEarlier;
+  runs.update(live ? next.run : undefined);
   renderMetadata(next);
   // Most streamed frames change only the last row.
   let first = 0;
@@ -389,7 +400,7 @@ function renderView(next: View) {
     const a = view?.messages[first];
     const b = next.messages[first];
     if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author || !sameImages(a.images, b.images) ||
-        a.role !== b.role || (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
+        a.run?.id !== b.run?.id || a.role !== b.role || (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
     first++;
   }
   const rows = new Map<string, { message: Message; row: Element }[]>();
@@ -491,7 +502,11 @@ function completeSubmission(id: string, error?: string) {
   if (index < 0) return;
   const [request] = outbox.pending.splice(index, 1);
   if (error !== undefined) {
-    if (!prompt.value) prompt.value = request.text;
+    if (!prompt.value) {
+      prompt.value = request.text;
+      outbox.options = request.options;
+      runs.restore(outbox.options);
+    }
     outbox.images.unshift(...request.images ?? []);
     outbox.error = error;
   }
@@ -540,7 +555,14 @@ function receiveLive(data: string, socket: WebSocket) {
       if (retry) for (const request of outbox.pending) sendSubmission(request, socket);
       break;
     }
+    case 'controlError':
+      if (view?.run?.id === message.id) {
+        outbox.error = message.message;
+        renderFeedback();
+      }
+      break;
     case 'offline':
+      runs.update(undefined);
       earlier.disabled = true;
       live = undefined;
       compacting.hidden = true;
@@ -572,6 +594,7 @@ function selectAgent(agent: Agent | undefined) {
   cancelAnimationFrame(frame);
   frame = 0;
   view = undefined;
+  runs.update(undefined);
   earlier.hidden = true;
   scroll.scrollToBottom();
   git.textContent = context.textContent = modelInfo.textContent = '';
@@ -579,6 +602,7 @@ function selectAgent(agent: Agent | undefined) {
   queuedPrompts.replaceChildren();
   compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
+  runs.restore(outbox.options);
   prompt.value = outbox.draft;
   refreshCommands();
   prompt.disabled = !agent;
@@ -592,6 +616,7 @@ function selectAgent(agent: Agent | undefined) {
         return;
       }
       live = undefined;
+      runs.update(undefined);
       earlier.disabled = true;
       stopTyping();
       compacting.hidden = true;
@@ -652,7 +677,8 @@ function syncRoute() {
     setupProvisioning();
     if (settings?.agents.length) showEditor(true);
   }
-  if (settingsSection === 'backups') setupBackups();
+  if (settingsSection === 'automations') setupAutomations();
+  else if (settingsSection === 'backups') setupBackups();
   else if (settingsSection === 'updates') setupUpdates();
   else if (settingsSection === 'hosts') setupHosts();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
@@ -1252,7 +1278,9 @@ composer.addEventListener('submit', event => {
   event.preventDefault();
   const text = prompt.value.trim();
   if (send.disabled || live?.readyState !== WebSocket.OPEN) return;
-  const request: Submission = { type: 'submit', id: crypto.randomUUID(), text };
+  const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: runs.options() };
+  runs.reset();
+  outbox.options = undefined;
   if (outbox.images.length) request.images = outbox.images;
   stopTyping();
   outbox.pending.push(request);
