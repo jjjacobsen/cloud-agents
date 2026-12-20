@@ -7,6 +7,7 @@ import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/p
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   CompactionTask,
+  configure,
   createRegistry,
   DEFAULT_COMPACTION_POLICY,
   defineExtension,
@@ -26,9 +27,11 @@ import {
 } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { HistoryPage, ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
+import type { Handoff, HistoryPage, ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
+import { saveAttachments } from './attachments.ts';
+import type { HandoffSend } from './handoffs.ts';
 import { makeImages, savePicture } from './images.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import { manageSkills } from './skills.ts';
@@ -164,7 +167,7 @@ function makeView({ docs, entries, before }: ConversationView): View {
   return { status, messages, firstEntry: entries[0]?.id, hasEarlier: before !== undefined, queue, compacting: Boolean(live.compactions?.length) };
 }
 
-export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig) {
+export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, sendHandoff?: HandoffSend) {
   if (guest && (process.platform !== 'linux' || userInfo().username !== 'cloud-runner')) {
     throw new Error('--guest requires the Linux guest cloud-runner account');
   }
@@ -175,7 +178,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
   const runConfig = makeRunConfig(initialConfig, select);
-  const runs = makeRuns();
+  const runs = makeRuns(sendHandoff);
   const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
   let skills = 'skills' in installed ? installed.skills : [];
   const library = defineExtension({
@@ -209,7 +212,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
         }),
       })],
     });
-    const extensions = [runConfig.extension, runs.extension, primary,
+    const extensions = [runConfig.extension, runs.handoffs.extension, runs.extension, primary,
       ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
       ...(workspace ? [workspace.extension] : []),
       ...(modelConfig && workspace ? [library, search, makeImages(models, () => runConfig.image, workspace)] : []),
@@ -219,6 +222,9 @@ export async function openSession(path: string, publish: (view: View) => void, m
       models,
       registry,
       env: workspace?.env,
+      async conversationCreated(tx, conversation) {
+        if (conversation.owner || conversation.parent) await configure(tx, conversation.id, { tools: runs.handoffs.tools });
+      },
       settings: () => ({
         extensions,
         afterFailedRun: 'continue',
@@ -231,7 +237,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
     await root.configure({ cwd }, context);
     await runConfig.attach(harness, root);
     const watch = await root.watch(context, { min: historyPageSize, max: historyPageSize });
-    runs.attach(harness, root, publishView);
+    await runs.attach(harness, root, publishView);
     await runs.preload(watch.value.entries);
     let current = makeView(watch.value);
     let usedTokens = contextTokens(await root.context(context));
@@ -248,7 +254,8 @@ export async function openSession(path: string, publish: (view: View) => void, m
           const run = message.entryId && runs.recent.get(message.entryId);
           return run ? { ...message, run } : message;
         }),
-        queue: [...current.queue, ...runs.queue],
+        queue: [...current.queue, ...runs.queue.map(({ text }) => text)],
+        queueIds: [...current.queue.map(() => null), ...runs.queue.map(({ id }) => id)],
         ...(runs.current ? { run: runs.current } : {}),
         status: runs.failed || current.status === 'error' ? 'error' : runs.current ? 'running' : current.status,
         skills,
@@ -305,18 +312,25 @@ export async function openSession(path: string, publish: (view: View) => void, m
         }
         return result;
       },
-      async submit(id: string, author: string, text: string, pictures?: Picture[], options?: RunOptions) {
-        const selected = runConfig.orchestrator.model!;
-        if (pictures?.length && !models.getModel(selected.provider, selected.modelId)?.input.includes('image')) {
-          throw new Error('A vision model is required');
-        }
-        const images = pictures?.map((picture, index) => savePicture(picture,
-          `paste-${index + 1}.${picture.mimeType.slice(6)}`));
-        const content = pictures?.length ? [
-          ...(text ? [{ type: 'text' as const, text }] : []),
-          ...pictures.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
-        ] : text;
-        await runs.submit(id, author, content, images, options);
+      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff) {
+        const files = pictures.filter(picture => picture.mimeType === 'application/octet-stream');
+        if (files.length && !guest) throw new Error('Files require an agent VM');
+        if (files.some(file => file.fileName === undefined)) throw new Error('A file name is required');
+        await runs.submit(id, author, async () => {
+          const visual = pictures.filter(picture => picture.mimeType !== 'application/octet-stream');
+          const selected = runConfig.orchestrator.model!;
+          if (visual.length && !models.getModel(selected.provider, selected.modelId)?.input.includes('image')) {
+            throw new Error('A vision model is required');
+          }
+          const images = visual.map((picture, index) => savePicture(picture,
+            `paste-${index + 1}.${picture.mimeType.slice(6)}`));
+          const input = files.length ? [text, await saveAttachments(id, files)].filter(Boolean).join('\n\n') : text;
+          const content = visual.length ? [
+            ...(input ? [{ type: 'text' as const, text: input }] : []),
+            ...visual.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
+          ] : input;
+          return { content, images };
+        }, options, handoff);
       },
       control: runs.control,
       configure(config: RunnerConfig) {

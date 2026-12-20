@@ -44,7 +44,13 @@ Install FFmpeg on the web host. In **Settings → Voice**, an administrator down
 
 Select the microphone beside Send, then Stop. The web host transcribes audio in memory and does not save recordings. Each transcript goes into the draft at the cursor. Review it before sending
 
+## Notifications
+
+In **Settings → Notifications**, enable alerts on each paired browser. The optional sound needs an open page. On iOS 16.4 or later, use Safari → Share → Add to Home Screen, open the installed app and pair it if prompted. Use **Send test alert**. The web host sends a generic alert through the browser push service. It does not need public inbound access
+
 ## Run controls and automations
+
+Use **Cancel** to remove a queued message before it starts. To ask another agent for work, use the clock → **Allow one handoff to** and describe the request in your prompt. The sending device needs access to both agents. One request and one reply are allowed. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
 
 Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. **Finish now** requests a final response. **Stop** cancels the current run, not queued messages or completed tool actions
 
@@ -66,7 +72,7 @@ Type `/` in chat to select a skill or the built-in `/commit` command. Add any in
 
 In **Settings → Agents → Environment variables**, add `EXA_API_KEY` to enable Exa search and page retrieval. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
 
-Paste up to six PNG, JPEG or WebP images per message (12 MiB total) with a vision model. To generate images, connect a provider with image models and save a separate selection under **Image generation**. Generated files go into the workspace. Open or download the chat copies from the conversation
+Use the paperclip, drop files on the composer or paste them. Attach up to six files (48 MiB total). PNG, JPEG and WebP images require a vision model and count toward a 12 MiB image limit. Other files stay under `/home/agent/.cloud-agents-attachments` in the VM. The agent receives their paths. Canceling a prompt does not remove uploaded files. To generate images, connect a provider with image models and save a separate selection under **Image generation**. Generated files go into the workspace. Open or download the chat copies from the conversation
 
 For mobile projects, see [Optional Android testing on a Mac worker](docs/android.md)
 

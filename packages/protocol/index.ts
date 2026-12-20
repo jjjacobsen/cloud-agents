@@ -13,6 +13,7 @@ export type View = {
   status: 'idle' | 'running' | 'finished' | 'error';
   messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity }[];
   queue: string[];
+  queueIds?: (string | null)[];
   compacting?: boolean;
   modelRequired?: boolean;
   context?: { usedTokens: number; contextWindow: number; provider: string; modelId: string; thinking: string };
@@ -71,8 +72,11 @@ export type Settings = {
   agents: (Choices & { id: string; name: string; instructions: string; catalog?: ModelCatalog })[];
 };
 export type RunnerConfig = Choices & { name: string; instructions: string };
-export type RunnerMessage = ClientMessage
-  | { type: 'control'; id: string; action: 'finish' | 'stop' }
+export type Handoff = { name: string; reply: boolean };
+export type RunAction = 'finish' | 'stop' | 'cancel';
+export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
+  | { type: 'control'; id: string; action: RunAction }
+  | { type: 'handoffResult'; id: string; error?: string }
   | { type: 'history'; id: string; before: number }
   | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
@@ -86,6 +90,7 @@ export type RunnerMessage = ClientMessage
 export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
 export type ServerMessage =
   | { type: 'controlError'; id: string; message: string }
+  | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
   | { type: 'skills'; id: string; result: SkillResult }
   | { type: 'image'; id: string; picture?: Picture }

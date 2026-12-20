@@ -97,7 +97,7 @@ export function renderRun(content: HTMLElement, run?: RunStats): void {
   stats.lastElementChild!.textContent = breakdown(run) + (run.options.tokens ? ` · Target: ${number(targetTokens(run))} / ${number(run.options.tokens)}` : '');
 }
 
-export function setupRuns(prompt: HTMLTextAreaElement, control: (id: string, action: 'finish' | 'stop') => void, changed: (options?: RunOptions) => void) {
+export function setupRuns(prompt: HTMLTextAreaElement, control: (id: string, action: 'finish' | 'stop') => void, changed: (options?: RunOptions, recipient?: string) => void, recipients: () => { id: string; name: string }[]) {
   const box = prompt.parentElement!;
   const toggle = document.createElement('button');
   toggle.type = 'button';
@@ -107,11 +107,14 @@ export function setupRuns(prompt: HTMLTextAreaElement, control: (id: string, act
   toggle.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M10 6.5V10l2.5 1.5"/></svg>';
   box.querySelector('#send')!.before(toggle);
 
+  const badge = document.createElement('span');
+  badge.id = 'handoff';
+  document.querySelector('.live-status')!.prepend(badge);
   const dialog = document.createElement('dialog');
   dialog.id = 'run-dialog';
   dialog.setAttribute('aria-labelledby', 'run-dialog-title');
   dialog.innerHTML = `
-    <h2 id="run-dialog-title">Run target for next message</h2>
+    <h2 id="run-dialog-title">Next message</h2>
     <form novalidate>
       <div class="run-dialog-fields"></div>
       <p class="error" role="alert"></p>
@@ -126,11 +129,16 @@ export function setupRuns(prompt: HTMLTextAreaElement, control: (id: string, act
   let read: () => RunOptions | undefined;
   let options: RunOptions | undefined;
 
-  function restore(next?: RunOptions) {
+  let recipient: string | undefined;
+  let picker: HTMLSelectElement | undefined;
+  function restore(next?: RunOptions, to?: string) {
+    recipient = to;
     options = next;
     const target = next?.minutes !== undefined ? `${number(next.minutes)} min` : next?.tokens !== undefined ? `${number(next.tokens)} tokens` : next?.finalPrompt ? 'Final prompt' : '';
-    const label = target ? `Run target for next message: ${target}` : 'Set run target for next message';
-    toggle.toggleAttribute('data-configured', Boolean(target));
+    const name = recipients().find(agent => agent.id === to)?.name;
+    badge.textContent = to ? 'Handoff to ' + (name ?? 'unavailable agent') : '';
+    const label = [target, name && 'Handoff to ' + name].filter(Boolean).join(' · ') || 'Run target and handoff for next message';
+    toggle.toggleAttribute('data-configured', Boolean(target || to));
     toggle.title = label;
     toggle.setAttribute('aria-label', label);
     if (dialog.open) dialog.close();
@@ -143,6 +151,21 @@ export function setupRuns(prompt: HTMLTextAreaElement, control: (id: string, act
     fields.replaceChildren();
     read = runFields(fields, options);
     enhanceSelect(fields.querySelector('select')!);
+    const choices = recipients();
+    picker = undefined;
+    if (choices.length || recipient) {
+      const section = document.createElement('div');
+      section.className = 'run-fields';
+      section.innerHTML = '<label>Allow one handoff to<select><option value="">No handoff</option></select></label><p class="save-status" hidden>Anyone with access to either chat can see the request and reply</p>';
+      picker = section.querySelector('select')!;
+      for (const agent of choices) picker.add(new Option(agent.name, agent.id));
+      picker.value = recipient ?? '';
+      const note = section.querySelector('p')!;
+      note.hidden = !picker.value;
+      picker.addEventListener('change', () => { note.hidden = !picker!.value; });
+      fields.append(section);
+      enhanceSelect(picker);
+    }
     dialog.showModal();
   });
   dialog.querySelector('button[type="button"]')!.addEventListener('click', () => dialog.close());
@@ -155,8 +178,8 @@ export function setupRuns(prompt: HTMLTextAreaElement, control: (id: string, act
       error.textContent = (invalid as Error).message;
       return;
     }
-    restore(next);
-    changed(next);
+    restore(next, picker?.value || undefined);
+    changed(next, recipient);
   });
 
   const panel = document.createElement('section');

@@ -1,0 +1,13 @@
+{
+  "id": "/",
+  "name": "Cloud Agents",
+  "short_name": "Cloud Agents",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#edf0ed",
+  "theme_color": "#edf0ed",
+  "icons": [
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

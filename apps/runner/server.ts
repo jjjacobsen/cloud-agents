@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
 import type { ProviderEvent, RunnerConfig, RunnerMessage, ServerMessage, View } from '../../packages/protocol/index.ts';
+import { pictureError } from '../../packages/protocol/media.ts';
 import { environment } from './environment.ts';
 import { readPicture } from './images.ts';
 import { startGitHub } from './github.ts';
@@ -24,6 +25,32 @@ function send(connection: WebSocket, message: ServerMessage) {
   if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify(message));
 }
 
+const handoffs = new Map<string, { connection: WebSocket; resolve: (error?: string) => void }>();
+async function sendHandoff(runId: string, text: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const connection = socket;
+  if (connection?.readyState !== WebSocket.OPEN) return 'Web server is offline';
+  const id = randomUUID();
+  const { promise, resolve } = Promise.withResolvers<string | undefined>();
+  const timeout = AbortSignal.timeout(15_000);
+  const waiting = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const abort = () => resolve('No confirmation from the web server');
+  const closed = () => resolve('Web server disconnected');
+  waiting.addEventListener('abort', abort, { once: true });
+  connection.once('close', closed);
+  handoffs.set(id, { connection, resolve });
+  try {
+    connection.send(JSON.stringify({ type: 'handoff', id, runId, text } satisfies ServerMessage), error => {
+      if (error) closed();
+    });
+    return await promise;
+  } finally {
+    handoffs.delete(id);
+    connection.off('close', closed);
+    waiting.removeEventListener('abort', abort);
+  }
+}
+
 let model = await loadModelConfig();
 const configPath = join(state, `${id}-profile.json`);
 const initialConfig: RunnerConfig = existsSync(configPath)
@@ -38,7 +65,7 @@ function start(config: RunnerConfig) {
   return openSession(database, next => {
     view = next;
     if (socket) send(socket, { type: 'view', view });
-  }, model, guest, config);
+  }, model, guest, config, sendHandoff);
 }
 if (guest) startGitHub();
 let session = await start(initialConfig);
@@ -61,6 +88,11 @@ function connect() {
   };
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
+    if (message.type === 'handoffResult') {
+      const request = handoffs.get(message.id);
+      if (request?.connection === connection) request.resolve(message.error);
+      return;
+    }
     if (message.type === 'skills') {
       const result = await session.skills(message.request);
       return send(connection, { type: 'skills', id: message.id, result });
@@ -175,22 +207,32 @@ function connect() {
       return;
     }
     if (message.type === 'control') {
+      const { id, action } = message;
+      if (typeof id !== 'string' || !['cancel', 'finish', 'stop'].includes(action)) return;
       try {
-        await session.control(message.id, message.action);
+        await session.control(id, action);
       } catch {
-        send(connection, { type: 'controlError', id: message.id, message: 'Could not change the active run' });
+        send(connection, { type: 'controlError', id, message: action === 'cancel' ? 'Could not cancel the queued prompt' : 'Could not change the active run' });
       }
       return;
     }
-    const { type, id, author, text, images, options } = message;
+    const { type, id, author, text, images, options, handoff } = message;
     if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || (!text.trim() && !images?.length)) return;
+    const invalid = images !== undefined && pictureError(images);
+    if (invalid) return send(connection, { type: 'error', id, message: invalid });
     if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select a model in agent settings first' });
     if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the repository to finish cloning' });
+    if (handoff !== undefined && (!handoff || typeof handoff.name !== 'string' || !handoff.name.trim() || typeof handoff.reply !== 'boolean')) {
+      return send(connection, { type: 'error', id, message: 'Invalid handoff recipient' });
+    }
     try {
-      await session.submit(id, author, text, images, options);
+      await session.submit(id, author, text, images, options, handoff);
       send(connection, { type: 'ack', id });
-    } catch (error) {
-      send(connection, { type: 'error', id, message: images?.length ? 'Could not submit images. Use PNG, JPEG or WebP with a vision model' : 'Could not submit prompt' });
+    } catch {
+      const files = images?.some(picture => picture.mimeType === 'application/octet-stream');
+      const message = files ? guest ? 'Could not submit attachments' : 'Files require an agent VM'
+        : images?.length ? 'Could not submit images. Use PNG, JPEG or WebP with a vision model' : 'Could not submit prompt';
+      send(connection, { type: 'error', id, message });
     }
   };
 }

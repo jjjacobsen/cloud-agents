@@ -2,11 +2,13 @@ import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/cho
 import type { JsonRepresentation } from '@earendil-works/chord/json';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
-  CompactionTask, defineDoc, defineDocFamily, defineEntry, defineExtension, GenerationTask, hook, InboxDoc, LiveDoc, UsageDoc,
+  CompactionTask, configure, defineDoc, defineDocFamily, defineEntry, defineExtension, GenerationTask, hook, InboxDoc, LiveDoc, UsageDoc,
   type Conversation, type EntryRecord, type Harness, type SubmissionId, type TaskId, type UserInput, type UsageState,
 } from '@earendil-works/pi-durable';
+import type { Handoff, RunAction } from '../../packages/protocol/index.ts';
 import type { ImageRef } from '../../packages/protocol/media.ts';
 import { validateOptions, type RunOptions, type RunStats } from '../../packages/protocol/runs.ts';
+import { makeHandoffs, type HandoffSend } from './handoffs.ts';
 
 export const Prompt = defineEntry<{ id?: string; author: string; images?: ImageRef[] }>('cloud.prompt');
 export const earlyEnd = '[[cloud-run:done]]';
@@ -16,10 +18,11 @@ const marker = /\s*\[\[cloud-run:done\]\]\s*$/;
 export function runText(text: string) { return text.replace(marker, ''); }
 
 type Counters = Pick<RunStats, 'input' | 'output' | 'cacheRead' | 'cacheWrite'>;
-type Pending = { id: string; author: string; content: JsonRepresentation<UserInput>; images?: ImageRef[]; options: RunOptions };
+type Pending = { id: string; author: string; content: JsonRepresentation<UserInput>; images?: ImageRef[]; options: RunOptions; handoff?: Handoff };
 type Active = {
   id: string;
   options: RunOptions;
+  handoff?: Handoff;
   submission: SubmissionId;
   firstTask: TaskId;
   placed: number;
@@ -72,7 +75,7 @@ function finishInstruction({ finalPrompt }: RunOptions) {
   return `${finishPrefix}Stop optional work and give the user a final answer now. Report any incomplete work or blockers. No padding.${finalPrompt ? ` Follow the user's final instructions:\n${finalPrompt}` : ''}`;
 }
 
-export function makeRuns() {
+export function makeRuns(sendHandoff?: HandoffSend) {
   let harness: Harness;
   let root: Conversation;
   let notify: () => void;
@@ -82,7 +85,7 @@ export function makeRuns() {
   let sequence = Promise.resolve();
   let current: RunStats | undefined;
   let failed = false;
-  let queued: string[] = [];
+  let queued: { id: string; text: string }[] = [];
   const recent = new Map<number, RunStats>();
 
   function serialize<T>(work: () => Promise<T>) {
@@ -92,6 +95,15 @@ export function makeRuns() {
   }
 
   function read(ctx: Context = context) { return harness.snapshot(RunQueue, root.id, ctx); }
+  const handoffs = makeHandoffs(async ({ conversationId, taskId }, ctx) => {
+    if (conversationId !== root?.id) return;
+    const active = (await read(ctx))?.active;
+    if (!active?.handoff || active.stop) return;
+    const live = await harness.snapshot(LiveDoc, root.id, ctx);
+    if (!live?.run?.inputs.includes(active.submission)) return;
+    if (live.run.taskId !== taskId && !live.tools?.some(tool => tool.taskId === taskId)) return;
+    return { id: active.id, handoff: active.handoff };
+  }, sendHandoff);
   async function used(ctx: Context = context) { return sum(await harness.usage(ctx)); }
   async function stats(active: Active, total: Counters, ctx: Context = context): Promise<RunStats> {
     const first = await harness.getTask(active.firstTask, ctx);
@@ -194,6 +206,7 @@ export function makeRuns() {
             };
             const entry = outcome.answer ?? outcome.entry;
             if (entry !== undefined) await tx.doc(RunReceipt, root.id, String(entry), receipt);
+            if (finished.handoff) await configure(tx, root.id, { tools: handoffs.tools });
             delete (await tx.doc(RunQueue, root.id)).active;
             return { entry, receipt };
           }, context);
@@ -201,7 +214,7 @@ export function makeRuns() {
           current = undefined;
         }
         if (queue.length) {
-          const { id, author, content, images, options } = queue[0];
+          const { id, author, content, images, options, handoff } = queue[0];
           active = await root.commit(async tx => {
             const inbox = await tx.doc(InboxDoc, root.id);
             if (inbox.items.some(item => item.mode !== 'write')) {
@@ -216,7 +229,8 @@ export function makeRuns() {
               type: 'input', requestId: id, content, whenBusy: 'reject', onAbort: 'keep',
               entry: { kind: Prompt.kind, data: { id, author, ...(images ? { images } : {}) } },
             });
-            const next = { id, options, submission, baseline: total, placed, firstTask: live.run!.taskId };
+            if (handoff) await configure(tx, root.id, { tools: null });
+            const next = { id, options, submission, baseline: total, placed, firstTask: live.run!.taskId, ...(handoff ? { handoff } : {}) };
             state.active = next;
             state.queue.shift();
             return next;
@@ -226,7 +240,7 @@ export function makeRuns() {
       }
     }
     queue = (await read())?.queue ?? [];
-    queued = queue.map(({ author, content }) => `${author}: ${contentText(content)}`);
+    queued = queue.map(({ id, author, content }) => ({ id, text: `${author}: ${contentText(content)}` }));
     failed = false;
     if (!closed) notify();
   }
@@ -246,15 +260,16 @@ export function makeRuns() {
   }
 
   return {
-    extension,
+    extension, handoffs,
     get current() { return current; },
     get queue() { return queued; },
     get failed() { return failed; },
     get recent(): ReadonlyMap<number, RunStats> { return recent; },
-    attach(host: Harness, conversation: Conversation, publish: () => void) {
+    async attach(host: Harness, conversation: Conversation, publish: () => void) {
       harness = host;
       root = conversation;
       notify = publish;
+      await root.configure({ tools: (await read())?.active?.handoff ? null : handoffs.tools }, context);
     },
     async resume() {
       detach = harness.observeCommits({
@@ -291,19 +306,35 @@ export function makeRuns() {
       if (first === undefined) return;
       for (const id of recent.keys()) if (id < first) recent.delete(id);
     },
-    async submit(id: string, author: string, content: Pending['content'], images: ImageRef[] | undefined, options: RunOptions = {}) {
+    async submit(id: string, author: string, prepare: () => Promise<Pick<Pending, 'content' | 'images'>>, options: RunOptions = {}, handoff?: Handoff) {
       const checked = validateOptions(options)!;
-      await root.commit(async tx => {
-        if (await tx.submissionByRequest(root.id, id)) return;
-        const state = await tx.doc(RunQueue, root.id);
-        if (state.queue.some(item => item.id === id)) return;
-        state.queue.push({ id, author, content, options: checked, ...(images?.length ? { images } : {}) });
-      }, context);
+      await serialize(async () => {
+        const submitted = await root.commit(async tx => (await tx.submissionByRequest(root.id, id))
+          || (await tx.doc(RunQueue, root.id)).queue.some(item => item.id === id), context);
+        if (submitted) return;
+        const { content, images } = await prepare();
+        await root.commit(async tx => {
+          (await tx.doc(RunQueue, root.id)).queue.push({
+            id, author, content, options: checked, ...(images?.length ? { images } : {}), ...(handoff ? { handoff } : {}),
+          });
+        }, context);
+      });
     },
-    async control(id: string, action: 'finish' | 'stop') {
+    async control(id: string, action: RunAction) {
       await serialize(async () => {
         await root.commit(async tx => {
-          const run = (await tx.doc(RunQueue, root.id)).active;
+          const state = await tx.doc(RunQueue, root.id);
+          if (action === 'cancel') {
+            const previous = await tx.submissionByRequest(root.id, id);
+            if (previous?.status === 'unanswered' && previous.reason === 'cancelled') return;
+            const index = state.queue.findIndex(item => item.id === id);
+            if (index < 0) throw new Error('Run is not queued');
+            // Keep the request ID without admitting the cancelled prompt to Durable's inbox.
+            await tx.createSubmission({ conversationId: root.id, requestId: id, type: 'input', status: 'unanswered', reason: 'cancelled' });
+            state.queue.splice(index, 1);
+            return;
+          }
+          const run = state.active;
           if (run?.id !== id) throw new Error('Run is not active');
           if (action === 'stop') run.stop = true;
           else {

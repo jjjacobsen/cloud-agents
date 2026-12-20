@@ -1,8 +1,14 @@
 import type { ImageRef, Picture } from '../../../packages/protocol/media.ts';
 
-export type DraftImage = { id: string; size: number };
+export type DraftImage = { id: string; size: number; mimeType?: Picture['mimeType']; fileName?: string };
 
-const imageTypes = ['image/png', 'image/jpeg', 'image/webp'];
+const imageTypes = ['image/png', 'image/jpeg', 'image/webp'] as const;
+const fileType = 'application/octet-stream';
+
+function pictureType(blob: Blob): Picture['mimeType'] {
+  return (blob.size && imageTypes.find(type => type === blob.type)) || fileType;
+}
+
 let database: Promise<IDBDatabase> | undefined;
 
 function imageDatabase() {
@@ -34,31 +40,88 @@ async function readImages(images: DraftImage[]) {
     const request = store.get(image.id);
     request.onsuccess = () => {
       if (request.result) resolve(request.result);
-      else reject(new Error('Pasted image not found'));
+      else reject(new Error('Attachment not found'));
     };
     request.onerror = () => reject(request.error);
   })));
 }
 
 export function clipboardImages(clipboard: DataTransfer) {
-  const files = Array.from(clipboard.files).filter(file => file.type.startsWith('image/'));
-  if (files.length) return files;
+  if (clipboard.files.length) return Array.from(clipboard.files);
   return Array.from(clipboard.items).flatMap(item => {
-    if (item.kind !== 'file' || !item.type.startsWith('image/')) return [];
+    if (item.kind !== 'file') return [];
     const file = item.getAsFile();
     return file ? [file] : [];
   });
 }
 
-export function imageLimit(images: { size: number }[]) {
-  if (images.length > 6) return 'Use up to 6 images per message';
-  if (images.reduce((total, image) => total + image.size, 0) > 12 * 1024 * 1024) return 'Images must total 12 MiB or less';
+export function setupAttachments(composer: HTMLFormElement, prompt: HTMLTextAreaElement, attach: (files: File[]) => void) {
+  const box = prompt.parentElement!;
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.multiple = true;
+  input.hidden = true;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'attach-files';
+  button.title = 'Attach files';
+  button.setAttribute('aria-label', button.title);
+  button.innerHTML = '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 11.5 12 7a2.1 2.1 0 0 1 3 3l-6 6a3.5 3.5 0 0 1-5-5l7-7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  button.disabled = prompt.disabled;
+  box.querySelector('#send')!.before(input, button);
+  button.addEventListener('pointerdown', event => {
+    if (document.activeElement === prompt) event.preventDefault();
+  });
+  button.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    const files = Array.from(input.files!);
+    input.value = '';
+    if (!button.disabled && files.length) attach(files);
+  });
+
+  let depth = 0;
+  const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files');
+  composer.addEventListener('dragenter', event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    depth++;
+    box.toggleAttribute('data-file-drag', !button.disabled);
+  });
+  composer.addEventListener('dragover', event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer!.dropEffect = button.disabled ? 'none' : 'copy';
+  });
+  composer.addEventListener('dragleave', () => {
+    if (depth && !--depth) box.removeAttribute('data-file-drag');
+  });
+  composer.addEventListener('drop', event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    depth = 0;
+    box.removeAttribute('data-file-drag');
+    if (button.disabled) return;
+    const files = clipboardImages(event.dataTransfer!);
+    if (files.length) attach(files);
+  });
+  return button;
+}
+
+export function imageLimit(images: (DraftImage | File)[]) {
+  if (images.length > 6) return 'Use up to 6 attachments per message';
+  let total = 0;
+  let vision = 0;
+  for (const image of images) {
+    total += image.size;
+    if (('type' in image ? pictureType(image) : image.mimeType) !== fileType) vision += image.size;
+  }
+  if (total > 48 * 1024 * 1024) return 'Attachments must total 48 MiB or less';
+  if (vision > 12 * 1024 * 1024) return 'Vision images must total 12 MiB or less';
   return '';
 }
 
 export async function saveImages(files: File[]) {
-  if (files.some(file => !imageTypes.includes(file.type) || !file.size)) throw new Error('Paste PNG, JPEG, or WebP images');
-  const images = files.map(file => ({ id: crypto.randomUUID(), size: file.size }));
+  const images = files.map(file => ({ id: crypto.randomUUID(), size: file.size, mimeType: pictureType(file), fileName: file.name }));
   await changeImages(store => { files.forEach((file, i) => store.add(file, images[i].id)); });
   return images;
 }
@@ -69,18 +132,20 @@ export function deleteImages(images: DraftImage[]) {
 
 export async function encodeImages(images: DraftImage[]): Promise<Picture[]> {
   const blobs = await readImages(images);
-  return Promise.all(blobs.map(blob => new Promise<Picture>((resolve, reject) => {
+  return Promise.all(blobs.map((blob, index) => new Promise<Picture>((resolve, reject) => {
+    const { mimeType = pictureType(blob), fileName } = images[index];
     const reader = new FileReader();
     reader.onload = () => {
       const url = reader.result as string;
-      resolve({ mimeType: blob.type as Picture['mimeType'], data: url.slice(url.indexOf(',') + 1) });
+      resolve({ mimeType, fileName, data: url.slice(url.indexOf(',') + 1) });
     };
     reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
+    reader.readAsDataURL(blob.slice(0, blob.size, mimeType));
   })));
 }
 
 export function setupDraftImages(list: HTMLElement, remove: (id: string) => void) {
+  list.setAttribute('aria-label', 'Attachments');
   let urls: string[] = [];
   let frame = 0;
   return (images: DraftImage[]) => {
@@ -88,30 +153,37 @@ export function setupDraftImages(list: HTMLElement, remove: (id: string) => void
     for (const url of urls) URL.revokeObjectURL(url);
     urls = [];
     list.hidden = !images.length;
-    const thumbnails = images.map(({ id }, index) => {
+    const thumbnails = images.map(({ id, fileName, mimeType }, index) => {
       const item = document.createElement('li');
-      const image = document.createElement('img');
-      image.alt = `Pasted image ${index + 1}`;
+      const name = fileName || `Attachment ${index + 1}`;
+      const generic = mimeType === fileType;
+      const preview = document.createElement(generic ? 'span' : 'img');
+      if (preview instanceof HTMLImageElement) preview.alt = name;
+      else {
+        preview.className = 'draft-file-name';
+        preview.textContent = preview.title = name;
+      }
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = '×';
-      button.setAttribute('aria-label', `Remove pasted image ${index + 1}`);
+      button.setAttribute('aria-label', `Remove ${name}`);
       button.addEventListener('pointerdown', event => {
         if (document.activeElement?.matches('#prompt')) event.preventDefault();
       });
       button.addEventListener('click', () => remove(id));
-      item.append(image, button);
+      item.append(preview, button);
       return item;
     });
     list.replaceChildren(...thumbnails);
     images.forEach((image, index) => {
-      const thumbnail = thumbnails[index].querySelector('img')!;
+      const thumbnail = thumbnails[index].querySelector('img');
+      if (!thumbnail) return;
       void readImages([image]).then(([blob]) => {
         if (current !== frame) return;
         const url = URL.createObjectURL(blob);
         urls.push(url);
         thumbnail.src = url;
-      }).catch(() => { thumbnail.alt = `Pasted image ${index + 1} unavailable`; });
+      }).catch(() => { thumbnail.alt = 'Image unavailable'; });
     });
   };
 }

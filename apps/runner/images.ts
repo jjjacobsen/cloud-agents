@@ -5,14 +5,14 @@ import { join, posix } from 'node:path';
 import type { Models } from '@earendil-works/pi-ai/models';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { openProcess } from '@earendil-works/pi-env';
-import type { ImageModel, ImageRef, Picture } from '../../packages/protocol/media.ts';
+import type { ImageModel, ImageRef, Picture, ImageMimeType } from '../../packages/protocol/media.ts';
 import type { makeGuestTools } from './tools.ts';
 
 const maxBytes = 12 * 1024 * 1024;
 const pictureDir = join(homedir(), '.local/state/cloud-agents/images');
 const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' } as const;
 
-function imageType(bytes: Buffer): Picture['mimeType'] {
+function imageType(bytes: Buffer): ImageMimeType {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';

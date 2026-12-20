@@ -13,13 +13,20 @@ import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJob
 import type { Agent, HistoryPage, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
-import { allowed, api, identify, removeAgentAccess, type Device } from './auth.ts';
+import { pictureError } from '../../packages/protocol/media.ts';
+import { notifications, notify } from './notifications.ts';
+import { authorizeHandoff, enqueueHandoff, handoffAccepted, startHandoffs } from './handoffs.ts';
+import { allowed, api, identify, lookupDevice, removeAgentAccess, type Device } from './auth.ts';
 
 function asset(name: string) {
   return readFileSync(new URL('./public/' + name, import.meta.url), 'utf8');
 }
 
+const icon = readFileSync(new URL('./public/icon.png', import.meta.url));
 const files = new Map([
+  ['/manifest.webmanifest', ['application/manifest+json', asset('manifest.webmanifest')]],
+  ['/sw.js', ['text/javascript', asset('sw.js')]],
+  ['/notifications.ts', ['text/javascript', stripTypeScriptTypes(asset('notifications.ts'))]],
   ['/', ['text/html', asset('index.html')]],
   ['/theme.js', ['text/javascript', asset('theme.js')]],
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
@@ -53,7 +60,7 @@ const files = new Map([
 
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
-type Registration = { modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
+type Registration = { completed?: string; modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string }>();
 
@@ -113,14 +120,14 @@ function authorize(peer: WebSocket, runner: WebSocket | undefined) {
   });
 }
 
-function sendDirectory(peer: WebSocket, device: Device) {
+function sendDirectory(peer: WebSocket, device: Device, completed?: string) {
   const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id));
-  peer.send(JSON.stringify({ type: 'agents', agents: entries.sort((a, b) => a.id.localeCompare(b.id)) }));
+  peer.send(JSON.stringify({ type: 'agents', completed: completed && allowed(device, completed) || undefined, agents: entries.sort((a, b) => a.id.localeCompare(b.id)) }));
 }
 
-function publishAgents() {
+function publishAgents(completed?: string) {
   for (const [peer, client] of clients) {
-    if (!client.agent && peer.readyState === WebSocket.OPEN) sendDirectory(peer, client.device);
+    if (!client.agent && peer.readyState === WebSocket.OPEN) sendDirectory(peer, client.device, completed);
   }
 }
 
@@ -236,6 +243,12 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   if (req.url === '/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version }));
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
+    if (req.url.split('?', 1)[0] === '/api/notifications') {
+      const device = identify(req);
+      if (!device) return res.writeHead(401).end();
+      void notifications(req, res, device).catch(() => res.writeHead(500).end());
+      return;
+    }
     api(req, res, identify(req), revoke, syncSettings, machineRequest, requestRunner).catch(error => {
       console.error(error);
       res.writeHead(500).end();
@@ -243,7 +256,8 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   const path = req.url!.split('?', 1)[0];
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|automations|hosts|backups|updates|voice))\/?$/.test(path);
+  if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|automations|hosts|backups|updates|voice|notifications))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
@@ -251,6 +265,14 @@ function serve(req: IncomingMessage, res: ServerResponse) {
 }
 
 resumeUpdate();
+
+startHandoffs(id => agents.get(id)?.info.name, (agent, job) => {
+  const entry = agents.get(agent);
+  if (entry?.runner?.readyState !== WebSocket.OPEN || entry.latest === offline || entry.modelRequired || managing(agent) || updating()) return false;
+  entry.submitting.add(job.id);
+  entry.runner.send(JSON.stringify({ type: 'submit', ...job }));
+  return true;
+});
 
 startAutomations((agent, job) => {
   const entry = agents.get(agent);
@@ -299,7 +321,7 @@ for (const port of [4310, 4312]) {
         }
         if (request?.type === 'typing') return setTyping(peer, id, request.active === true);
         if (request?.type === 'control') {
-          if (typeof request.id !== 'string' || !['finish', 'stop'].includes(request.action)) return peer.close(1008);
+          if (typeof request.id !== 'string' || !['finish', 'stop', 'cancel'].includes(request.action)) return peer.close(1008);
           const runner = agents.get(id)?.runner;
           if (runner?.readyState === WebSocket.OPEN) runner.send(JSON.stringify({ type: 'control', id: request.id, action: request.action }));
           return;
@@ -312,9 +334,9 @@ for (const port of [4310, 4312]) {
         const entry = agents.get(id);
         const target = entry?.runner;
         const { images, text } = request;
-        if (images !== undefined && !validPictures(images)) {
-          return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Use up to 6 images totaling 12 MiB or less' }));
-        }
+        if (typeof request.id !== 'string' || !/^[a-f0-9-]{36}$/.test(request.id)) return peer.close(1008);
+        const invalid = images !== undefined && pictureError(images);
+        if (invalid) return peer.send(JSON.stringify({ type: 'error', id: request.id, message: invalid }));
         if (entry && target?.readyState === WebSocket.OPEN && typeof request.id === 'string' && typeof text === 'string' && (text.trim() || images?.length)) {
           let options;
           try {
@@ -322,25 +344,21 @@ for (const port of [4310, 4312]) {
           } catch (error) {
             return peer.send(JSON.stringify({ type: 'error', id: request.id, message: (error as Error).message }));
           }
+          let handoff;
+          if (request.recipient !== undefined) {
+            const recipient = agents.get(request.recipient);
+            if (!recipient || !authorizeHandoff(id, request.id, recipient.info.id, device.id)) {
+              return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Handoff access denied' }));
+            }
+            handoff = { name: recipient.info.name, reply: false };
+          }
           entry.submitting.add(request.id);
-          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options }));
+          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options, handoff }));
         }
       });
     });
   });
   http.listen(port, '127.0.0.1');
-}
-
-function validPictures(images: unknown) {
-  if (!Array.isArray(images) || images.length > 6) return false;
-  let bytes = 0;
-  for (const image of images) {
-    if (!image || !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType)
-      || typeof image.data !== 'string' || !image.data.length || image.data.length % 4 ||
-      /[^a-zA-Z0-9+/=]/.test(image.data)) return false;
-    bytes += Buffer.byteLength(image.data, 'base64');
-  }
-  return bytes <= 12 * 1024 * 1024;
 }
 
 function register(peer: WebSocket, id: string) {
@@ -359,14 +377,24 @@ function register(peer: WebSocket, id: string) {
       if (target.agent === id && client.readyState === WebSocket.OPEN) client.send(message);
     }
   }
-  function setStatus(status: Agent['status']) {
-    if (entry.info.status === status) return;
+  function setStatus(status: Agent['status'], completed?: string) {
+    if (!completed && entry.info.status === status) return;
     entry.info.status = status;
-    publishAgents();
+    publishAgents(completed);
   }
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
+    if (parsed.type === 'handoff') {
+      let error;
+      try {
+        error = enqueueHandoff(id, parsed.runId, parsed.text);
+      } catch {
+        error = 'Could not queue handoff';
+      }
+      peer.send(JSON.stringify({ type: 'handoffResult', id: parsed.id, error }));
+      return;
+    }
     if (parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
       const pending = requests.get(parsed.id);
       if (pending?.runner === peer) pending.finish(parsed.type === 'image' ? { picture: parsed.picture } : parsed.result);
@@ -385,6 +413,10 @@ function register(peer: WebSocket, id: string) {
     }
     if (parsed.type === 'ack' || parsed.type === 'error') {
       entry.submitting.delete(parsed.id);
+      if (parsed.id.startsWith('handoff:')) {
+        if (parsed.type === 'ack') handoffAccepted(id, parsed.id);
+        return;
+      }
       automationReply(parsed.id, parsed.type === 'error' ? parsed.message : undefined);
     }
     if (parsed.type === 'view') {
@@ -394,8 +426,17 @@ function register(peer: WebSocket, id: string) {
         job.status = 'ready';
         saveProvisionJob(job);
       }
+      let completed;
+      const receipt = parsed.view.messages.findLast(row => row.run?.ended)?.run;
+      if (receipt && receipt.id !== entry.completed) {
+        if (entry.latest !== offline && receipt.status !== 'stopped') {
+          completed = id;
+          void notify(entry.info, receipt.id, lookupDevice).catch(() => console.error('Could not deliver completion alert'));
+        }
+        entry.completed = receipt.id;
+      }
       entry.latest = message;
-      setStatus(parsed.view.status);
+      setStatus(parsed.view.status, completed);
     }
     broadcast(message);
   });

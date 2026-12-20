@@ -64,6 +64,11 @@ function toDevice(row: Record<string, SQLOutputValue>): Device {
   };
 }
 
+export function lookupDevice(id: string) {
+  const row = store().prepare('SELECT id, name, admin, agents, last_active FROM devices WHERE id = ?').get(id);
+  return row && toDevice(row);
+}
+
 export function identify(req: IncomingMessage): Device | undefined {
   const token = req.headers.cookie?.match(/(?:^|;\s*)cloud_agents_device=([\w-]{43})(?=;|$)/)?.[1];
   if (!token) return;

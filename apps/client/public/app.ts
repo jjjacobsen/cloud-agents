@@ -1,4 +1,5 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelChoicesChanged, modelFields, saveModelChoices } from './controls.ts';
+import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
 import { setupBackups } from './backups.ts';
@@ -12,13 +13,13 @@ import { setupScroll } from './scroll.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
 import { setupSkills, setupCommands } from './skills.ts';
 import { setupEnvironment } from './environment.ts';
-import { clipboardImages, closeImagePreview, deleteImages, encodeImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
+import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, encodeImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
 import type { DraftImage } from './images.ts';
 import type { Agent, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
-type Submission = Omit<ClientMessage, 'author' | 'images'> & { images?: DraftImage[] };
-type Outbox = { options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
+type Submission = Omit<ClientMessage, 'author' | 'images'> & { recipient?: string; images?: DraftImage[] };
+type Outbox = { recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
 
 const pairScreen = document.querySelector<HTMLElement>('#pair-screen')!;
@@ -122,12 +123,14 @@ const voice = setupVoice(prompt, send, busy => {
   updateSend();
 });
 
+const attach = setupAttachments(composer, prompt, attachFiles);
 const runs = setupRuns(prompt, (id, action) => {
   if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'control', id, action }));
-}, options => {
+}, (options, recipient) => {
   outbox.options = options;
+  outbox.recipient = recipient;
   saveOutbox();
-});
+}, () => agents.filter(agent => agent.id !== selected?.id));
 
 function agentPath(agent: Agent) {
   return `/c/${encodeURIComponent(agent.slug)}`;
@@ -150,7 +153,7 @@ function loadOutbox(agent?: Agent): Outbox {
 function saveOutbox(agent = selected!, state = outbox) {
   if (state === outbox) state.draft = prompt.value;
   const key = outboxKey(agent);
-  if (state.options || state.draft || state.images.length || state.pending.length || state.error) sessionStorage.setItem(key, JSON.stringify(state));
+  if (state.recipient || state.options || state.draft || state.images.length || state.pending.length || state.error) sessionStorage.setItem(key, JSON.stringify(state));
   else sessionStorage.removeItem(key);
 }
 
@@ -183,6 +186,7 @@ function resizePrompt() {
 new ResizeObserver(resizePrompt).observe(promptMeasure);
 
 function updateSend() {
+  attach.disabled = prompt.disabled || voiceBusy || pasting.has(outbox);
   send.disabled = view?.modelRequired || voiceBusy || live?.readyState !== WebSocket.OPEN || pasting.has(outbox) ||
     (!prompt.value.trim() && !outbox.images.length) || Boolean(imageLimit(outbox.images));
 }
@@ -424,10 +428,20 @@ function renderView(next: View) {
   while (messages.childElementCount > next.messages.length) messages.lastElementChild!.remove();
   empty.hidden = next.messages.length > 0 || Boolean(next.hasEarlier) || next.status === 'running';
 
-  if (next.queue.length !== view?.queue.length || next.queue.some((text, index) => text !== view?.queue[index])) {
-    queuedPrompts.replaceChildren(...next.queue.map(text => {
+  if (next.queue.length !== view?.queue.length || next.queue.some((text, index) => text !== view?.queue[index] || next.queueIds?.[index] !== view?.queueIds?.[index])) {
+    queuedPrompts.replaceChildren(...next.queue.map((text, index) => {
       const item = document.createElement('li');
       item.textContent = text || 'Image message';
+      const id = next.queueIds?.[index];
+      if (id) {
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.textContent = 'Cancel';
+        cancel.addEventListener('click', () => {
+          if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'control', id, action: 'cancel' }));
+        });
+        item.append(cancel);
+      }
       return item;
     }));
     queueCount.textContent = String(next.queue.length);
@@ -505,7 +519,8 @@ function completeSubmission(id: string, error?: string) {
     if (!prompt.value) {
       prompt.value = request.text;
       outbox.options = request.options;
-      runs.restore(outbox.options);
+      outbox.recipient = request.recipient;
+      runs.restore(outbox.options, outbox.recipient);
     }
     outbox.images.unshift(...request.images ?? []);
     outbox.error = error;
@@ -528,7 +543,7 @@ function sendSubmission(request: Submission, socket: WebSocket) {
     try {
       pictures = images?.length ? await encodeImages(images) : undefined;
     } catch {
-      if (ready()) completeSubmission(request.id, 'Could not read pasted images');
+      if (ready()) completeSubmission(request.id, 'Could not read attachments');
       return;
     }
     if (ready()) socket.send(JSON.stringify({ ...submission, images: pictures }));
@@ -556,7 +571,7 @@ function receiveLive(data: string, socket: WebSocket) {
       break;
     }
     case 'controlError':
-      if (view?.run?.id === message.id) {
+      if (view?.run?.id === message.id || view?.queueIds?.includes(message.id)) {
         outbox.error = message.message;
         renderFeedback();
       }
@@ -602,7 +617,7 @@ function selectAgent(agent: Agent | undefined) {
   queuedPrompts.replaceChildren();
   compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
-  runs.restore(outbox.options);
+  runs.restore(outbox.options, outbox.recipient);
   prompt.value = outbox.draft;
   refreshCommands();
   prompt.disabled = !agent;
@@ -647,7 +662,7 @@ function syncRoute() {
   if (preview.open) preview.close();
   closeImagePreview();
   const previous = settingsSection;
-  settingsSection = (currentDevice?.admin || section === 'voice') ? section : undefined;
+  settingsSection = (currentDevice?.admin || section === 'voice' || section === 'notifications') ? section : undefined;
   if (settingsSection) {
     voice.cancel();
     stopTyping();
@@ -681,6 +696,7 @@ function syncRoute() {
   else if (settingsSection === 'backups') setupBackups();
   else if (settingsSection === 'updates') setupUpdates();
   else if (settingsSection === 'hosts') setupHosts();
+  else if (settingsSection === 'notifications') setupNotifications();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
   else if (settingsSection === 'devices') void loadDevices(currentDevice!);
   else if (!settings && !loadingSettings) void loadSettings(currentDevice!);
@@ -743,15 +759,17 @@ function showPairing(error = '') {
 
 function startSession(profile: Device) {
   currentDevice = profile;
+  initNotifications();
   pairForm.reset();
   pairScreen.hidden = true;
   document.body.classList.remove('loading', 'pairing');
   openSettings.hidden = false;
   openSettings.href = profile.admin ? '/settings/devices' : '/settings/voice';
-  for (const link of settingsNav) link.hidden = !profile.admin && link.pathname !== '/settings/voice';
+  for (const link of settingsNav) link.hidden = !profile.admin && !['/settings/voice', '/settings/notifications'].includes(link.pathname);
   syncRoute();
   stopDirectory = connect('/agents', data => {
-    const message: { type: 'agents'; agents: Agent[] } = JSON.parse(data);
+    const message: { type: 'agents'; agents: Agent[]; completed?: boolean } = JSON.parse(data);
+    if (message.completed) void completionAlert();
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
     const wasLoading = Boolean(listState);
@@ -1242,9 +1260,14 @@ document.addEventListener('paste', async event => {
   }
   if (!files.length) return;
   event.preventDefault();
+  void attachFiles(files);
+});
+
+async function attachFiles(files: File[]) {
+  if (!selected || voiceBusy) return;
   const agent = selected;
   const state = outbox;
-  const error = pasting.has(state) ? 'Wait for the pasted images to load' : imageLimit([...state.images, ...files]);
+  const error = pasting.has(state) ? 'Wait for the attachments to load' : imageLimit([...state.images, ...files]);
   if (error) {
     state.error = error;
     saveOutbox();
@@ -1262,13 +1285,13 @@ document.addEventListener('paste', async event => {
     }
     state.images.push(...images);
   } catch (error) {
-    state.error = error instanceof Error ? error.message : 'Could not save pasted images';
+    state.error = error instanceof Error ? error.message : 'Could not save attachments';
   } finally {
     pasting.delete(state);
     if (outboxes.get(agent.id) === state) saveOutbox(agent, state);
     if (outbox === state) updateDraftImages();
   }
-});
+}
 prompt.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || matchMedia('(pointer: coarse)').matches) return;
   event.preventDefault();
@@ -1278,8 +1301,9 @@ composer.addEventListener('submit', event => {
   event.preventDefault();
   const text = prompt.value.trim();
   if (send.disabled || live?.readyState !== WebSocket.OPEN) return;
-  const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: runs.options() };
+  const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: runs.options(), recipient: outbox.recipient };
   runs.reset();
+  outbox.recipient = undefined;
   outbox.options = undefined;
   if (outbox.images.length) request.images = outbox.images;
   stopTyping();

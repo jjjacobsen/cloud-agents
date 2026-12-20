@@ -350,8 +350,10 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 #queue-count { margin-left: 3px; color: var(--accent); }
 .queue ol { min-width: 0; max-height: min(88px, 18dvh); overflow-y: auto; margin: 0; padding-left: 23px; color: var(--muted); }
 .queue li { overflow-wrap: anywhere; }
+.queue li button { padding: 2px 6px; min-height: 24px; margin-left: 6px; font-size: inherit; color: var(--text); background: var(--subtle); }
+.queue li button:hover { background: var(--hover); }
 #composer { position: relative; }
-.live-status:has(#compacting:not([hidden]), #typing:not(:empty)) {
+.live-status:has(#compacting:not([hidden]), #typing:not(:empty), #handoff:not(:empty)) {
   display: flex;
   gap: 10px;
   position: absolute;
@@ -371,7 +373,7 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 .live-status { display: none; }
 #compacting { color: var(--accent); }
-#typing { overflow: hidden; text-overflow: ellipsis; }
+#handoff, #typing { overflow: hidden; text-overflow: ellipsis; }
 .compose-box {
   position: relative;
   display: grid;

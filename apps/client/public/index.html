@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#edf0ed">
     <title>Cloud Agents</title>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/icon.png">
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="/controls.css">
@@ -135,7 +137,7 @@
             <span id="typing"></span>
           </div>
           <div class="compose-box">
-            <ul class="draft-images" id="draft-images" aria-label="Pasted images" hidden></ul>
+            <ul class="draft-images" id="draft-images" aria-label="Attachments" hidden></ul>
             <span id="prompt-measure" aria-hidden="true"></span>
             <textarea id="prompt" enterkeyhint="enter" rows="1" placeholder="Message…" aria-label="Message" autocomplete="off" disabled></textarea>
             <button id="send" type="submit" aria-label="Send" title="Send" disabled>
@@ -175,6 +177,7 @@
           <a href="/settings/backups">Backups</a>
           <a href="/settings/updates">Updates</a>
           <a href="/settings/voice">Voice</a>
+          <a href="/settings/notifications">Notifications</a>
         </nav>
       </aside>
       <div class="settings-content" id="settings-content">
@@ -192,6 +195,7 @@
           <h2 id="updates-title">Updates</h2>
           <div id="updates"></div>
         </section>
+        <section id="notifications" data-section="notifications" aria-labelledby="notifications-title" hidden></section>
         <section data-section="voice" aria-labelledby="voice-title" hidden>
           <h2 id="voice-title">Voice</h2>
           <div class="settings-list">
