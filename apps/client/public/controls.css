@@ -89,8 +89,6 @@
   min-width: 0;
   display: grid;
   gap: 10px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
 }
 .provider-connected, .provider-status { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
 .provider-status, .provider-auth-note, .provider-login-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }

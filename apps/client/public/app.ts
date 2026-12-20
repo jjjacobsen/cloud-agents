@@ -564,6 +564,7 @@ function showPairing(error = '') {
   inviteUrl.value = '';
   inviteQr.width = 0;
   home.hidden = sidebar.hidden = conversation.hidden = openSettings.hidden = settingsPage.hidden = true;
+  document.body.classList.remove('loading');
   document.body.classList.add('pairing');
   document.title = 'Cloud Agents';
   pairError.textContent = error;
@@ -575,7 +576,7 @@ function startSession(profile: Device) {
   currentDevice = profile;
   pairForm.reset();
   pairScreen.hidden = true;
-  document.body.classList.remove('pairing');
+  document.body.classList.remove('loading', 'pairing');
   openSettings.hidden = false;
   openSettings.href = profile.admin ? '/settings/devices' : '/settings/voice';
   for (const link of settingsNav) link.hidden = !profile.admin && link.pathname !== '/settings/voice';
@@ -986,6 +987,9 @@ try {
   if (profile) startSession(profile);
   else showPairing();
 } catch (error) {
-  pairError.textContent = (error as Error).message;
-  pairSubmit.disabled = false;
+  const retry = document.createElement('button');
+  retry.textContent = 'Retry connection';
+  retry.onclick = () => location.reload();
+  home.append(retry);
+  throw error;
 }

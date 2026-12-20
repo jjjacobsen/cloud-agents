@@ -13,8 +13,8 @@
     <link rel="stylesheet" href="/github.css">
     <script type="module" src="/app.ts"></script>
   </head>
-  <body class="pairing">
-    <main class="pair-screen" id="pair-screen">
+  <body class="loading">
+    <main class="pair-screen" id="pair-screen" hidden>
       <section class="pair-card" aria-labelledby="pair-title">
         <h1 id="pair-title">Pair this device</h1>
         <form id="pair-form" method="post">
@@ -79,7 +79,7 @@
         </a>
       </template>
     </aside>
-    <main id="home" hidden>
+    <main id="home">
       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Zm0 9 8-4m-8 4L4 8m8 4v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
       <h1>Cloud Agents</h1>
     </main>

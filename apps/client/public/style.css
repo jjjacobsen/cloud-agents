@@ -114,6 +114,7 @@ a { color: var(--accent); }
 main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 #home, #conversation { grid-area: 1 / 2; }
 #home { align-items: center; justify-content: center; gap: 10px; padding: 16px; text-align: center; }
+body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 #home svg { width: 58px; color: var(--accent); }
 #home h1 { font-size: 25px; letter-spacing: -.035em; }
 .dot {
