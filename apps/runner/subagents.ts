@@ -47,7 +47,9 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
     name: subagentName,
     tools: [defineTool({
       name: subagentName,
-      description: 'Run a self-contained task in a fresh worker with the same instructions and tools. Issue one call per task in the same tool round to run independent tasks in parallel. Returns only a short summary.',
+      description: 'Run a self-contained task in a fresh worker with the same instructions and tools, except delegation. Issue one call per task in the same tool round to run independent tasks in parallel. Returns only a short summary.',
+      // Keep delegation on the model tool path so each worker has its own activity card.
+      callers: ['model'],
       parameters: {
         type: 'object',
         properties: {

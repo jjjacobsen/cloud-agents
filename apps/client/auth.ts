@@ -69,6 +69,16 @@ export function identify(req: IncomingMessage): Device | undefined {
   return row && toDevice(row);
 }
 
+export function removeAgentAccess(id: string) {
+  const db = store();
+  transaction(db, () => {
+    for (const table of ['devices', 'invites']) {
+      db.prepare(`UPDATE ${table} SET agents = (SELECT json_group_array(value) FROM json_each(agents) WHERE value <> ?)
+        WHERE EXISTS (SELECT 1 FROM json_each(agents) WHERE value = ?)`).run(id, id);
+    }
+  });
+}
+
 export function allowed(device: Device, id: string): boolean {
   return device.admin || device.agents.includes(id);
 }
@@ -181,12 +191,14 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
 
 export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string) => void, sync: () => void,
+  machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   workspace: (agent: string, request: WorkspaceRequest) => Promise<WorkspaceInfo | { error: string }>,
 ): Promise<void> {
   const path = req.url?.split('?', 1)[0];
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
-  const method = path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
+  const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
+  const method = vm || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
     : path === '/api/me' || path === '/api/devices' ? 'GET'
     : target || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
@@ -203,6 +215,10 @@ export async function api(
       .all().map(toDevice));
   }
 
+  if (vm && method === 'GET') {
+    const result = machine(vm);
+    return result ? json(res, 200, result) : fail(res, 404, 'Unknown agent');
+  }
   if (path === '/api/provision' && method === 'GET') return json(res, 200, provisioning());
   if (path === '/api/settings' && method === 'GET') return json(res, 200, settings());
   const body = await readBody(req, res);
@@ -233,9 +249,10 @@ export async function api(
     const result = await workspace(target, body as WorkspaceRequest);
     return json(res, 'error' in result ? 400 : 200, result);
   }
-  if (path === '/api/provision') {
+  if (vm || path === '/api/provision') {
     try {
-      return json(res, 202, createAgent(body));
+      const result = vm ? machine(vm, body) : createAgent(body);
+      return result ? json(res, 202, result) : fail(res, 404, 'Unknown agent');
     } catch (error) {
       if (error instanceof Error && !('code' in error)) return fail(res, 400, error.message);
       throw error;

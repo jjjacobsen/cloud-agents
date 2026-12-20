@@ -26,7 +26,7 @@ Mac host
             └── Workspace, shell, Git and file tools
 ```
 
-Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. Lima manages the guest on macOS. The runner uses Linux services, not a macOS API
+Code Mode runs JavaScript in QuickJS under the tool account. Main agents and temporary workers can combine their existing tools without gaining access to the runner account. Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. Lima manages the guest on macOS. The runner uses Linux services, not a macOS API
 
 ## First milestone
 
@@ -66,7 +66,7 @@ Keep Pi types and storage formats inside the runner. The protocol needs agent st
 
 Networking determines which devices can reach the host. HTTPS authenticates the host and encrypts traffic. Pairing authorizes a browser profile, not the whole physical device. The [web client](../README.md#pair-a-browser) stores credential hashes and grants in its own SQLite database. Only the browser listener goes behind the HTTPS proxy. Runner links still depend on trusted SSH tunnels
 
-A Mac provisioning worker connects through the same private tunnel as the runners. The host controller and its locally staged template stay outside the guest VMs. Only an administrator can request creation. The worker accepts a generated VM ID, not shell commands, paths or an image URL. The web process has no VM host SSH keys
+A Mac provisioning worker connects through the same private tunnel as the runners. The host controller and its locally staged template stay outside the guest VMs. Only an administrator can request creation. The worker accepts a generated VM ID and resource sizes for creation, not shell commands, paths or an image URL. It reports capacity and manages only VMs registered with a Cloud Agents tunnel. An administrator can delete only a stopped VM after confirming its name. The web host retires the ID after the worker reports success. The web process has no VM host SSH keys
 
 Each installation has its own trust records. No central login, organization directory, or private network required. Before internet access:
 

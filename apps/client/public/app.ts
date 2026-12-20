@@ -3,7 +3,7 @@ import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
-import { setupHosts, setupProvisioning } from './provisioning.ts';
+import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
 import type { Agent, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
@@ -26,6 +26,7 @@ const settingsContent = document.querySelector<HTMLElement>('#settings-content')
 const settingsPanels = settingsContent.querySelectorAll<HTMLElement>('[data-section]');
 const settingsStatus = document.querySelector<HTMLElement>('#settings-status')!;
 const globalForm = settingsPage.querySelector<HTMLFormElement>('[data-scope="global"]')!;
+const machine = document.querySelector<HTMLElement>('#machine')!;
 const agentEditors = document.querySelector('#agent-editors')!;
 const agentEditor = document.querySelector<HTMLTemplateElement>('#agent-editor')!;
 const noSettingsAgents = document.querySelector<HTMLElement>('#no-settings-agents')!;
@@ -585,6 +586,10 @@ function startSession(profile: Device) {
     listState = undefined;
     syncAgents();
     if (changed && settingsSection === 'devices') renderInviteAgents();
+    if (changed && settings && settings.agents.some(entry => !agents.some(agent => agent.id === entry.id))) {
+      clearSettings();
+      if (settingsSection === 'agents' || settingsSection === 'global') void loadSettings(profile);
+    }
     if (settingsSection === 'agents' && settings && !loadingSettings &&
       agents.some(agent => agent.status !== 'offline' && !settings!.agents.some(entry => entry.id === agent.id && entry.catalog))) {
       void loadSettings(profile);
@@ -602,17 +607,24 @@ function clearSettings() {
   editorSwitcher.hidden = true;
   editorSelect.replaceChildren();
   agentEditors.replaceChildren();
+  setupMachine(machine, '');
   preview.close();
   preview.querySelectorAll('p').forEach(text => { text.textContent = ''; });
 }
 
 function showEditor() {
   const id = editorSelect.value;
+  setupMachine(machine, id);
   let existing = false;
   for (const form of agentEditors.querySelectorAll<HTMLFormElement>('form[data-scope="agent"]')) {
     const editor = form.parentElement!;
     editor.hidden = form.dataset.id !== id;
-    if (!editor.hidden) existing = true;
+    if (!editor.hidden) {
+      existing = true;
+      const agent = settings!.agents.find(entry => entry.id === id)!;
+      if (agent.catalog && !form.querySelector('.model-roles')) modelFields(form, agent);
+      if (agent.catalog) editor.querySelector<HTMLButtonElement>('.workspace-retry:not([hidden])')?.click();
+    }
   }
   if (existing) return;
 

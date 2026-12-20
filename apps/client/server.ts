@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
-import { registerHost } from './provisioning.ts';
-import { registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
+import { registerHost, machine, managing } from './provisioning.ts';
+import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
 import type { Agent, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
-import { allowed, api, identify, type Device } from './auth.ts';
+import { allowed, api, identify, removeAgentAccess, type Device } from './auth.ts';
 
 function asset(name: string) {
   return readFileSync(new URL('./public/' + name, import.meta.url), 'utf8');
@@ -31,7 +31,7 @@ const files = new Map([
 
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
-type Registration = { info: Agent; latest: string; runner?: WebSocket; config?: string };
+type Registration = { queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string }>();
 
@@ -109,7 +109,7 @@ function syncSettings() {
     const slug = slugFor(name);
     const entry: Registration = agents.get(id) ?? {
       info: { id, name, slug, status: 'offline' },
-      latest: offline,
+      latest: offline, queued: false, submitting: new Set(),
     };
     Object.assign(entry.info, { name, slug });
     agents.set(id, entry);
@@ -144,9 +144,29 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-const workspaceRequests = new Map<string, { runner: WebSocket; finish: (value: WorkspaceResult) => void }>();
+const workspaceRequests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: WorkspaceResult) => void }>();
+
+function machineRequest(id: string, command?: Record<string, unknown>) {
+  const entry = agents.get(id);
+  if (!entry) return;
+  const working = entry.queued || entry.submitting.size > 0 || (entry.runner !== undefined && (
+    [...workspaceRequests.values()].some(item => item.write && item.runner === entry.runner) ||
+    [...authorizations.values()].some(item => item.runner === entry.runner)
+  ));
+  return machine(entry.info, working, command);
+}
+
+function removeMachine(id: string) {
+  agents.delete(id);
+  removeAgentAccess(id);
+  for (const [socket, client] of clients) {
+    if (client.agent === id) socket.close(4003);
+  }
+  publishAgents();
+}
 
 function workspace(agent: string, request: WorkspaceRequest): Promise<WorkspaceResult> {
+  if (managing(agent)) return Promise.resolve({ error: 'VM operation in progress' });
   const runner = agents.get(agent)?.runner;
   if (runner?.readyState !== WebSocket.OPEN) return Promise.resolve({ error: 'Agent offline' });
   return new Promise(resolve => {
@@ -157,7 +177,7 @@ function workspace(agent: string, request: WorkspaceRequest): Promise<WorkspaceR
       resolve(result);
     }
     const timer = setTimeout(() => finish({ error: 'Workspace request timed out' }), 80_000);
-    workspaceRequests.set(id, { runner, finish });
+    workspaceRequests.set(id, { runner, write: request.action !== 'status', finish });
     runner.send(JSON.stringify({ type: 'workspace', id, request }));
   });
 }
@@ -168,7 +188,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
-    api(req, res, identify(req), revoke, syncSettings, workspace).catch(error => {
+    api(req, res, identify(req), revoke, syncSettings, machineRequest, workspace).catch(error => {
       console.error(error);
       res.writeHead(500).end();
     });
@@ -195,11 +215,11 @@ for (const port of [4310, 4312]) {
 
     sockets.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
-      if (host) return registerHost(peer, id);
-      if (runner) return register(peer, id);
+      if (host) return registerHost(peer, id, removeMachine);
+      if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
-      if (route === 'authorize' && !device.admin) return peer.close(4003);
+      if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);
       if (!list && !allowed(device, id)) return peer.close(4003);
       clients.set(peer, { device, agent: route === 'authorize' ? '/authorize' : id });
       peer.on('close', () => clients.delete(peer));
@@ -219,8 +239,13 @@ for (const port of [4310, 4312]) {
         if (request?.type === 'typing') return setTyping(peer, id, request.active === true);
         if (request?.type !== 'submit') return peer.close(1008);
         setTyping(peer, id, false);
-        const target = agents.get(id)?.runner;
-        if (target?.readyState === WebSocket.OPEN) {
+        if (managing(id)) {
+          return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'VM operation in progress' }));
+        }
+        const entry = agents.get(id);
+        const target = entry?.runner;
+        if (entry && target?.readyState === WebSocket.OPEN && typeof request.id === 'string' && typeof request.text === 'string' && request.text.trim()) {
+          entry.submitting.add(request.id);
           target.send(JSON.stringify({ ...request, author: device.name }));
         }
       });
@@ -269,7 +294,9 @@ function register(peer: WebSocket, id: string) {
       catalogs.set(id, parsed.catalog);
       return;
     }
+    if (parsed.type === 'ack' || parsed.type === 'error') entry.submitting.delete(parsed.id);
     if (parsed.type === 'view') {
+      entry.queued = parsed.view.queue.length > 0;
       if (job && job.status !== 'ready') {
         job.status = 'ready';
         saveProvisionJob(job);
@@ -286,6 +313,9 @@ function register(peer: WebSocket, id: string) {
     for (const pending of authorizations.values()) {
       if (pending.runner === peer) pending.peer.close(4004);
     }
+    catalogs.delete(id);
+    entry.queued = false;
+    entry.submitting.clear();
     entry.runner = undefined;
     entry.latest = offline;
     setStatus('offline');

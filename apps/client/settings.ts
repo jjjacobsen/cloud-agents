@@ -44,6 +44,10 @@ function store() {
     // Keep the original rows and their profile references intact.
     if (legacy) db.exec('ALTER TABLE agents RENAME TO legacy_agents');
     db.exec(`
+      CREATE TABLE IF NOT EXISTS machines (
+        id TEXT PRIMARY KEY, host TEXT NOT NULL, cpus INTEGER NOT NULL, memory REAL NOT NULL, disk REAL NOT NULL,
+        retired INTEGER NOT NULL DEFAULT 0
+      );
       CREATE TABLE IF NOT EXISTS provisioning (
         host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL
       );
@@ -76,6 +80,35 @@ function store() {
     throw error;
   }
   return database = db;
+}
+
+type Machine = { id: string; host: string; cpus: number; memory: number; disk: number; retired: number };
+
+export function machineRecord(id: string) {
+  return store().prepare('SELECT * FROM machines WHERE id = ?').get(id) as Machine | undefined;
+}
+
+export function rememberMachine(host: string, vm: Omit<Machine, 'host' | 'retired'>) {
+  store().prepare(`INSERT INTO machines (id, host, cpus, memory, disk) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET cpus = excluded.cpus, memory = excluded.memory, disk = excluded.disk
+    WHERE host = excluded.host AND retired = 0 AND (cpus <> excluded.cpus OR memory <> excluded.memory OR disk <> excluded.disk)`)
+    .run(vm.id, host, vm.cpus, vm.memory, vm.disk);
+}
+
+export function retireAgent(id: string) {
+  const db = store();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // Never reassign a deleted VM's ID to a runner with different access rights.
+    db.prepare('UPDATE machines SET retired = 1 WHERE id = ?').run(id);
+    db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+    db.prepare('DELETE FROM provisioning WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  catalogs.delete(id);
 }
 
 type ProvisionJob = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };

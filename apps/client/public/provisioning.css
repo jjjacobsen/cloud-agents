@@ -2,11 +2,14 @@
 .provisioning-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
 .provisioning-toolbar button, .provisioning-jobs button { min-height: 32px; }
 .provisioning-overview > .save-status:not(:empty), .provisioning-jobs:not(:empty) { margin-top: 6px; }
-.provisioning-jobs, .provisioning-host-status { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.provisioning-jobs, .provisioning-host-status, .provisioning-resources { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .provisioning-jobs [data-error] { color: var(--error); }
-.provisioning-host-status:empty { display: none; }
+.provisioning-resources { display: block; font-variant-numeric: tabular-nums; }
+.provisioning-capacity { min-height: 2.6em; }
+.provisioning-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); gap: 8px; margin-top: 8px; }
+.provisioning-dialog summary { cursor: pointer; }
 .provisioning-progress { display: grid; justify-items: start; gap: 12px; }
-[data-section="agents"]:has(> #provisioning[data-focused]) > :is(#no-settings-agents, #editor-switcher, #agent-editors),
+[data-section="agents"]:has(> #provisioning[data-focused]) > :is(#no-settings-agents, #editor-switcher, #machine, #agent-editors),
 #settings-content:has(> [data-section="agents"]:not([hidden]) > #provisioning[data-focused]) > #settings-status {
   display: none;
 }
@@ -20,7 +23,16 @@
   color: var(--text);
 }
 .provisioning-dialog::backdrop { background: rgb(0 0 0 / 45%); }
-.provisioning-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.provisioning-actions, .machine-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.provisioning-actions { justify-content: flex-end; }
+#machine { display: grid; gap: 8px; margin-top: 12px; }
+.machine-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: 6px 12px; margin: 0; }
+.machine-details dt { color: var(--muted); font-size: 13px; }
+.machine-details dd { margin: 0; overflow-wrap: anywhere; }
+.machine-status.save-status { display: block; min-height: 1.5em; }
+.machine-delete.secondary:not(:disabled) { color: var(--error); }
+.machine-delete.secondary:hover:not(:disabled) { background: var(--error-wash); }
+#machine dialog strong { overflow-wrap: anywhere; }
 #hosts, #hosts .settings-card { display: grid; gap: 12px; }
 #hosts .select-field { max-width: 24rem; }
 #hosts .settings-card > button { justify-self: start; }
@@ -28,3 +40,4 @@
 #hosts pre { padding: 8px; border-radius: 6px; background: var(--subtle); white-space: pre-wrap; }
 #hosts :is(code, pre), .provisioning-hosts { overflow-wrap: anywhere; }
 .provisioning-hosts { padding-inline-start: 20px; }
+.provisioning-hosts li + li { margin-top: 6px; }

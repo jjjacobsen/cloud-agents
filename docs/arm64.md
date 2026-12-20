@@ -24,6 +24,14 @@ The script stages the runner and VM template on the Mac and starts the provision
 
 From an admin browser, open **Settings → Agents → New agent**, enter a name, and select the online host (`build-mac` in the example). Each request creates a new VM with its own persistent disk. Configure the model and optional Git workspace after it connects. Failed instances remain on the Mac for inspection with `limactl list`
 
+## Manage a VM
+
+In **Settings → Agents → New agent → Advanced**, set CPUs, memory and disk. The defaults are 2 CPUs, 3 GiB of memory and 24 GiB of disk. The host reports logical CPUs, estimated available memory and free storage on the Lima volume. These are live estimates, not reservations
+
+Under **Virtual machine**, stop or restart an idle VM. Stopping disables automatic startup until you start it again. If the runner is offline it can still be working. Check the VM before interrupting it
+
+To delete a stopped VM, type the agent name. This removes the VM disk, conversation, workspace and local credentials without a backup. Revoke any external credentials separately
+
 ## Manual creation
 
 From the repository root on the VM host, create a fresh instance:

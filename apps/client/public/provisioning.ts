@@ -1,13 +1,19 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
 import { setupCopy } from './copy.ts';
 
-type Host = { id: string; busy: boolean };
+type Host = { id: string; busy: boolean; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number };
 type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
 type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string };
 const timeout = 10_000;
 const active = (job: Job) => job.status === 'creating' || job.status === 'connecting';
 let refreshProvisioning: (() => void) | undefined;
 let refreshHosts: (() => Promise<void>) | undefined;
+
+const size = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1, roundingMode: 'floor' });
+
+function hostResources(host: Host) {
+  return `CPU: ${host.cpus} logical · RAM: ~${size.format(host.availableMemory)}/${size.format(host.memory)} GiB available · Disk: ${size.format(host.availableDisk)}/${size.format(host.disk)} GiB free`;
+}
 
 function text(element: HTMLElement, value: string) {
   if (element.textContent !== value) element.textContent = value;
@@ -36,7 +42,7 @@ function mountHosts() {
     <section class="settings-card" aria-labelledby="connected-hosts-title">
       <h3 id="connected-hosts-title">Connected hosts</h3>
       <p class="save-status" role="status">Checking for connected hosts…</p>
-      <ul class="provisioning-hosts" aria-live="polite" hidden></ul>
+      <ul class="provisioning-hosts" hidden></ul>
     </section>
     <section class="settings-card" aria-labelledby="register-host-title">
       <h3 id="register-host-title">Register a host</h3>
@@ -76,7 +82,10 @@ function mountHosts() {
       hosts = next;
       list.replaceChildren(...next.map(host => {
         const row = document.createElement('li');
-        row.textContent = `${host.id} (${host.busy ? 'busy' : 'available'})`;
+        const resources = document.createElement('span');
+        resources.className = 'provisioning-resources';
+        resources.textContent = hostResources(host);
+        row.append(`${host.id} (${host.busy ? 'busy' : 'available'})`, resources);
         return row;
       }));
     }
@@ -104,7 +113,18 @@ function mountProvisioning() {
         <h3 id="provisioning-title">New agent</h3>
         <label>Name<input name="name" maxlength="64" required autofocus></label>
         <label>Host<select name="host" disabled></select></label>
-        <p class="provisioning-host-status" role="status"></p>
+        <div class="provisioning-capacity">
+          <p class="provisioning-resources"></p>
+          <p class="provisioning-host-status" role="status"></p>
+        </div>
+        <details>
+          <summary>Advanced</summary>
+          <div class="provisioning-sizes">
+            <label>CPUs<input name="cpus" type="number" min="1" max="64" value="2" required></label>
+            <label>RAM (GiB)<input name="memory" type="number" min="1" max="512" value="3" required></label>
+            <label>Disk (GiB)<input name="disk" type="number" min="8" max="4096" value="24" required></label>
+          </div>
+        </details>
         <div class="provisioning-actions">
           <button type="button" class="secondary">Cancel</button>
           <button type="submit" disabled>Create</button>
@@ -120,9 +140,13 @@ function mountProvisioning() {
   const progressStatus = progress.querySelector<HTMLElement>('.save-status')!;
   const dialog = mount.querySelector('dialog')!;
   const form = dialog.querySelector('form')!;
-  const name = form.querySelector('input')!;
+  const name = form.querySelector<HTMLInputElement>('[name="name"]')!;
   const select = form.querySelector('select')!;
+  const details = form.querySelector('details')!;
+  const resources = form.querySelector<HTMLElement>('.provisioning-resources')!;
   const guide = form.querySelector<HTMLElement>('.provisioning-host-status')!;
+  const fields = [...form.querySelectorAll<HTMLInputElement>('input[type="number"]')];
+  const limits = fields.map(field => Number(field.max));
   const cancel = form.querySelector<HTMLButtonElement>('button[type="button"]')!;
   const create = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   enhanceSelect(select);
@@ -137,26 +161,39 @@ function mountProvisioning() {
   const focused = () => visible() ? history.state?.provisioning as Focus | undefined : undefined;
 
   function updateControls() {
-    const message = status.textContent || (!hosts ? 'Checking for online hosts…' : !hosts.length ? 'No hosts are online' : '');
-    text(guide, message || (!select.value ? 'All online hosts are busy' : ''));
+    const host = hosts?.find(host => host.id === select.value);
+    const capacity = host && [host.cpus, host.availableMemory, host.availableDisk];
+    fields.forEach((field, index) => {
+      field.max = String(capacity ? Math.min(limits[index], Math.floor(capacity[index])) : limits[index]);
+    });
+    const fits = fields.every(field => field.validity.valid);
+    const message = status.textContent || (!hosts ? 'Checking for online hosts…' : !hosts.length ? 'No hosts are online'
+      : !host ? 'All online hosts are busy' : host.busy ? 'This host is busy'
+      : fields.some(field => Number(field.max) < Number(field.min)) ? 'This host has too few free resources'
+      : !fits ? 'Check the CPU, RAM and disk sizes in Advanced' : '');
+    text(resources, host && !status.textContent ? hostResources(host) : '');
+    text(guide, message);
     open.disabled = submitting;
-    select.disabled = Boolean(message || !select.value);
-    create.disabled = select.disabled || !name.value.trim();
+    select.disabled = Boolean(status.textContent || !hosts?.some(host => !host.busy));
+    create.disabled = select.disabled || !host || host.busy || !name.value.trim() || !fits;
   }
 
   function showHosts(next: Host[]) {
-    if (JSON.stringify(next) === JSON.stringify(hosts)) return;
+    const previous = hosts;
+    const sameOptions = previous?.length === next.length && next.every((host, index) =>
+      host.id === previous[index].id && host.busy === previous[index].busy);
     hosts = next;
-    const available = next.filter(host => !host.busy);
+    if (sameOptions) return;
     const selected = select.value;
     const options = next.map(host => {
       const option = new Option(host.busy ? `${host.id} (busy)` : host.id, host.id);
       option.disabled = host.busy;
       return option;
     });
-    if (!available.length) options.unshift(new Option('No available hosts', ''));
+    const available = next.find(host => !host.busy);
+    if (!available) options.unshift(new Option('No available hosts', ''));
     select.replaceChildren(...options);
-    select.value = available.some(host => host.id === selected) ? selected : available[0]?.id ?? '';
+    select.value = next.some(host => host.id === selected && !host.busy) ? selected : available?.id ?? '';
     refreshSelect(select);
   }
 
@@ -286,16 +323,19 @@ function mountProvisioning() {
   });
   open.addEventListener('click', () => {
     name.value = '';
+    for (const field of fields) field.value = field.defaultValue;
+    details.open = false;
     updateControls();
     dialog.showModal();
     refresh();
   });
   cancel.addEventListener('click', () => dialog.close());
-  name.addEventListener('input', updateControls);
+  form.addEventListener('input', updateControls);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submitting || create.disabled) return;
-    const agent = { host: select.value, name: name.value.trim() };
+    const [cpus, memory, disk] = fields.map(field => field.valueAsNumber);
+    const agent = { host: select.value, name: name.value.trim(), cpus, memory, disk };
     const target = { ...agent, started: Date.now(), previousId: jobs.find(job => job.host === agent.host)?.id };
     submitting = true;
     request?.abort();
@@ -333,4 +373,215 @@ function mountProvisioning() {
     refresh();
   });
   return syncRoute;
+}
+
+type MachineAction = 'start' | 'stop' | 'restart' | 'delete';
+type Machine = {
+  host: string;
+  arch?: string;
+  status: 'running' | 'stopped' | 'unknown' | 'host-offline' | 'unmanaged';
+  cpus: number;
+  memory: number;
+  disk: number;
+  runner: 'offline' | 'idle' | 'running' | 'finished' | 'error';
+  busy: boolean;
+  action?: string;
+  error?: string;
+  name: string;
+};
+
+let selectMachine: ((id: string) => void) | undefined;
+
+export function setupMachine(section: HTMLElement, id: string) {
+  (selectMachine ??= mountMachine(section))(id);
+}
+
+function mountMachine(section: HTMLElement) {
+  section.setAttribute('aria-labelledby', 'machine-title');
+  section.innerHTML = `
+    <h3 id="machine-title">Virtual machine</h3>
+    <dl class="machine-details">
+      <div><dt>Host</dt><dd data-host></dd></div>
+      <div><dt>VM</dt><dd data-vm></dd></div>
+      <div><dt>Runner</dt><dd data-runner></dd></div>
+    </dl>
+    <p class="provisioning-resources"></p>
+    <div class="machine-actions">
+      <button type="button" class="secondary" value="start">Start</button>
+      <button type="button" class="secondary" value="stop">Stop</button>
+      <button type="button" class="secondary" value="restart">Restart</button>
+      <button type="button" class="secondary machine-delete" value="delete">Delete</button>
+    </div>
+    <p class="machine-status save-status" role="status"></p>
+    <dialog class="provisioning-dialog" aria-labelledby="delete-machine-title" aria-describedby="delete-machine-warning">
+      <form class="settings-card">
+        <h3 id="delete-machine-title">Delete agent</h3>
+        <p class="error" id="delete-machine-warning">This permanently deletes the VM, workspace, credentials and conversation history. No backup is made. Revoke external access separately</p>
+        <label>Type the agent name to confirm <strong></strong><input name="confirmation" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus></label>
+        <div class="provisioning-actions">
+          <button type="button" class="secondary">Cancel</button>
+          <button type="submit" class="secondary machine-delete" disabled>Delete permanently</button>
+        </div>
+      </form>
+    </dialog>`;
+  const host = section.querySelector<HTMLElement>('[data-host]')!;
+  const vm = section.querySelector<HTMLElement>('[data-vm]')!;
+  const runner = section.querySelector<HTMLElement>('[data-runner]')!;
+  const resources = section.querySelector<HTMLElement>('.provisioning-resources')!;
+  const status = section.querySelector<HTMLElement>('.machine-status')!;
+  const buttons = section.querySelectorAll<HTMLButtonElement>('.machine-actions button');
+  const dialog = section.querySelector('dialog')!;
+  const form = dialog.querySelector('form')!;
+  const name = form.querySelector('strong')!;
+  const confirmation = form.querySelector('input')!;
+  const cancel = form.querySelector<HTMLButtonElement>('button[type="button"]')!;
+  const remove = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const posting = new Map<string, MachineAction>();
+  let id = '';
+  let machine: Machine | undefined;
+  let request: AbortController | undefined;
+  let timer: number | undefined;
+  let loadError = '';
+  let commandError = '';
+
+  const path = () => '/api/machine/' + encodeURIComponent(id);
+  const visible = () => Boolean(id) && location.pathname === '/settings/agents' && !section.closest('[hidden]') && !history.state?.provisioning;
+  const working = () => machine?.busy || machine?.runner === 'running';
+  const label = (value: string) => value[0].toUpperCase() + value.slice(1);
+
+  function can(action: MachineAction) {
+    if (!machine || machine.action || posting.has(id) || working()) return false;
+    return machine.status === (action === 'start' || action === 'delete' ? 'stopped' : 'running');
+  }
+
+  function updateControls() {
+    const pending = posting.get(id);
+    const action = pending ?? machine?.action;
+    const error = !pending && (loadError || commandError || machine?.error);
+    text(status, error || (action ? `In progress: ${action}` : !machine ? 'Checking machine…'
+      : machine.busy ? 'Host is busy' : working() ? 'Agent is working'
+      : machine.status === 'running' && machine.runner === 'offline' ? 'Runner offline. Work may still be in progress' : ''));
+    status.toggleAttribute('data-error', Boolean(error));
+    for (const button of buttons) button.disabled = !can(button.value as MachineAction);
+    if (!dialog.open) return;
+    if (!can('delete')) dialog.close();
+    else {
+      text(name, machine!.name);
+      remove.disabled = confirmation.value !== machine!.name;
+    }
+  }
+
+  function showMachine(info?: Machine) {
+    text(host, info?.status === 'host-offline' ? `${info.host} (offline)` : info?.host || '—');
+    text(vm, info ? label(info.status === 'host-offline' ? 'unknown' : info.status) : '—');
+    text(runner, info?.runner === 'running' ? 'Working' : info ? label(info.runner) : '—');
+    text(resources, info?.cpus ? `${info.arch ? info.arch + ' · ' : ''}CPU: ${info.cpus} · RAM: ${size.format(info.memory)} GiB · Disk: ${size.format(info.disk)} GiB` : '—');
+  }
+
+  function stopRefresh() {
+    window.clearTimeout(timer);
+    request?.abort();
+    request = undefined;
+  }
+
+  async function refresh() {
+    if (!visible()) {
+      stopRefresh();
+      dialog.close();
+      return;
+    }
+    window.clearTimeout(timer);
+    if (request || posting.has(id)) return;
+    const controller = request = new AbortController();
+    const { signal } = controller;
+    try {
+      const response = await fetch(path(), { signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
+      if (signal.aborted || !visible()) return;
+      if (response.status === 404) {
+        location.replace('/settings/agents');
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const info: Machine = await response.json();
+      if (signal.aborted || !visible()) return;
+      loadError = '';
+      machine = info;
+      showMachine(info);
+      updateControls();
+    } catch {
+      if (signal.aborted || !visible()) return;
+      loadError = 'Could not load machine status';
+      machine = undefined;
+      updateControls();
+    } finally {
+      if (request === controller) {
+        request = undefined;
+        if (visible()) timer = window.setTimeout(refresh, 2_000);
+      }
+    }
+  }
+
+  async function send(action: MachineAction) {
+    if (!visible() || !can(action)) return;
+    if (action === 'delete' && confirmation.value !== machine!.name) return;
+    const target = id;
+    const body = action === 'delete' ? { action, confirmation: confirmation.value } : { action };
+    posting.set(target, action);
+    loadError = commandError = '';
+    stopRefresh();
+    dialog.close();
+    updateControls();
+    let error = '';
+    try {
+      const response = await fetch(path(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeout),
+      });
+      if (response.status !== 202) error = (await response.json()).error;
+    } catch {
+      error = `Could not ${action} agent`;
+    }
+    posting.delete(target);
+    if (target !== id) return;
+    commandError = error;
+    machine = undefined;
+    updateControls();
+    void refresh();
+  }
+
+  for (const button of buttons) button.addEventListener('click', () => {
+    const action = button.value as MachineAction;
+    if (action !== 'delete') void send(action);
+    else if (visible() && can('delete')) {
+      confirmation.value = '';
+      dialog.showModal();
+      updateControls();
+    }
+  });
+  confirmation.addEventListener('input', updateControls);
+  cancel.addEventListener('click', () => dialog.close());
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void send('delete');
+  });
+  window.addEventListener('popstate', () => void refresh());
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) void refresh();
+  });
+
+  return (next: string) => {
+    if (id !== next) {
+      stopRefresh();
+      dialog.close();
+      id = next;
+      section.hidden = !id;
+      machine = undefined;
+      loadError = commandError = '';
+      showMachine();
+      updateControls();
+    }
+    void refresh();
+  };
 }

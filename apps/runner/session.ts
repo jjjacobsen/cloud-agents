@@ -22,8 +22,10 @@ import {
   type ModelRef,
   type TranscriptView,
 } from '@earendil-works/pi-durable';
+import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
+import { makeCodemodeSandbox } from './codemode.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
 import type { ProviderInteraction } from './providers.ts';
 import { makeRunConfig } from './run-config.ts';
@@ -142,13 +144,14 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const runConfig = makeRunConfig(initialConfig, select);
   const registry = createRegistry();
   const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
+  const sandbox = modelConfig && makeCodemodeSandbox(workspace?.connection);
   let harness: Harness | undefined;
 
   async function closeHarness() {
     try {
       await harness?.close(context);
     } finally {
-      await workspace?.connection.close();
+      await Promise.all([sandbox?.close(), workspace?.connection.close()]);
     }
   }
 
@@ -163,7 +166,10 @@ export async function openSession(path: string, publish: (view: View) => void, m
         }),
       })],
     });
-    const extensions = [runConfig.extension, primary, ...(workspace ? [workspace.extension] : [])];
+    const extensions = [runConfig.extension, primary,
+      ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
+      ...(workspace ? [workspace.extension] : []),
+    ];
     for (const extension of extensions) registry.install(extension);
     harness = await Harness.open(await openNodeSqliteStorage(path), {
       models,
