@@ -26,7 +26,9 @@ From an admin browser, open **Settings → Agents → New agent**, enter a name,
 
 ## Guest tools
 
-Each VM includes mise, Node, Git, SSH, GitHub CLI, Cloudflare `cf`, Vercel, Supabase, Google Workspace `gws`, Google Cloud, Clerk, Resend, Turso, yt-dlp, FFmpeg and headless Chromium with `agent-browser`. Provisioning installs the tools without personal credentials. See [CLI versions](../images/base/install-tools.sh) and [browser setup](../images/base/install-browser.sh)
+Each VM includes mise, Node, Git, SSH, GitHub CLI, Cloudflare `cf`, Vercel, Supabase, Google Workspace `gws`, Google Cloud, Clerk, Resend, Turso, yt-dlp, FFmpeg, Obsidian Headless (`ob`) and headless Chromium with `agent-browser`. Provisioning installs the tools without personal credentials. See [CLI versions](../images/base/install-tools.sh) and [browser setup](../images/base/install-browser.sh)
+
+Obsidian is not connected by default. To use [Obsidian Sync](https://obsidian.md/help/sync/headless), configure `ob` as the VM's `agent` user. Only connect vaults that all users of this agent may access
 
 The browser profile persists in the VM. All users and workers with access to the agent can use its signed-in sessions. Backups include those sessions. Use one browser worker at a time
 

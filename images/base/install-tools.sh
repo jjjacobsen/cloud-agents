@@ -37,3 +37,4 @@ install_tool 'github:resend/resend-cli[asset_pattern=resend-linux-arm64.tar.gz]@
 install_tool turso@1.0.34 turso
 install_tool 'github:yt-dlp/yt-dlp[asset_pattern=yt-dlp_linux_aarch64,bin=yt-dlp]@2026.12.12' yt-dlp
 install_tool conda:ffmpeg@9.1.0 ffmpeg ffprobe
+install_tool 'npm:obsidian-headless[allow_builds=better-sqlite3]@0.0.14' ob
