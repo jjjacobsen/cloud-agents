@@ -245,7 +245,7 @@ function placeholder(label: string) {
 
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
 
-export function modelFields(form: HTMLFormElement, agent: Settings['agents'][number]) {
+export function modelFields(form: HTMLFormElement, agent: Settings['agents'][number], onCatalogChange: (form: HTMLFormElement) => void) {
   let catalog = agent.catalog;
   if (!catalog) return;
   let primary = agent.orchestrator;
@@ -392,14 +392,28 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   onChange(worker, choice => { secondary = choice; });
   renderImage();
   renderModels();
+  savedModels.set(form, { ...modelChoices(new FormData(form)), image: agent.image ?? null });
   if (catalog.providers.length) form.append(providerLogin(agent.id, catalog, next => {
+    const saved = savedModels.get(form)!;
+    const textChanged = textChoicesChanged(modelChoices(new FormData(form)), saved);
     catalog = next;
     renderImage();
     renderModels();
+    if (!textChanged) {
+      const { orchestrator, worker } = modelChoices(new FormData(form));
+      if (orchestrator) Object.assign(saved, { orchestrator, worker });
+    }
+    onCatalogChange(form);
   }));
 }
 
-export function modelChoices(data: FormData) {
+type ModelChoices = {
+  orchestrator?: ModelChoice;
+  worker?: ModelChoice;
+  image?: Settings['agents'][number]['image'] | null;
+};
+
+export function modelChoices(data: FormData): ModelChoices {
   const provider = data.get('imageProvider');
   const modelId = data.get('image');
   const image = provider === '' ? { image: null } : provider && modelId ? { image: { provider: String(provider), modelId: String(modelId) } } : {};
@@ -411,6 +425,30 @@ export function modelChoices(data: FormData) {
     thinking: String(data.get(`${role}Thinking`) ?? ''),
   });
   return { ...image, orchestrator: choice('orchestrator'), worker: choice('worker') };
+}
+
+const savedModels = new WeakMap<HTMLFormElement, ModelChoices>();
+
+function textChoicesChanged(choices: ModelChoices, saved: ModelChoices) {
+  return choices.orchestrator !== undefined && (
+    JSON.stringify(choices.orchestrator) !== JSON.stringify(saved.orchestrator) ||
+    JSON.stringify(choices.worker) !== JSON.stringify(saved.worker)
+  );
+}
+
+export function modelChoicesChanged(form: HTMLFormElement) {
+  const saved = savedModels.get(form);
+  if (!saved) return false;
+  const choices = modelChoices(new FormData(form));
+  const { image } = choices;
+  return textChoicesChanged(choices, saved) || (image !== undefined && (
+    image?.provider !== saved.image?.provider || image?.modelId !== saved.image?.modelId
+  ));
+}
+
+export function saveModelChoices(form: HTMLFormElement, choices: ModelChoices) {
+  const saved = savedModels.get(form);
+  if (saved) Object.assign(saved, choices);
 }
 
 function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catalog: ModelCatalog) => void) {

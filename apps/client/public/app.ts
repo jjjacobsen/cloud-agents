@@ -1,4 +1,4 @@
-import { enhanceSelect, refreshSelect, modelChoices, modelFields } from './controls.ts';
+import { enhanceSelect, refreshSelect, modelChoices, modelChoicesChanged, modelFields, saveModelChoices } from './controls.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
 import { setupBackups } from './backups.ts';
@@ -185,6 +185,20 @@ function updateDraftImages() {
   updateSend();
 }
 
+let toolOutputId = 0;
+let toolLayoutWidth = 0;
+
+function updateToolToggle(text: HTMLElement) {
+  const toggle = text.parentElement!.querySelector<HTMLButtonElement>('.tool-toggle')!;
+  toggle.hidden = text.hidden || text.scrollHeight <= Math.round(2 * parseFloat(getComputedStyle(text).lineHeight));
+}
+
+new ResizeObserver(([entry]) => {
+  if (entry.contentRect.width === toolLayoutWidth) return;
+  toolLayoutWidth = entry.contentRect.width;
+  messages.querySelectorAll<HTMLElement>('.tool-preview:not([hidden])').forEach(updateToolToggle);
+}).observe(messages);
+
 function renderMessage(message: Message) {
   const row = document.createElement('article');
   const avatar = document.createElement('span');
@@ -196,9 +210,24 @@ function renderMessage(message: Message) {
   avatar.setAttribute('aria-hidden', 'true');
   avatar.textContent = { user: 'D', assistant: selected!.name.charAt(0).toUpperCase(), tool: '›_' }[message.role];
   heading.textContent = { user: message.author ?? 'Device', assistant: selected!.name, tool: '' }[message.role];
-  text.className = { user: 'message-text', assistant: 'message-text markdown', tool: 'message-text tool-output' }[message.role];
+  text.className = { user: 'message-text', assistant: 'message-text markdown', tool: 'message-text tool-preview' }[message.role];
   content.className = 'message-content';
-  content.append(heading, text);
+  if (message.role === 'tool') {
+    const header = document.createElement('div');
+    const toggle = document.createElement('button');
+    header.className = 'tool-header';
+    text.id = `tool-output-${++toolOutputId}`;
+    toggle.className = 'tool-toggle';
+    toggle.type = 'button';
+    toggle.hidden = true;
+    toggle.setAttribute('aria-controls', text.id);
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.addEventListener('click', () => {
+      toggle.setAttribute('aria-expanded', String(text.classList.toggle('expanded')));
+    });
+    header.append(heading, toggle);
+    content.append(header, text);
+  } else content.append(heading, text);
   row.append(avatar, content);
   return row;
 }
@@ -227,18 +256,22 @@ function updateMessage(row: Element, message: Message, previous?: Message) {
   }
   const info = message.activity;
   const previousInfo = previous?.activity;
-  const heading = row.querySelector('h2')!;
+  const header = row.querySelector<HTMLElement>('.tool-header')!;
   const details = row.querySelector<HTMLElement>('.activity');
   row.classList.toggle('worker', Boolean(info));
-  heading.hidden = Boolean(info);
+  header.hidden = Boolean(info);
   if (!info) {
     if (message.text !== previous?.text || previousInfo) {
       const newline = message.text.indexOf('\n');
       const title = newline === -1 ? message.text : message.text.slice(0, newline);
-      heading.textContent = title.replace(/:$/, '');
-      text.textContent = newline === -1 ? '' : message.text.slice(newline + 1);
+      const name = title.split(':', 1)[0];
+      header.querySelector('h2')!.textContent = title.replace(/:$/, '');
+      header.querySelector('.tool-toggle')!.setAttribute('aria-label', `Toggle ${name} output`);
+      const output = newline === -1 ? '' : message.text.slice(newline + 1);
+      text.textContent = output.replace(/^<harness>\r?\n(\[(?:info|warn|error)\][\s\S]*?)\r?\n<\/harness>$/gm, '$1');
+      text.hidden = !text.textContent.trim();
+      queueMicrotask(() => updateToolToggle(text));
     }
-    text.hidden = !text.textContent;
     details?.remove();
     return;
   }
@@ -660,6 +693,24 @@ function clearSettings() {
   preview.querySelectorAll('p').forEach(text => { text.textContent = ''; });
 }
 
+function settingsSaveButton(form: HTMLFormElement) {
+  return form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+}
+
+function updateSettingsSave(form: HTMLFormElement) {
+  const name = form.querySelector<HTMLInputElement>('input[name="name"]');
+  const instructions = form.querySelector('textarea')!;
+  const changed = (name && name.value.trim() !== name.defaultValue) ||
+    instructions.value !== instructions.defaultValue || modelChoicesChanged(form);
+  settingsSaveButton(form).disabled = savingSettings || !changed;
+}
+
+function setSettingsInstructions(form: HTMLFormElement, value: string) {
+  const instructions = form.querySelector('textarea')!;
+  instructions.value = value;
+  instructions.defaultValue = instructions.value;
+}
+
 function showEditor(fromRoute = false) {
   const url = new URL(location.href);
   const requested = url.searchParams.get('agent');
@@ -680,7 +731,8 @@ function showEditor(fromRoute = false) {
     if (!editor.hidden) {
       existing = true;
       const agent = settings!.agents.find(entry => entry.id === id)!;
-      if (agent.catalog && !form.querySelector('.model-roles')) modelFields(form, agent);
+      if (agent.catalog && !form.querySelector('.model-roles')) modelFields(form, agent, updateSettingsSave);
+      updateSettingsSave(form);
       if (agent.catalog) editor.querySelector<HTMLButtonElement>('.workspace-retry:not([hidden])')?.click();
     }
   }
@@ -690,9 +742,11 @@ function showEditor(fromRoute = false) {
   const editor = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLElement;
   const form = editor.querySelector('form')!;
   form.dataset.id = id;
-  form.querySelector('input')!.value = agent.name;
-  modelFields(form, agent);
-  form.querySelector('textarea')!.value = agent.instructions;
+  const name = form.querySelector('input')!;
+  name.value = name.defaultValue = agent.name;
+  modelFields(form, agent, updateSettingsSave);
+  setSettingsInstructions(form, agent.instructions);
+  updateSettingsSave(form);
   form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
   agentEditors.append(editor);
   setupEnvironment(editor.querySelector<HTMLElement>('.environment-settings')!, id);
@@ -790,7 +844,8 @@ async function loadSettings(device: Device) {
     if (currentDevice !== device) return;
     const requested = new URLSearchParams(location.search).get('agent') ?? (settings ? editorSelect.value : selected?.id);
     if (!settings) {
-      globalForm.querySelector('textarea')!.value = next.global;
+      setSettingsInstructions(globalForm, next.global);
+      updateSettingsSave(globalForm);
       globalForm.querySelector('.save-status')!.textContent = '';
       globalForm.hidden = false;
     }
@@ -893,11 +948,17 @@ async function loadDevices(profile: Device) {
   }
 }
 
-settingsPage.addEventListener('input', event => {
-  const form = (event.target as HTMLElement).closest<HTMLFormElement>('form[data-scope]');
+function settingsEdited(event: Event) {
+  const field = event.target as HTMLInputElement;
+  if (!field.name || (event.type === 'change') !== (field instanceof HTMLSelectElement)) return;
+  const form = field.closest<HTMLFormElement>('form[data-scope]');
   if (!form) return;
   form.querySelector('.save-status')!.textContent = '';
-});
+  updateSettingsSave(form);
+}
+
+settingsPage.addEventListener('input', settingsEdited);
+settingsPage.addEventListener('change', settingsEdited);
 
 settingsPage.addEventListener('submit', async event => {
   const form = event.target as HTMLFormElement;
@@ -905,11 +966,12 @@ settingsPage.addEventListener('submit', async event => {
   if (!scope) return;
   event.preventDefault();
   const device = currentDevice;
-  if (!device?.admin || savingSettings) return;
+  if (!device?.admin || savingSettings || settingsSaveButton(form).disabled) return;
   const data = new FormData(form);
   const instructions = data.get('instructions');
+  const choices = modelChoices(data);
   const body = scope === 'global' ? { scope, instructions }
-    : { scope, id, instructions, name: data.get('name'), ...modelChoices(data) };
+    : { scope, id, instructions, name: data.get('name'), ...choices };
   const buttons = settingsPage.querySelectorAll<HTMLButtonElement>('form[data-scope] button:enabled');
   const fields = form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input:enabled, textarea:enabled, select:enabled');
   const status = form.querySelector('.save-status')!;
@@ -923,10 +985,15 @@ settingsPage.addEventListener('submit', async event => {
     settings = next;
     if (scope === 'agent') {
       const agent = next.agents.find(entry => entry.id === id)!;
-      form.querySelector('input')!.value = agent.name;
+      const name = form.querySelector('input')!;
+      name.value = name.defaultValue = agent.name;
+      setSettingsInstructions(form, agent.instructions);
+      saveModelChoices(form, choices);
       const option = Array.from(editorSelect.options).find(item => item.value === id)!;
       option.text = agent.name;
       refreshSelect(editorSelect);
+    } else {
+      setSettingsInstructions(form, next.global);
     }
     status.textContent = 'Saved';
   } catch (error) {
@@ -937,6 +1004,7 @@ settingsPage.addEventListener('submit', async event => {
     if (currentDevice === device) {
       for (const field of [...buttons, ...fields]) field.disabled = false;
       savingSettings = false;
+      for (const form of settingsPage.querySelectorAll<HTMLFormElement>('form[data-scope]')) updateSettingsSave(form);
     }
   }
 });
@@ -997,9 +1065,35 @@ prompt.addEventListener('input', () => {
   saveOutbox();
   updateSend();
 });
-prompt.addEventListener('paste', async event => {
+function canFocusPrompt(event: Event) {
+  const target = event.target;
+  return !event.defaultPrevented && !conversation.hidden && !prompt.disabled && !voiceBusy &&
+    target instanceof HTMLElement && !target.isContentEditable &&
+    !target.closest('input, textarea, select, [role="textbox"]') &&
+    !document.querySelector('dialog[open], :popover-open, .picker-menu:not([hidden])');
+}
+
+document.addEventListener('keydown', event => {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) return;
+  if (event.key === ' ' && (event.target as HTMLElement).closest('button, a, summary, [role="button"]')) return;
+  if (canFocusPrompt(event)) prompt.focus({ preventScroll: true });
+});
+
+document.addEventListener('paste', async event => {
   if (!event.clipboardData || !selected) return;
   const files = clipboardImages(event.clipboardData);
+  if (event.target !== prompt) {
+    if (!canFocusPrompt(event)) return;
+    const text = event.clipboardData.getData('text/plain');
+    if (!files.length && !text) return;
+    event.preventDefault();
+    prompt.focus({ preventScroll: true });
+    if (!files.length) {
+      prompt.setRangeText(text, prompt.selectionStart, prompt.selectionEnd, 'end');
+      prompt.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+  }
   if (!files.length) return;
   event.preventDefault();
   const agent = selected;
