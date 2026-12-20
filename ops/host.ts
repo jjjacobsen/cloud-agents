@@ -35,8 +35,8 @@ const GiB = 2 ** 30;
 
 type State = { type: 'state'; id: string; status: 'creating' | 'ready' | 'failed' };
 type Vm = { id: string; version: string; arch: string; status: 'running' | 'stopped' | 'unknown'; cpus: number; memory: number; disk: number };
-type Inventory = { type: 'inventory'; version: string; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
-type Action = 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore';
+type Inventory = { android?: { name: string; serial: string; assigned?: string; ready: boolean }; type: 'inventory'; version: string; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
+type Action = 'attach-android' | 'detach-android' | 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore';
 type Resize = { action: 'resize'; cpus: unknown; memory: unknown; disk: unknown };
 type Manage = { id: string; requestId: string } & ({ action: Action } | Resize);
 class ActionError extends Error {}
@@ -88,6 +88,22 @@ async function filesystem(path: string): Promise<StatsFs> {
   }
 }
 
+const androidDir = join(home, '.local/share/cloud-agents/android');
+const androidPlist = join(agents, 'local.cloud-agents.android.plist');
+
+async function androidInventory() {
+  const files: string[] = await readdir(androidDir).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  if (!files.includes('cli')) return;
+  const assigned = (await readdir(agents)).includes('local.cloud-agents.android.plist')
+    ? (await run('/usr/bin/plutil', ['-extract', 'ProgramArguments.3', 'raw', androidPlist])).trim() : undefined;
+  const ready = Boolean(assigned && files.includes('ready') &&
+    await run('/bin/launchctl', ['print', domain + '/local.cloud-agents.android']).then(info => info.includes('state = running'), () => false));
+  return { name: 'mobile-test', serial: 'emulator-5560', assigned, ready };
+}
+
 async function collectInventory(): Promise<Inventory> {
   const [hardware, pressure, storage, vms] = await Promise.all([
     run('/usr/sbin/sysctl', ['-n', 'hw.logicalcpu', 'hw.memsize']),
@@ -100,7 +116,7 @@ async function collectInventory(): Promise<Inventory> {
   const free = Number(pressure.match(/^System-wide memory free percentage: (\d+)%$/m)?.[1]);
   if (!(cpus > 0 && memory > 0 && free >= 0 && free <= 100)) throw new Error('Could not read host resources');
   return {
-    type: 'inventory', version, cpus, memory, availableMemory: memory * free / 100,
+    type: 'inventory', android: await androidInventory(), version, cpus, memory, availableMemory: memory * free / 100,
     disk: storage.blocks * storage.bsize / GiB, availableDisk: storage.bavail * storage.bsize / GiB, vms,
   };
 }
@@ -400,7 +416,16 @@ async function manage(request: Manage) {
   } else {
     busy = true;
     try {
-      if (action === 'restore') await restore(id, requestId);
+      const android = await androidInventory();
+      if ((action === 'delete' || action === 'restore') && android?.assigned === id) throw new ActionError('Detach Android first');
+      if (action === 'attach-android' || action === 'detach-android') {
+        const attach = action === 'attach-android';
+        if (!android || (attach ? android.assigned || await vmStatus(id) !== 'running' : android.assigned !== id)) {
+          throw new ActionError('Check the Android assignment and VM status');
+        }
+        await step('Could not change Android access', '/bin/bash', join(dirname(enableScript), 'android.sh'), action, id);
+        await freshInventory();
+      } else if (action === 'restore') await restore(id, requestId);
       else {
         const expected = action === 'resize' ? await resize(request) : await applyAction(request);
         const { vms } = await freshInventory().catch(() => { throw new ActionError('Could not refresh host inventory'); });
@@ -489,7 +514,7 @@ function receive(data: unknown) {
   } else if (type === 'manage' && typeof requestId === 'string' && uuid.test(requestId)) {
     if (action === 'resize' && fields === 7) void manage({ id, action, requestId, cpus, memory, disk });
     else if (fields === 4 &&
-        (action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore')) {
+        (action === 'attach-android' || action === 'detach-android' || action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore')) {
       void manage({ id, action, requestId });
     }
   }

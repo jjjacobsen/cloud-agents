@@ -8,7 +8,8 @@ import { backupMetadata, restoreAgent, machineRecord, provisionJobs, rememberMac
 type Size = { cpus: number; memory: number; disk: number };
 type Vm = Size & { version: string; id: string; arch: string; status: 'running' | 'stopped' | 'unknown' };
 type Capacity = Size & { availableMemory: number; availableDisk: number };
-type Inventory = Capacity & { version: string; vms: Vm[] };
+type Android = { name: string; serial: string; assigned?: string; ready: boolean };
+type Inventory = Capacity & { version: string; vms: Vm[]; android?: Android };
 type Operation = { id: string; requestId: string; action: string; restore?: BackupMetadata };
 type Progress = { id: string; name: string; action: 'backup' | 'restore' | 'start'; done?: boolean; error?: string };
 const progress = new Map<string, Progress>();
@@ -129,6 +130,7 @@ function restoreInfo(data: BackupMetadata, lookup: Lookup) {
   if (!inventory) reason = 'Original host offline';
   else if (record && record.host !== host) reason = 'Host does not match this agent';
   else if (busy(host) || managing(id)) reason = 'Host busy';
+  else if (inventory.android?.assigned === id) reason = 'Detach the Android device first';
   else if (vm && vm.status !== 'stopped' || current && current.runner !== 'offline') reason = 'Stop the VM first';
   else if (settings().agents.some(agent => agent.id !== id && slugFor(agent.name) === slugFor(name))) reason = 'Agent name already in use';
   return { existing, canRestore: !reason, reason };
@@ -168,13 +170,26 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
   if (!command) return {
     host: owner, name, status, arch: vm?.arch, runner: working ? 'running' : agent.status,
     cpus: record?.cpus ?? 0, memory: record?.memory ?? 0, disk: record?.disk ?? 0,
-    capacity: inventory && hostCapacity(inventory), busy: busy(owner), action, error: errors.get(id),
+    capacity: inventory && hostCapacity(inventory), android: inventory?.android, busy: busy(owner), action, error: errors.get(id),
     backupComplete: progress.get(id)?.action === 'backup' && progress.get(id)?.done,
   };
   if (!host || !inventory || !vm) throw new Error('No connected host manages this VM');
   if (busy(owner)) throw new Error('Host busy');
   if (working || agent.status === 'running') throw new Error('Wait for the agent to finish');
   const operation = command.action;
+  const android = inventory.android;
+  if (operation === 'attach-android' || operation === 'detach-android') {
+    if (!android) throw new Error('This host has no Android device');
+    if (operation === 'attach-android') {
+      if (android.assigned) throw new Error('The Android device is already assigned');
+      if (status !== 'running' || (agent.status !== 'idle' && agent.status !== 'finished')) {
+        throw new Error('Start the VM and wait for the agent to be idle');
+      }
+      if (command.confirmation !== true) throw new Error('Confirm Android device access first');
+    } else if (android.assigned !== id) throw new Error('The Android device is not assigned to this agent');
+    run(host, id, operation);
+    return { ok: true };
+  }
   if (operation === 'backup') {
     if (!(status === 'stopped' && agent.status === 'offline') &&
         !(status === 'running' && (agent.status === 'idle' || agent.status === 'finished'))) {
@@ -200,7 +215,10 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
   if (status !== (stopped ? 'stopped' : 'running') || (stopped && agent.status !== 'offline')) {
     throw new Error(stopped ? 'The VM must be stopped' : 'The VM must be running');
   }
-  if (operation === 'delete' && command.confirmation !== name) throw new Error('Enter the exact agent name');
+  if (operation === 'delete') {
+    if (android?.assigned === id) throw new Error('Detach the Android device first');
+    if (command.confirmation !== name) throw new Error('Enter the exact agent name');
+  }
   run(host, id, operation);
   return { ok: true };
 }
@@ -225,6 +243,9 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
     if (message?.type === 'inventory') {
       if (!Array.isArray(message.vms) || ![message.cpus, message.memory, message.disk, message.availableMemory, message.availableDisk].every(Number.isFinite)) return socket.close(1007);
       const inventory: Inventory = message;
+      const { android } = inventory;
+      if (android !== undefined && (!android || typeof android.name !== 'string' || typeof android.serial !== 'string' ||
+          typeof android.ready !== 'boolean' || (android.assigned !== undefined && typeof android.assigned !== 'string'))) return socket.close(1007);
       for (const vm of inventory.vms) {
         if (!vm || typeof vm.id !== 'string' || ![vm.cpus, vm.memory, vm.disk].every(Number.isFinite)) return socket.close(1007);
         rememberMachine(id, vm);

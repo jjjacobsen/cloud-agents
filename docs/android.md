@@ -1,79 +1,41 @@
-# One-off Android tests for a Flutter agent
+# Android testing
 
-Get approval for one project revision, one agent guest and one test run. Use a dedicated Apple silicon Mac worker to build the APK and run a headless ARM64 Android Virtual Device (AVD). Use a separate non-root build account or an isolated worker. Keep personal data, production credentials and devices off the worker. Give the guest no Mac login, shell, file share or ADB access
+One Mac can share one persistent headless Android emulator with one managed agent at a time. Anyone who can prompt that agent can use the device. Use only trusted APKs and synthetic accounts. Detaching does not erase apps, files or sign-ins. Do not share the emulator between different trust groups
 
-## Build and boot on the Mac
+## Enable on a registered Mac
 
-Use the project's pinned Flutter, JDK and Android SDK versions. Use the same `agent-device` version on the Mac and in the guest
-
-1. On the project machine, export the approved full commit ID with `git archive --format=tar "$REVISION" > "$INPUT_TAR"`. Supply any pinned submodule or other build inputs separately. Transfer the inputs through an approved private channel. Extract them in a disposable directory on the Mac. Do not clone or mount the project checkout there
-2. In the extracted Flutter project, run the project's Android debug build task. For a standard Flutter app, run `flutter build apk --debug`. The APK is `build/app/outputs/flutter-apk/app-debug.apk`. Do not use production signing keys or data
-3. Create a fresh AVD named `mobile-test` with `avdmanager` and an installed `arm64-v8a` image at the project's test API level. Start it in a separate terminal:
-
-   ```sh
-   emulator -avd mobile-test -no-window -no-audio -no-snapshot -port 5560
-   ```
-
-4. On the Mac, confirm that `adb -s emulator-5560 emu avd name` reports `mobile-test` and `adb -s emulator-5560 shell getprop sys.boot_completed` returns `1`. Then install the approved APK:
-
-   ```sh
-   adb -s emulator-5560 install build/app/outputs/flutter-apk/app-debug.apk
-   ```
-
-## Expose only this AVD to the guest
-
-The Mac operator saves this [daemon policy](https://agent-device.dev/docs/remote-proxy#restrict-what-clients-can-do) outside the build directory, where the guest cannot change it. Use the running ADB serial, not the AVD name. The client's `--serial` selects a device. The server policy enforces which device the client can use
-
-```json
-{
-  "version": 1,
-  "devices": { "allow": [{ "serial": "emulator-5560" }] },
-  "commands": { "allow": ["devices", "open", "snapshot", "screenshot", "press", "fill", "scroll", "wait", "close"] },
-  "capabilities": { "deny": ["device-shutdown"] }
-}
-```
-
-On the Mac, set `POLICY` to the absolute path of that file and `DEVICE_STATE` to a fresh private directory. Start the [proxy](https://agent-device.dev/docs/remote-proxy) in the foreground:
+Use the Lima owner's account. The Mac needs mise, Node 24, `java@temurin-17`, `android-sdk@22.0`, platform tools, the emulator, `system-images;android-36;google_apis;arm64-v8a` and `agent-device` 0.21.36 available through mise. Reserve ports 5560, 5561 and 14310. Run from the installed host release:
 
 ```sh
-AGENT_DEVICE_DAEMON_POLICY="$POLICY" \
-  agent-device proxy --host 127.0.0.1 --port 14310 --state-dir "$DEVICE_STATE"
+cd ~/.local/share/cloud-agents/host/current
+bash ops/android.sh setup
 ```
 
-From the Mac, use a private reverse SSH forward to the one approved guest. Use a trusted guest host key and a dedicated guest SSH account restricted to remote forwarding at `127.0.0.1:14310`, with no login sessions. Keep `GatewayPorts no` on the guest:
+In **Settings → Agents → Virtual machine**, select **Attach device** on an idle running VM. This installs the matching guest CLI through mise. Wait for **Connected**. The Mac starts `mobile-test`, checks its identity and boot status, and forwards the [restricted proxy](https://agent-device.dev/docs/remote-proxy) to guest loopback through SSH. The guest gets a temporary token under `/run`, not Mac shell or ADB access. No public listener is needed
+
+Use **Detach device** before deleting or restoring the VM. Duplicates do not inherit access. VM backups do not include emulator data. If the connection stays pending, check `launchctl print gui/$(id -u)/local.cloud-agents.android`, the installed CLI version and port availability on the Mac
+
+## Test an APK
+
+Give the agent an approved ARM64 or universal test APK, its application ID, the revision and the expected result. Use a CI artifact or a private transfer. One worker operates the device at a time. Example guest commands:
 
 ```sh
-ssh -aNT -S none -o BatchMode=yes -o ExitOnForwardFailure=yes \
-  -R 127.0.0.1:14310:127.0.0.1:14310 forwarder@android-guest.example.test
-```
-
-In the guest, run `ss -ltn 'sport = :14310'`. Give the agent access only if the listener binds to `127.0.0.1:14310` and not to a network interface. Do not use a public tunnel or forward ADB, emulator ports or any other Mac service
-
-## Test and close
-
-Supply the proxy's generated token as `AGENT_DEVICE_DAEMON_AUTH_TOKEN` in the guest test process through an approved secret channel. Keep it out of commands, history, files and logs. Use a named session for all guest commands:
-
-```sh
-export AGENT_DEVICE_SESSION=android-smoke
-agent-device connect proxy --daemon-base-url http://127.0.0.1:14310/agent-device
-agent-device devices --platform android
-```
-
-Stop if the result does not show exactly the approved running serial. Open the test app by its Android application ID and check an expected screen. Use only synthetic test data:
-
-```sh
-agent-device open com.example.mobile --platform android --serial emulator-5560
-agent-device wait text 'Welcome'
+agent-device devices --json
+agent-device install ./app.apk
+agent-device open com.example.mobile
 agent-device snapshot -i
+agent-device record start ./flow.mp4
+agent-device press @e1
+agent-device wait text 'Welcome'
+agent-device screenshot ./welcome.png
+agent-device record stop
 agent-device close
-agent-device disconnect
-unset AGENT_DEVICE_DAEMON_AUTH_TOKEN
 ```
 
-Run Flutter `integration_test` suites on the Mac worker with the project's test task and explicit emulator serial. The UI proxy does not carry ADB traffic
+Use current snapshot references. Captures download to the guest. Inspect results and keep evidence out of Git. The emulator's `10.0.2.2` refers to the Mac, not the VM
 
-After the run, stop the SSH forward and proxy. Stop the dedicated daemon with `agent-device daemon stop --state-dir "$DEVICE_STATE"`. Stop the AVD on the Mac. Discard the disposable AVD, build inputs and outputs. Keep only approved test results outside the repository
+## Optional Flutter build
 
-## Keep iOS separate
+The proxy does not build code or run Flutter integration tests. A trusted operator can build a reviewed commit with `git archive --format=tar REVISION > input.tar` and privately transfer the archive to a separate non-root Mac build account with Flutter 3.47.2 stable. Run `bash ops/build-android.sh input.tar apps/mobile output.apk`. Use `.` for a root app. Extra arguments go to `flutter build apk --debug`
 
-Use a separate approved Xcode and iOS Simulator workflow with a simulator `.app`, not the Android APK or a device `.ipa`. Use a separate device policy, proxy token and tunnel if remote iOS control is approved. Do not give the Android worker access to iOS signing keys
+The build runs project code and can fetch dependencies. A temporary directory is not a sandbox. Do not expose this script to guests or supply production secrets. Keep iOS signing and Simulator `.app` builds separate

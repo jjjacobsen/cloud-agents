@@ -33,6 +33,8 @@
 .machine-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: 6px 12px; margin: 0; }
 .machine-details dt { color: var(--muted); font-size: 13px; }
 .machine-details dd { margin: 0; overflow-wrap: anywhere; }
+.machine-android { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.machine-android button { min-height: 32px; }
 .machine-ssh { display: grid; gap: 6px; min-width: 0; }
 .machine-ssh h4 { margin: 0; font-size: 14px; }
 .machine-ssh code { font-family: var(--mono); overflow-wrap: anywhere; }

@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "devices": { "allow": [{ "serial": "emulator-5560" }] },
+  "commands": { "allow": ["devices", "install", "open", "snapshot", "screenshot", "press", "fill", "scroll", "wait", "record", "close"] },
+  "capabilities": { "deny": ["device-shutdown"] }
+}

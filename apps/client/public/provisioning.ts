@@ -390,12 +390,13 @@ function mountProvisioning() {
   return { refresh: syncRoute, submit };
 }
 
-type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'resize' | 'duplicate' | 'delete';
+type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'resize' | 'duplicate' | 'delete' | 'attach-android' | 'detach-android';
 type Machine = Sizes & {
   host: string;
   arch?: string;
   status: 'running' | 'stopped' | 'unknown' | 'host-offline' | 'unmanaged';
   capacity?: Capacity;
+  android?: { name: string; serial: string; assigned?: string; ready: boolean };
   runner: 'offline' | 'idle' | 'running' | 'finished' | 'error';
   busy: boolean;
   action?: string;
@@ -431,6 +432,10 @@ function mountMachine(section: HTMLElement) {
     </div>
     <p class="provisioning-resources"><span id="backup-machine-note" hidden>A running VM stops and restarts automatically during backup. </span><a href="/settings/backups">View backups</a></p>
     <p class="machine-status save-status" role="status"></p>
+    <div class="machine-android" hidden>
+      <p id="machine-android-status" class="provisioning-resources" role="status"></p>
+      <button type="button" class="secondary" aria-describedby="machine-android-status"></button>
+    </div>
     <section class="machine-ssh" aria-labelledby="machine-ssh-title" hidden>
       <h4 id="machine-ssh-title">Administrator SSH</h4>
       <p class="provisioning-resources">Run on <strong></strong> as the Lima owner, the Mac user account that manages this VM. The SSH login has sudo access in the VM</p>
@@ -475,7 +480,10 @@ function mountMachine(section: HTMLElement) {
   const runner = section.querySelector<HTMLElement>('[data-runner]')!;
   const resources = section.querySelector<HTMLElement>('.provisioning-resources')!;
   const status = section.querySelector<HTMLElement>('.machine-status')!;
-  const buttons = section.querySelectorAll<HTMLButtonElement>('.machine-actions button');
+  const buttons = section.querySelectorAll<HTMLButtonElement>('.machine-actions button, .machine-android button');
+  const androidRow = section.querySelector<HTMLElement>('.machine-android')!;
+  const androidStatus = androidRow.querySelector('p')!;
+  const androidButton = androidRow.querySelector('button')!;
   const ssh = section.querySelector<HTMLElement>('.machine-ssh')!;
   const command = ssh.querySelector('code')!;
   setupCopy(ssh.querySelector('button')!, () => command.textContent);
@@ -511,6 +519,11 @@ function mountMachine(section: HTMLElement) {
 
   function can(action: MachineAction) {
     if (!machine || machine.action || posting.has(id) || working()) return false;
+    const android = machine.android;
+    if (action === 'attach-android') return Boolean(android && !android.assigned) && machine.status === 'running' &&
+      (machine.runner === 'idle' || machine.runner === 'finished');
+    if (action === 'detach-android') return android?.assigned === id;
+    if (action === 'delete' && android?.assigned === id) return false;
     if (action === 'backup') return machine.status === 'stopped' ||
       (machine.status === 'running' && (machine.runner === 'idle' || machine.runner === 'finished'));
     if (action === 'resize' || action === 'duplicate') return machine.status === 'stopped' && machine.runner === 'offline' && Boolean(machine.capacity);
@@ -548,12 +561,21 @@ function mountMachine(section: HTMLElement) {
     const pending = posting.get(id);
     const action = pending ?? machine?.action;
     const error = !pending && (loadError || commandError || machine?.error);
-    text(status, error || (action === 'backup' ? 'Backing up…' : action === 'resize' ? 'Resizing VM…' : action ? `In progress: ${action}` : !machine ? 'Checking machine…'
-      : machine.busy ? 'Host is busy' : working() ? 'Agent is working'
+    text(status, error || (action === 'backup' ? 'Backing up…' : action === 'resize' ? 'Resizing VM…'
+      : action === 'attach-android' ? 'Attaching Android device…' : action === 'detach-android' ? 'Detaching Android device…'
+      : action ? `In progress: ${action}` : !machine ? 'Checking machine…' : machine.busy ? 'Host is busy' : working() ? 'Agent is working'
       : machine.status === 'running' && machine.runner === 'offline' ? 'Runner offline. Work may still be in progress'
       : machine.backupComplete ? 'Backup complete' : ''));
     status.toggleAttribute('data-error', Boolean(error));
     if (machine && action !== 'backup') backupNote.hidden = machine.status !== 'running';
+    const android = machine?.android;
+    const assigned = android?.assigned === id;
+    const assignment = assigned ? 'Assigned to this agent' : android?.assigned ? 'Assigned to another agent' : 'Not assigned';
+    androidRow.hidden = !android;
+    text(androidStatus, android ? `Android: ${android.name} · ${assignment}${android.assigned ? android.ready ? ' · Connected' : ' · Waiting for connection' : ''}` : '');
+    androidButton.hidden = Boolean(android?.assigned && !assigned);
+    androidButton.value = assigned ? 'detach-android' : 'attach-android';
+    text(androidButton, assigned ? 'Detach device' : 'Attach device');
     for (const button of buttons) button.disabled = !can(button.value as MachineAction);
     updateResize();
     if (duplicateDialog.open) {
@@ -624,9 +646,12 @@ function mountMachine(section: HTMLElement) {
     if (!visible() || !can(action)) return;
     if (action === 'delete' && confirmation.value !== machine!.name) return;
     if (action === 'resize' && (!resizeDialog.open || save.disabled)) return;
+    if (action === 'attach-android' && !confirm('Attach the Android device? This installs the matching agent-device CLI via mise in the VM. Anyone who uses this agent can access the emulator, including its existing app data.')) return;
+    if (action === 'detach-android' && !confirm('Detach the Android device? This does not erase emulator data.')) return;
     const target = id;
     const body = action === 'delete' ? { action, confirmation: confirmation.value }
-      : action === 'resize' ? { action, ...readSizes(resizeFields) } : { action };
+      : action === 'resize' ? { action, ...readSizes(resizeFields) }
+      : action === 'attach-android' ? { action, confirmation: true } : { action };
     posting.set(target, action);
     loadError = commandError = '';
     stopRefresh();
@@ -642,7 +667,9 @@ function mountMachine(section: HTMLElement) {
       });
       if (response.status !== 202) error = (await response.json()).error;
     } catch {
-      error = action === 'resize' ? 'Could not resize VM' : `Could not ${action === 'backup' ? 'back up' : action} agent`;
+      error = action === 'resize' ? 'Could not resize VM'
+        : action === 'attach-android' ? 'Could not attach Android device' : action === 'detach-android' ? 'Could not detach Android device'
+        : `Could not ${action === 'backup' ? 'back up' : action} agent`;
     }
     posting.delete(target);
     if (target !== id) return;
