@@ -49,12 +49,12 @@ function size(value: unknown, min: number, max: number) {
   return value;
 }
 
-function sendCreate(socket: WebSocket, id: string, { cpus, memory, disk }: Size) {
-  socket.send(JSON.stringify({ type: 'create', id, cpus, memory, disk }));
+function sendCreate(socket: WebSocket, id: string, { cpus, memory, disk }: Size, source?: string | null) {
+  socket.send(JSON.stringify({ type: 'create', id, cpus, memory, disk, source: source ?? undefined }));
 }
 
-export function createAgent(body: Record<string, unknown>) {
-  const { host, name } = body;
+export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
+  const { host, name, source } = body;
   if (typeof host !== 'string' || typeof name !== 'string' || !slugFor(name) || name.trim().length > 64) {
     throw new Error('Choose a host and enter a name with letters or numbers');
   }
@@ -62,19 +62,31 @@ export function createAgent(body: Record<string, unknown>) {
   const capacity = live(entry);
   if (!entry || !capacity) throw new Error('Host offline');
   if (busy(host)) throw new Error('Host busy');
+  let sizes = body;
+  if (source !== undefined) {
+    if (typeof source !== 'string') throw new Error('Choose a source VM');
+    const record = machineRecord(source);
+    const vm = capacity.vms.find(vm => vm.id === source);
+    const current = lookup(source) as { runner: string } | undefined;
+    if (!record || record.retired || record.host !== host || !vm || !current) {
+      throw new Error('Choose a managed source VM on this host');
+    }
+    if (vm.status !== 'stopped' || current.runner !== 'offline') throw new Error('The source VM must be stopped');
+    sizes = vm;
+  }
   const pending = provisionJobs().filter(job => job.status === 'creating' || job.status === 'connecting');
   if ([...settings().agents, ...pending].some(agent => slugFor(agent.name) === slugFor(name))) {
     throw new Error('That agent URL is already in use');
   }
   const id = 'ca-' + randomBytes(6).toString('hex');
   const vm = {
-    id, cpus: size(body.cpus, 1, Math.min(64, capacity.cpus)),
-    memory: size(body.memory, 1, Math.min(512, capacity.availableMemory)),
-    disk: size(body.disk, 8, Math.min(4096, capacity.availableDisk)),
+    id, cpus: size(sizes.cpus, 1, Math.min(64, capacity.cpus)),
+    memory: size(sizes.memory, 1, Math.min(512, capacity.availableMemory)),
+    disk: size(sizes.disk, 8, Math.min(4096, capacity.availableDisk)),
   };
   rememberMachine(host, vm);
-  saveProvisionJob({ id, host, name: name.trim(), status: 'creating' });
-  sendCreate(entry.socket, id, vm);
+  saveProvisionJob({ id, host, name: name.trim(), status: 'creating', source });
+  sendCreate(entry.socket, id, vm, source);
   return { id };
 }
 
@@ -200,7 +212,7 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
   const pending = provisionJobs().find(job => job.host === id && job.status === 'creating');
   if (pending) {
     const record = machineRecord(pending.id);
-    if (record) sendCreate(socket, pending.id, record);
+    if (record) sendCreate(socket, pending.id, record, pending.source);
     else saveProvisionJob({ ...pending, status: 'failed' });
   }
   socket.on('close', () => {

@@ -6,9 +6,10 @@ type Capacity = Sizes & { availableMemory: number; availableDisk: number };
 type Host = Capacity & { id: string; busy: boolean };
 type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
 type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string };
+type Create = Pick<Job, 'host' | 'name'> & (Sizes | { source: string });
 const timeout = 10_000;
 const active = (job: Job) => job.status === 'creating' || job.status === 'connecting';
-let refreshProvisioning: (() => void) | undefined;
+let provision: ReturnType<typeof mountProvisioning> | undefined;
 let refreshHosts: (() => Promise<void>) | undefined;
 
 const size = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1, roundingMode: 'floor' });
@@ -41,7 +42,7 @@ async function loadProvisioning(signal: AbortSignal): Promise<{ hosts: Host[]; j
 }
 
 export function setupProvisioning() {
-  (refreshProvisioning ??= mountProvisioning())();
+  (provision ??= mountProvisioning()).refresh();
 }
 
 export function setupHosts() {
@@ -342,15 +343,19 @@ function mountProvisioning() {
   });
   cancel.addEventListener('click', () => dialog.close());
   form.addEventListener('input', updateControls);
-  form.addEventListener('submit', async event => {
+  form.addEventListener('submit', event => {
     event.preventDefault();
-    if (submitting || create.disabled) return;
-    const agent = { host: select.value, name: name.value.trim(), ...readSizes(fields) };
-    const target = { ...agent, started: Date.now(), previousId: jobs.find(job => job.host === agent.host)?.id };
+    if (!create.disabled) void submit({ host: select.value, name: name.value.trim(), ...readSizes(fields) }, dialog);
+  });
+
+  async function submit(agent: Create, activeDialog: HTMLDialogElement) {
+    if (submitting) return;
+    const { host, name } = agent;
+    const target = { host, name, started: Date.now(), previousId: jobs.find(job => job.host === host)?.id };
     submitting = true;
     request?.abort();
     request = undefined;
-    dialog.close();
+    activeDialog.close();
     enterProgress(target);
     showProgress('Submitting creation request…');
     updateControls();
@@ -381,11 +386,11 @@ function mountProvisioning() {
     }
     updateControls();
     refresh();
-  });
-  return syncRoute;
+  }
+  return { refresh: syncRoute, submit };
 }
 
-type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'resize' | 'delete';
+type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'resize' | 'duplicate' | 'delete';
 type Machine = Sizes & {
   host: string;
   arch?: string;
@@ -421,6 +426,7 @@ function mountMachine(section: HTMLElement) {
       <button type="button" class="secondary" value="restart">Restart</button>
       <button type="button" class="secondary" value="backup" aria-describedby="backup-machine-note">Back up</button>
       <button type="button" class="secondary" value="resize" aria-haspopup="dialog">Edit resources</button>
+      <button type="button" class="secondary" value="duplicate" aria-haspopup="dialog">Duplicate</button>
       <button type="button" class="secondary machine-delete" value="delete">Delete</button>
     </div>
     <p class="provisioning-resources"><span id="backup-machine-note" hidden>A running VM stops and restarts automatically during backup. </span><a href="/settings/backups">View backups</a></p>
@@ -439,6 +445,17 @@ function mountMachine(section: HTMLElement) {
         <div class="provisioning-actions">
           <button type="button" class="secondary">Cancel</button>
           <button type="submit" disabled>Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="provisioning-dialog" aria-labelledby="duplicate-machine-title" aria-describedby="duplicate-machine-warning">
+      <form class="settings-card">
+        <h3 id="duplicate-machine-title">Duplicate agent</h3>
+        <p id="duplicate-machine-warning" class="provisioning-warning">This copies the whole VM, including credentials, signed-in browser sessions and stored history. The copy starts a new chat with no member access. The original stays stopped</p>
+        <label>New name<input name="name" maxlength="64" required autofocus></label>
+        <div class="provisioning-actions">
+          <button type="button" class="secondary">Cancel</button>
+          <button type="submit" disabled>Duplicate</button>
         </div>
       </form>
     </dialog>
@@ -469,6 +486,10 @@ function mountMachine(section: HTMLElement) {
   const resizeResources = resizeForm.querySelector<HTMLElement>('.provisioning-resources')!;
   const resizeGuide = resizeForm.querySelector<HTMLElement>('.provisioning-host-status')!;
   const save = resizeForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const duplicateDialog = section.querySelector<HTMLDialogElement>('[aria-labelledby="duplicate-machine-title"]')!;
+  const duplicateForm = duplicateDialog.querySelector('form')!;
+  const duplicateName = duplicateForm.querySelector('input')!;
+  const duplicate = duplicateForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const dialog = section.querySelector<HTMLDialogElement>('[aria-labelledby="delete-machine-title"]')!;
   const form = dialog.querySelector('form')!;
   const name = form.querySelector('strong')!;
@@ -492,7 +513,7 @@ function mountMachine(section: HTMLElement) {
     if (!machine || machine.action || posting.has(id) || working()) return false;
     if (action === 'backup') return machine.status === 'stopped' ||
       (machine.status === 'running' && (machine.runner === 'idle' || machine.runner === 'finished'));
-    if (action === 'resize') return machine.status === 'stopped' && machine.runner === 'offline' && Boolean(machine.capacity);
+    if (action === 'resize' || action === 'duplicate') return machine.status === 'stopped' && machine.runner === 'offline' && Boolean(machine.capacity);
     return machine.status === (action === 'start' || action === 'delete' ? 'stopped' : 'running');
   }
 
@@ -520,6 +541,7 @@ function mountMachine(section: HTMLElement) {
   function closeDialogs() {
     dialog.close();
     resizeDialog.close();
+    duplicateDialog.close();
   }
 
   function updateControls() {
@@ -534,6 +556,10 @@ function mountMachine(section: HTMLElement) {
     if (machine && action !== 'backup') backupNote.hidden = machine.status !== 'running';
     for (const button of buttons) button.disabled = !can(button.value as MachineAction);
     updateResize();
+    if (duplicateDialog.open) {
+      if (!can('duplicate')) duplicateDialog.close();
+      else duplicate.disabled = !duplicateName.value.trim();
+    }
     if (!dialog.open) return;
     if (!can('delete')) dialog.close();
     else {
@@ -594,7 +620,7 @@ function mountMachine(section: HTMLElement) {
     }
   }
 
-  async function send(action: MachineAction) {
+  async function send(action: Exclude<MachineAction, 'duplicate'>) {
     if (!visible() || !can(action)) return;
     if (action === 'delete' && confirmation.value !== machine!.name) return;
     if (action === 'resize' && (!resizeDialog.open || save.disabled)) return;
@@ -633,6 +659,10 @@ function mountMachine(section: HTMLElement) {
       resizeFields.forEach((field, index) => { field.value = String(machine![sizing[index].name]); });
       resizeDialog.showModal();
       updateResize();
+    } else if (action === 'duplicate') {
+      duplicateName.value = '';
+      duplicateDialog.showModal();
+      updateControls();
     } else if (action === 'delete') {
       confirmation.value = '';
       dialog.showModal();
@@ -644,6 +674,13 @@ function mountMachine(section: HTMLElement) {
   resizeForm.addEventListener('submit', event => {
     event.preventDefault();
     void send('resize');
+  });
+  duplicateName.addEventListener('input', updateControls);
+  duplicateForm.querySelector('button[type="button"]')!.addEventListener('click', () => duplicateDialog.close());
+  duplicateForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!visible() || !can('duplicate') || duplicate.disabled) return;
+    void provision!.submit({ host: machine!.host, name: duplicateName.value.trim(), source: id }, duplicateDialog);
   });
   confirmation.addEventListener('input', updateControls);
   cancel.addEventListener('click', () => dialog.close());

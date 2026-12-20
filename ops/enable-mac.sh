@@ -49,7 +49,7 @@ stage_host() (
   local release
   mkdir -p "$dir/releases"
   release=$(mktemp -d "$dir/releases/install-XXXXXXXX")
-  pack ops/{create-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive,update-host,launch-host}.ts \
+  pack ops/{create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive,update-host,launch-host}.ts \
     images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
     (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$release")
   "$1" "$release/ops/host.ts" --check

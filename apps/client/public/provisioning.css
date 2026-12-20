@@ -26,6 +26,7 @@
 }
 .new-agent-dialog { width: min(38rem, 94vw); }
 .provisioning-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.provisioning-warning { padding: 8px; border-radius: 6px; background: var(--error-wash); color: var(--error); }
 .provisioning-actions, .machine-actions, .backup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .provisioning-actions { justify-content: flex-end; }
 #machine { display: grid; gap: 8px; margin-top: 18px; }

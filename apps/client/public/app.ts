@@ -7,6 +7,7 @@ import { setupSidebar } from './sidebar.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
+import { setupSkills, setupCommands } from './skills.ts';
 import { setupEnvironment } from './environment.ts';
 import { clipboardImages, closeImagePreview, deleteImages, encodeImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
 import type { DraftImage } from './images.ts';
@@ -40,6 +41,7 @@ const noSettingsAgents = document.querySelector<HTMLElement>('#no-settings-agent
 const deviceList = document.querySelector('#device-list')!;
 const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
 const devicesError = document.querySelector('#devices-error')!;
+const refreshDeviceRows = new Map<string, () => void>();
 const inviteForm = document.querySelector<HTMLFormElement>('#invite-form')!;
 const inviteAdmin = document.querySelector<HTMLInputElement>('#invite-admin')!;
 const inviteAgents = document.querySelector<HTMLFieldSetElement>('#invite-agents')!;
@@ -94,6 +96,7 @@ let stopDirectory: (() => void) | undefined;
 let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
 let view: View | undefined;
+const refreshCommands = setupCommands(prompt, () => view?.skills ?? []);
 const outboxes = new Map<string, Outbox>();
 const pasting = new WeakSet<Outbox>();
 let outbox = loadOutbox();
@@ -375,12 +378,14 @@ function renderView(next: View) {
     queueCount.textContent = String(next.queue.length);
     queue.hidden = !next.queue.length;
   }
+  const commandsChanged = JSON.stringify(view?.skills) !== JSON.stringify(next.skills);
   view = next;
+  if (commandsChanged) refreshCommands();
   updateSend();
   if (atBottom) timeline.scrollTop = timeline.scrollHeight;
 }
 
-function connect(path: string, receive: (data: string, socket: WebSocket) => void, disconnected: () => void) {
+function connect(path: string, receive: (data: string, socket: WebSocket) => void, disconnected: (code: number) => void) {
   const url = new URL(path, location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   let socket: WebSocket;
@@ -401,7 +406,8 @@ function connect(path: string, receive: (data: string, socket: WebSocket) => voi
         showPairing('Pair this device again');
         return;
       }
-      disconnected();
+      disconnected(event.code);
+      if (event.code === 4003) return;
       setTimeout(open, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 5000);
     };
@@ -523,11 +529,17 @@ function selectAgent(agent: Agent | undefined) {
   compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
   prompt.value = outbox.draft;
+  refreshCommands();
   prompt.disabled = !agent;
   renderAgent();
   updateDraftImages();
   if (agent) {
-    stopLive = connect(`/live/${encodeURIComponent(agent.id)}`, receiveLive, () => {
+    stopLive = connect(`/live/${encodeURIComponent(agent.id)}`, receiveLive, code => {
+      if (code === 4003) {
+        agents = agents.filter(item => item.id !== agent.id);
+        syncAgents();
+        return;
+      }
       live = undefined;
       stopTyping();
       compacting.hidden = true;
@@ -634,6 +646,7 @@ function showPairing(error = '') {
   agentSidebar.render(undefined, agents, undefined, listState);
   clearSettings();
   loadingSettings = savingSettings = false;
+  refreshDeviceRows.clear();
   deviceList.replaceChildren();
   inviteAgentList.replaceChildren();
   inviteError.textContent = '';
@@ -663,10 +676,14 @@ function startSession(profile: Device) {
     const message: { type: 'agents'; agents: Agent[] } = JSON.parse(data);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
+    const wasLoading = Boolean(listState);
     agents = message.agents;
     listState = undefined;
     syncAgents();
-    if (changed && settingsSection === 'devices') renderInviteAgents();
+    if ((changed || wasLoading) && settingsSection === 'devices') {
+      renderInviteAgents();
+      for (const refresh of refreshDeviceRows.values()) refresh();
+    }
     if (changed && settings && settings.agents.some(entry => !agents.some(agent => agent.id === entry.id))) {
       clearSettings();
       if (settingsSection === 'agents' || settingsSection === 'global') void loadSettings(profile);
@@ -749,6 +766,7 @@ function showEditor(fromRoute = false) {
   updateSettingsSave(form);
   form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
   agentEditors.append(editor);
+  setupSkills(editor.querySelector<HTMLElement>('.skills-settings')!, id);
   setupEnvironment(editor.querySelector<HTMLElement>('.environment-settings')!, id);
   setupWorkspace(editor, id);
 }
@@ -870,30 +888,76 @@ function renderDevices(devices: Device[], profile: Device) {
     const row = deviceRow.content.firstElementChild!.cloneNode(true) as HTMLElement;
     const self = entry.id === profile.id;
     row.querySelector('.device-name')!.textContent = self ? `${entry.name} (this device)` : entry.name;
-    const access = entry.agents.map(id => agents.find(agent => agent.id === id)?.name ?? id);
-    row.querySelector('.device-access')!.textContent = entry.admin ? 'Admin access' : `Agents: ${access.join(', ') || 'None'}`;
     row.querySelector('.device-active')!.textContent = `Last active: ${new Date(entry.lastActive).toLocaleString()}`;
+    const access = row.querySelector('.device-access')!;
+    const actions = row.querySelector<HTMLElement>('.device-actions')!;
+    const edit = row.querySelector<HTMLButtonElement>('.edit-access')!;
     const revoke = row.querySelector<HTMLButtonElement>('.revoke')!;
+    const form = row.querySelector<HTMLFormElement>('.device-grants')!;
+    const fields = form.querySelector('fieldset')!;
+    const grantList = fields.querySelector('.device-agent-list')!;
+    const grantError = fields.querySelector('.device-grants-error')!;
+    const save = fields.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    function refresh() {
+      const names = entry.agents.map(id => agents.find(agent => agent.id === id)?.name ?? id);
+      access.textContent = entry.admin ? 'Admin access' : `Agents: ${names.join(', ') || 'None'}`;
+      edit.disabled = revoke.disabled || Boolean(listState && !agents.length);
+      if (!form.hidden) grantList.replaceChildren(...grantChoices(selectedGrants(grantList)));
+    }
+    refreshDeviceRows.set(entry.id, refresh);
+    refresh();
+    edit.hidden = entry.admin;
+    edit.setAttribute('aria-label', `Edit access for ${entry.name}`);
+    edit.addEventListener('click', () => {
+      grantList.replaceChildren(...grantChoices(entry.agents));
+      grantError.textContent = '';
+      actions.hidden = true;
+      form.hidden = false;
+      (grantList.querySelector('input') ?? save).focus();
+    });
+    function closeEditor() {
+      form.hidden = true;
+      actions.hidden = false;
+      edit.focus();
+    }
+    form.querySelector('.cancel-grants')!.addEventListener('click', closeEditor);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      fields.disabled = true;
+      grantError.textContent = '';
+      try {
+        const updated = await api<Device>('/api/devices/grants', { id: entry.id, agents: selectedGrants(grantList) });
+        entry.agents = updated.agents;
+        closeEditor();
+        refresh();
+      } catch (error) {
+        grantError.textContent = (error as Error).message;
+      } finally {
+        fields.disabled = false;
+      }
+    });
     revoke.hidden = self;
     revoke.setAttribute('aria-label', `Revoke ${entry.name}`);
     revoke.addEventListener('click', async () => {
       if (!confirm(`Revoke access for ${entry.name}?`)) return;
-      revoke.disabled = true;
+      revoke.disabled = edit.disabled = true;
       devicesError.textContent = '';
       try {
         await api('/api/revoke', { id: entry.id });
+        if (row.isConnected) refreshDeviceRows.delete(entry.id);
         row.remove();
       } catch (error) {
         if (currentDevice === profile) devicesError.textContent = (error as Error).message;
         revoke.disabled = false;
+        refresh();
       }
     });
     return row;
   }));
 }
 
-function selectedGrants() {
-  return Array.from(inviteAgentList.querySelectorAll<HTMLInputElement>('input:checked'), input => input.value);
+function selectedGrants(list = inviteAgentList) {
+  return Array.from(list.querySelectorAll<HTMLInputElement>('input:checked'), input => input.value);
 }
 
 function updateInvite() {
@@ -901,18 +965,21 @@ function updateInvite() {
   inviteSubmit.disabled = creatingInvite || (!inviteAdmin.checked && !selectedGrants().length);
 }
 
-function renderInviteAgents() {
-  const checked = new Set(selectedGrants());
-  inviteAgentList.replaceChildren(...agents.map(agent => {
+function grantChoices(checked: string[]) {
+  return agents.map(agent => {
     const label = document.createElement('label');
     const input = document.createElement('input');
     label.className = 'choice';
     input.type = 'checkbox';
     input.value = agent.id;
-    input.checked = checked.has(agent.id);
+    input.checked = checked.includes(agent.id);
     label.append(input, agent.name);
     return label;
-  }));
+  });
+}
+
+function renderInviteAgents() {
+  inviteAgentList.replaceChildren(...grantChoices(selectedGrants()));
   noInviteAgents.hidden = agents.length > 0;
   updateInvite();
 }
@@ -938,6 +1005,7 @@ pairForm.addEventListener('submit', async event => {
 
 async function loadDevices(profile: Device) {
   devicesError.textContent = '';
+  refreshDeviceRows.clear();
   deviceList.replaceChildren();
   renderInviteAgents();
   try {
@@ -1138,6 +1206,7 @@ composer.addEventListener('submit', event => {
   outbox.pending.push(request);
   outbox.images = [];
   prompt.value = '';
+  refreshCommands();
   outbox.error = '';
   saveOutbox();
   sendSubmission(request, live);

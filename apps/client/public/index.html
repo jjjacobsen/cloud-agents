@@ -13,6 +13,7 @@
     <link rel="stylesheet" href="/github.css">
     <link rel="stylesheet" href="/updates.css">
     <link rel="stylesheet" href="/environment.css">
+    <link rel="stylesheet" href="/skills.css">
     <link rel="stylesheet" href="/images.css">
     <script type="module" src="/app.ts"></script>
   </head>
@@ -212,8 +213,21 @@
           <ul id="device-list"></ul>
           <template id="device-row">
             <li>
-              <div><strong class="device-name"></strong><p class="device-access"></p><p class="device-active"></p></div>
-              <button class="secondary revoke" type="button">Revoke</button>
+              <div class="device-summary"><strong class="device-name"></strong><p class="device-access"></p><p class="device-active"></p></div>
+              <div class="device-actions">
+                <button class="secondary edit-access" type="button">Edit access</button>
+                <button class="secondary revoke" type="button">Revoke</button>
+              </div>
+              <form class="device-grants" method="post" hidden>
+                <fieldset aria-label="Agent access">
+                  <div class="device-agent-list"></div>
+                  <div class="save-actions">
+                    <button type="submit">Save access</button>
+                    <button class="secondary cancel-grants" type="button">Cancel</button>
+                  </div>
+                  <p class="error device-grants-error" role="alert"></p>
+                </fieldset>
+              </form>
             </li>
           </template>
           <form id="invite-form" method="post">
@@ -264,6 +278,8 @@
                 </div>
               </form>
               <section class="settings-card environment-settings"></section>
+              <hr class="agent-divider">
+              <section class="settings-card skills-settings"></section>
               <hr class="agent-divider">
               <section class="settings-card workspace-settings">
                 <h3>Workspace</h3>

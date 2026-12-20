@@ -29,6 +29,8 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import type { ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import { makeImages, savePicture } from './images.ts';
+import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
+import { manageSkills } from './skills.ts';
 import { search } from './search.ts';
 import { makeCodemodeSandbox } from './codemode.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
@@ -161,6 +163,15 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
   const runConfig = makeRunConfig(initialConfig, select);
+  const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
+  let skills = 'skills' in installed ? installed.skills : [];
+  const library = defineExtension({
+    name: 'cloud-skills',
+    sections: [{ key: 'cloud-skills', tag: false, render: () => skills.length
+      ? 'When a request matches a skill or starts with /<skill-name>, read its SKILL.md before acting. Resolve relative paths from its folder. Available skills:\n' +
+        skills.map(({ name, description, path }) => `/${name}: ${description} (${path})`).join('\n')
+      : '' }],
+  });
   const registry = createRegistry();
   const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
   const sandbox = modelConfig && makeCodemodeSandbox(workspace?.connection);
@@ -188,7 +199,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
     const extensions = [runConfig.extension, primary,
       ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
       ...(workspace ? [workspace.extension] : []),
-      ...(modelConfig && workspace ? [search, makeImages(models, () => runConfig.image, workspace)] : []),
+      ...(modelConfig && workspace ? [library, search, makeImages(models, () => runConfig.image, workspace)] : []),
     ];
     for (const extension of extensions) registry.install(extension);
     harness = await Harness.open(await openNodeSqliteStorage(path), {
@@ -221,6 +232,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       const contextWindow = models.getModel(provider, modelId)!.contextWindow;
       publish({
         ...current,
+        skills,
         gitStatus,
         ...(guest && !modelConfig ? { modelRequired: true } : {
           context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
@@ -258,6 +270,15 @@ export async function openSession(path: string, publish: (view: View) => void, m
       async authorize(request: ProviderRequest, interaction: ProviderInteraction) {
         await authorize(providerModels, providerCatalog, request, interaction);
         if (modelConfig) compaction = realCompactionSettings(models);
+      },
+      async skills(request: SkillRequest): Promise<SkillResult> {
+        if (!guest) return { error: 'Skills require an agent VM' };
+        const result = await manageSkills(request);
+        if ('skills' in result) {
+          skills = result.skills;
+          publishView();
+        }
+        return result;
       },
       async submit(id: string, author: string, text: string, pictures?: Picture[]) {
         const selected = runConfig.orchestrator.model!;

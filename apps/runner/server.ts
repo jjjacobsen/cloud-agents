@@ -61,6 +61,10 @@ function connect() {
   };
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
+    if (message.type === 'skills') {
+      const result = await session.skills(message.request);
+      return send(connection, { type: 'skills', id: message.id, result });
+    }
     if (message.type === 'environment') {
       const result = guest ? environment(message.request) : { error: 'Environment variables require an agent VM' };
       return send(connection, { type: 'environment', id: message.id, result });

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
 import type { WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { deleteBackup } from './backups.ts';
 import { checkRelease, startUpdate, updateStatus } from './updates.ts';
@@ -124,7 +125,7 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > (req.url === '/api/settings' ? 262_144 : 16_384)) {
+    if (size > (req.url?.startsWith('/api/skills/') ? 7 * 1024 * 1024 : req.url === '/api/settings' ? 262_144 : 16_384)) {
       req.resume();
       return fail(res, 413, 'Request body too large');
     }
@@ -193,9 +194,10 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
 }
 
 export async function api(
-  req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string) => void, sync: () => void,
+  req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
+    (agent: string, payload: { type: 'skills'; request: SkillRequest }): Promise<SkillResult>;
     (agent: string, payload: { type: 'workspace'; request: WorkspaceRequest }): Promise<WorkspaceInfo | { error: string }>;
     (agent: string, payload: { type: 'environment'; request: EnvironmentRequest }): Promise<EnvironmentResult>;
     (agent: string, payload: { type: 'image'; imageId: string }): Promise<{ picture?: Picture } | { error: string }>;
@@ -204,12 +206,13 @@ export async function api(
   const path = req.url?.split('?', 1)[0];
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
   const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
+  const skills = path?.match(/^\/api\/skills\/([a-z0-9-]{1,32})$/)?.[1];
   const env = path?.match(/^\/api\/environment\/([a-z0-9-]{1,32})$/)?.[1];
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
   const method = vm || path === '/api/updates' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
     : image || path === '/api/me' || path === '/api/devices' ? 'GET'
-    : env || target || path === '/api/backups/delete' || path === '/api/updates/check' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
+    : skills || env || target || path === '/api/backups/delete' || path === '/api/updates/check' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
     res.setHeader('Allow', method);
@@ -265,6 +268,11 @@ export async function api(
   if (!device || !db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)) {
     return fail(res, 401, 'Pair this device first');
   }
+  if (skills) {
+    if (!['list', 'install', 'github', 'remove'].includes(String(body.action))) return fail(res, 400, 'Invalid skill action');
+    const result = await requestRunner(skills, { type: 'skills', request: body as SkillRequest });
+    return json(res, 'error' in result ? 400 : 200, result);
+  }
   if (env) {
     if (!['list', 'set', 'remove'].includes(String(body.action))) return fail(res, 400, 'Invalid environment action');
     const result = await requestRunner(env, { type: 'environment', request: body as EnvironmentRequest });
@@ -308,7 +316,7 @@ export async function api(
   }
   if (vm || path === '/api/provision') {
     try {
-      const result = vm ? machine(vm, body) : createAgent(body);
+      const result = vm ? machine(vm, body) : createAgent(body, machine);
       return result ? json(res, 202, result) : fail(res, 404, 'Unknown agent');
     } catch (error) {
       if (error instanceof Error && !('code' in error)) return fail(res, 400, error.message);
@@ -349,6 +357,21 @@ export async function api(
 
   const { id } = body;
   if (typeof id !== 'string' || !id) return fail(res, 400, 'Invalid device ID');
+  if (path === '/api/devices/grants') {
+    const { agents } = body;
+    if (!Array.isArray(agents) || agents.some(id => typeof id !== 'string' || !slug.test(id))) {
+      return fail(res, 400, 'Invalid agent list');
+    }
+    const available = new Set(settings().agents.map(agent => agent.id));
+    if (agents.some(id => !available.has(id))) return fail(res, 400, 'Unknown agent');
+    const row = db.prepare(`UPDATE devices SET agents = ? WHERE id = ? AND admin = 0
+      RETURNING id, name, admin, agents, last_active`).get(JSON.stringify([...new Set(agents)]), id);
+    if (!row) return db.prepare('SELECT 1 FROM devices WHERE id = ?').get(id)
+      ? fail(res, 403, 'Cannot edit admin access') : fail(res, 404, 'Device not found');
+    const updated = toDevice(row);
+    revoke(id, updated.agents);
+    return json(res, 200, updated);
+  }
   if (id === device.id) return fail(res, 403, 'Cannot revoke this device');
   if (!db.prepare('DELETE FROM devices WHERE id = ?').run(id).changes) return fail(res, 404, 'Device not found');
   revoke(id);

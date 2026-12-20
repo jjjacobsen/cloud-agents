@@ -34,7 +34,7 @@ On the browser device, keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` 
 
 If no admin device is paired, run `mise exec -- node apps/client/auth.ts bootstrap` from the checkout on the web host as the service user. Keep the code private. Enter it with a device name in the browser within 10 minutes. This first device is an administrator
 
-Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
+Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Select **Edit access** to change a member's agents without pairing again. Clearing every agent keeps the device paired. Administrators always have access to all agents. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
 
 Never expose port 4310. It accepts trusted runner connections without authentication. Keep the web host and runner tunnels private
 
@@ -49,6 +49,10 @@ Select the microphone beside Send, then Stop. The web host transcribes audio in 
 In **Settings → Agents**, choose a display name. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Administrators edit Global and Agent instructions. Changes apply on the next turn or after an offline runner reconnects
 
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
+
+In **Settings → Agents → Skills**, upload a trusted folder or a single `SKILL.md`, or paste a public GitHub repository, folder or `SKILL.md` link. The skill folder must contain a `SKILL.md` with `name` and `description` in its YAML header. Use lowercase letters, numbers and single hyphens for the name. Limit: 200 files, 4 MiB total. Review scripts and instructions before installing. Agents and subagents can use them with the agent's permissions
+
+Type `/` in chat to select a skill or the built-in `/commit` command. Add any instructions, then send. Commands are model requests, not direct shell commands
 
 In **Settings → Agents → Environment variables**, add `EXA_API_KEY` to enable Exa search and page retrieval. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
 

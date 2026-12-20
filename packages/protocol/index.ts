@@ -1,6 +1,9 @@
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
+import type { Skill, SkillRequest, SkillResult } from './skills.ts';
+
 export type View = {
+  skills?: Skill[];
   status: 'idle' | 'running' | 'finished' | 'error';
   messages: { id: string; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity }[];
   queue: string[];
@@ -63,6 +66,7 @@ export type Settings = {
 };
 export type RunnerConfig = Choices & { name: string; instructions: string };
 export type RunnerMessage = ClientMessage
+  | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
   | { type: 'environment'; id: string; request: EnvironmentRequest }
   | { type: 'workspace'; id: string; request: WorkspaceRequest }
@@ -73,6 +77,7 @@ export type RunnerMessage = ClientMessage
 
 export type ClientMessage = { type: 'submit'; id: string; author: string; text: string; images?: Picture[] };
 export type ServerMessage =
+  | { type: 'skills'; id: string; result: SkillResult }
   | { type: 'image'; id: string; picture?: Picture }
   | { type: 'environment'; id: string; result: EnvironmentResult }
   | { type: 'workspace'; id: string; result: WorkspaceInfo | { error: string } }

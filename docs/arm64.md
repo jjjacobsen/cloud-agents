@@ -38,6 +38,8 @@ In **Settings → Agents → New agent → Advanced**, set CPUs, memory and disk
 
 Under **Virtual machine**, stop an idle VM before selecting **Edit resources**. You can increase or decrease CPUs and RAM. Disk size can only increase. Start the VM to apply the changes. Stopping disables automatic startup until you start it again. If the runner is offline it can still be working. Check the VM before interrupting it
 
+To copy an agent on the same host, stop it, select **Duplicate** and enter a new name. The original stays stopped. The copy starts with a new chat and no member grants. Its disk still contains the source's inactive conversation files, workspace, browser sessions, skills and credentials. Use it only within the same trust boundary. Some providers rotate sign-in tokens and can require a new sign-in on either VM
+
 To delete a stopped VM, type the agent name. This removes the VM disk, conversation, workspace and local credentials without a backup. Revoke any external credentials separately
 
 ## Back up and restore

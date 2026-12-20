@@ -9,6 +9,7 @@ import { transfer } from './backups.ts';
 import { registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
 import type { Agent, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { allowed, api, identify, removeAgentAccess, type Device } from './auth.ts';
 
@@ -22,6 +23,8 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/skills.css', ['text/css', asset('skills.css')]],
+  ['/skills.ts', ['text/javascript', stripTypeScriptTypes(asset('skills.ts'))]],
   ['/environment.css', ['text/css', asset('environment.css')]],
   ['/environment.ts', ['text/javascript', stripTypeScriptTypes(asset('environment.ts'))]],
   ['/images.css', ['text/css', asset('images.css')]],
@@ -140,12 +143,19 @@ function syncSettings() {
 
 syncSettings();
 
-function revoke(id: string) {
+function revoke(id: string, grants?: string[]) {
   for (const [peer, client] of clients) {
-    if (client.device.id === id) {
-      clients.delete(peer);
-      peer.close(4001);
+    if (client.device.id !== id) continue;
+    if (grants !== undefined) {
+      client.device.agents = grants;
+      if (!client.agent) {
+        if (peer.readyState === WebSocket.OPEN) sendDirectory(peer, client.device);
+        continue;
+      }
+      if (allowed(client.device, client.agent)) continue;
     }
+    clients.delete(peer);
+    peer.close(grants === undefined ? 4001 : 4003);
   }
 }
 
@@ -156,8 +166,8 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-type Request = { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
-type Result = WorkspaceResult | EnvironmentResult | { picture?: Picture };
+type Request = { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
+type Result = SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
 const requests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: Result) => void }>();
 
 function machineRequest(id: string, command?: Record<string, unknown>) {
@@ -180,6 +190,7 @@ function removeMachine(id: string) {
   publishAgents();
 }
 
+function requestRunner(agent: string, payload: Extract<Request, { type: 'skills' }>): Promise<SkillResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'workspace' }>): Promise<WorkspaceResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'environment' }>): Promise<EnvironmentResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'image' }>): Promise<{ picture?: Picture } | { error: string }>;
@@ -256,7 +267,8 @@ for (const port of [4310, 4312]) {
       if (typing.size) showTyping(peer, id, device);
       peer.on('close', () => setTyping(peer, id, false));
       peer.on('message', data => {
-        if (!clients.has(peer)) return;
+        const client = clients.get(peer);
+        if (!client || !allowed(client.device, id)) return;
         let request;
         try {
           request = JSON.parse(data.toString());
@@ -321,7 +333,7 @@ function register(peer: WebSocket, id: string) {
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
-    if (parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
+    if (parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
       const pending = requests.get(parsed.id);
       if (pending?.runner === peer) pending.finish(parsed.type === 'image' ? { picture: parsed.picture } : parsed.result);
       return;

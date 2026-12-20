@@ -61,7 +61,7 @@ function store() {
         retired INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS provisioning (
-        host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL
+        host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, source TEXT
       );
       CREATE TABLE IF NOT EXISTS global_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1), instructions TEXT NOT NULL
@@ -71,6 +71,9 @@ function store() {
       );
       INSERT INTO global_settings VALUES (1, '') ON CONFLICT(id) DO NOTHING;
     `);
+    if (!db.prepare('PRAGMA table_info(provisioning)').all().some(row => row.name === 'source')) {
+      db.exec('ALTER TABLE provisioning ADD COLUMN source TEXT');
+    }
     if (legacy) {
       const choices = columns.some(row => row.name === 'choices') ? 'a.choices' : "'{}'";
       db.exec(`
@@ -148,7 +151,7 @@ export function retireAgent(id: string) {
   catalogs.delete(id);
 }
 
-type ProvisionJob = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
+type ProvisionJob = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed'; source?: string | null };
 
 // Keep only the most recent request for each host across web service restarts.
 export function provisionJobs() {
@@ -156,9 +159,9 @@ export function provisionJobs() {
 }
 
 export function saveProvisionJob(job: ProvisionJob) {
-  store().prepare(`INSERT INTO provisioning (host, id, name, status) VALUES (?, ?, ?, ?)
-    ON CONFLICT(host) DO UPDATE SET id = excluded.id, name = excluded.name, status = excluded.status`)
-    .run(job.host, job.id, job.name, job.status);
+  store().prepare(`INSERT INTO provisioning (host, id, name, status, source) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(host) DO UPDATE SET id = excluded.id, name = excluded.name, status = excluded.status, source = excluded.source`)
+    .run(job.host, job.id, job.name, job.status, job.source ?? null);
 }
 
 export function registerAgent(id: string, requestedName?: string): void {
@@ -174,7 +177,12 @@ export function registerAgent(id: string, requestedName?: string): void {
     name = title;
     for (let i = 2; names.has(slugFor(name)); i++) name = `${title} ${i}`;
   }
-  db.prepare("INSERT INTO agents (id, name, instructions) VALUES (?, ?, '') ON CONFLICT(id) DO NOTHING").run(id, name);
+  const source = db.prepare('SELECT source FROM provisioning WHERE id = ?').get(id)?.source;
+  const config = typeof source === 'string' ? db.prepare('SELECT instructions, choices FROM agents WHERE id = ?').get(source)
+    : { instructions: '', choices: '{}' };
+  if (!config) throw new Error('Unknown source agent');
+  db.prepare('INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING')
+    .run(id, name, config.instructions, config.choices);
 }
 
 export function settings(): Settings {

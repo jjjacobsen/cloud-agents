@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import type { StatsFs } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, rename, rm, statfs, unlink } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, statfs, unlink, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,7 @@ const limaHome = resolve(process.env.LIMA_HOME || join(home, '.lima'));
 const domain = `gui/${userInfo().uid}`;
 const linkPrefix = 'local.cloud-agents.link.';
 const createScript = fileURLToPath(new URL('./create-vm.sh', import.meta.url));
+const duplicateScript = fileURLToPath(new URL('./duplicate-vm.sh', import.meta.url));
 const enableScript = fileURLToPath(new URL('./enable-mac.sh', import.meta.url));
 const updateScript = fileURLToPath(new URL('./update-vm.sh', import.meta.url));
 const env = { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH}` };
@@ -125,8 +126,8 @@ function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
 
-async function create(id: string, cpus: unknown, memory: unknown, disk: unknown) {
-  if (state?.id === id) return send(state);
+async function create(id: string, cpus: unknown, memory: unknown, disk: unknown, source?: string) {
+  if (state?.id === id && (!source || state.status !== 'failed')) return send(state);
   if (state?.status === 'creating') return;
   if (busy || updatePending()) {
     state = { type: 'state', id, status: 'failed' };
@@ -139,18 +140,23 @@ async function create(id: string, cpus: unknown, memory: unknown, disk: unknown)
   let ready = false;
   try {
     if (integer(cpus, 1, 64) && integer(memory, 1, 512) && integer(disk, 8, 4096)) {
-      const capacity = await freshInventory();
-      if (cpus <= capacity.cpus && memory <= capacity.availableMemory && disk <= capacity.availableDisk && !capacity.vms.some(vm => vm.id === id)) {
-        rememberVmVersion(id, version);
-        ready = await new Promise(resolve => {
-          const child = spawn('/bin/bash', [createScript, id, String(cpus), String(memory), String(disk)], { stdio: 'ignore' });
-          child.once('error', () => {}); // close also fires after a spawn error.
-          child.once('close', code => resolve(code === 0));
-        });
+      if (source) {
+        await duplicate(id, source, cpus, memory, disk);
+        ready = true;
+      } else {
+        const capacity = await freshInventory();
+        if (cpus <= capacity.cpus && memory <= capacity.availableMemory && disk <= capacity.availableDisk && !capacity.vms.some(vm => vm.id === id)) {
+          rememberVmVersion(id, version);
+          ready = await new Promise(resolve => {
+            const child = spawn('/bin/bash', [createScript, id, String(cpus), String(memory), String(disk)], { stdio: 'ignore' });
+            child.once('error', () => {}); // close also fires after a spawn error.
+            child.once('close', code => resolve(code === 0));
+          });
+        }
       }
     }
-  } catch {
-    logInventoryError();
+  } catch (error) {
+    console.error(error instanceof ActionError ? error.message : 'Could not create the VM');
   }
   await freshInventory().catch(logInventoryError);
   state = { type: 'state', id, status: ready ? 'ready' : 'failed' };
@@ -235,6 +241,54 @@ async function entry(path: string) {
   return lstat(path).catch(error => {
     if (error.code !== 'ENOENT') throw error;
   });
+}
+
+async function duplicate(id: string, source: string, cpus: number, memory: number, disk: number) {
+  if (id === source) throw new ActionError('Choose a new VM ID');
+  const target = join(limaHome, id);
+  const pending = join(target, '.cloud-agents-duplicate-pending');
+  const completed = join(target, '.cloud-agents-duplicate-ready');
+  const receipt = JSON.stringify({ id, source, cpus, memory, disk });
+  const [instance, plist] = await Promise.all([entry(target), entry(linkPlist(id))]);
+  if ((instance && !instance.isDirectory()) || (plist && (!plist.isFile() || !instance))) {
+    throw new ActionError('Duplicate conflicts with an existing VM or tunnel');
+  }
+  if (instance) {
+    // Do not adopt a partial Lima copy or a VM from another request.
+    if (plist && (await entry(completed))?.isFile() && await readFile(completed, 'utf8') === receipt) return;
+    if (!(await entry(pending))?.isFile() || await readFile(pending, 'utf8') !== receipt) {
+      throw new ActionError('Duplicate conflicts with an existing VM');
+    }
+  } else {
+    const capacity = await freshInventory();
+    const vm = capacity.vms.find(vm => vm.id === source);
+    if (vm?.status !== 'stopped' || !(await entry(join(limaHome, source)))?.isDirectory()) {
+      throw new ActionError('Duplicate requires a stopped managed VM');
+    }
+    if (cpus !== vm.cpus || memory !== vm.memory || disk !== vm.disk ||
+        cpus > capacity.cpus || memory > capacity.availableMemory || disk > capacity.availableDisk) {
+      throw new ActionError('Check the source VM and available host resources');
+    }
+    const original = JSON.parse(await run('limactl', ['list', '--json', source]));
+    const { config } = original;
+    if (original.status !== 'Stopped' || original.cpus !== cpus || original.memory !== memory * GiB || original.disk !== disk * GiB ||
+        original.vmType !== 'vz' || config?.os !== 'Linux' || !config.plain || config.mounts?.length ||
+        config.additionalDisks?.length || config.blockDevices?.length || config.copyToHost?.length) {
+      throw new ActionError('Duplicate requires a stopped Cloud Agents VM without external storage');
+    }
+    // Lima copies the disk and generates a fresh VZ machine identity on boot.
+    await step('Could not clone the VM', 'limactl', 'clone', '--tty=false', '--start=false', '--ssh-port=0', source, id);
+    rememberVmVersion(id, vm.version);
+    await writeFile(pending, receipt, { mode: 0o600 });
+  }
+  if (!plist) {
+    // On the first boot, the runner cannot start without a live tunnel.
+    await step('Could not boot the duplicate for setup', 'limactl', 'start', '--tty=false', '--timeout=2m', id);
+    await step('Could not set up the duplicate guest', '/bin/bash', duplicateScript, id);
+    await step('Could not register the duplicate VM tunnel', '/bin/bash', enableScript, '--register-link', id);
+  }
+  await start(id);
+  await rename(pending, completed);
 }
 
 async function restoreTarget(id: string, target: string) {
@@ -427,11 +481,12 @@ function receive(data: unknown) {
     return;
   }
   if (data.length > 1024 || !validId(message?.id)) return;
-  const { type, id, cpus, memory, disk, action, requestId } = message;
-  if (type === 'create' && /^ca-[a-f0-9]{12}$/.test(id) && Object.keys(message).length === 5) {
-    void create(id, cpus, memory, disk);
+  const { type, id, cpus, memory, disk, source, action, requestId } = message;
+  const fields = Object.keys(message).length;
+  if (type === 'create' && /^ca-[a-f0-9]{12}$/.test(id) &&
+      (fields === 5 && source === undefined || fields === 6 && validId(source))) {
+    void create(id, cpus, memory, disk, source);
   } else if (type === 'manage' && typeof requestId === 'string' && uuid.test(requestId)) {
-    const fields = Object.keys(message).length;
     if (action === 'resize' && fields === 7) void manage({ id, action, requestId, cpus, memory, disk });
     else if (fields === 4 &&
         (action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore')) {
