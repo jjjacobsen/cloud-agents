@@ -196,6 +196,7 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 .empty { display: grid; gap: 7px; justify-items: center; margin: auto; padding-block: 16px; text-align: center; }
 .empty .avatar { width: 62px; height: 62px; margin-bottom: 8px; border-radius: 19px; box-shadow: 0 8px 24px var(--shadow); font-size: 29px; }
 .empty h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.04em; overflow-wrap: anywhere; }
+#load-history { align-self: center; margin-bottom: 18px; }
 #messages { display: grid; gap: 22px; }
 .message { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; }
 .message-content > h2, .tool-header > h2 { font-size: 14px; overflow-wrap: anywhere; }
@@ -315,6 +316,25 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 .markdown hr { border: 0; border-top: 1px solid var(--line); }
 
 footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+#conversation > footer { position: relative; }
+#scroll-to-bottom {
+  position: absolute;
+  z-index: 2;
+  inset-block-end: calc(100% + 8px);
+  inset-inline: 0;
+  justify-content: center;
+  width: 38px;
+  min-height: 38px;
+  margin-inline: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 2px 8px var(--shadow);
+}
+#scroll-to-bottom:is(:hover, :focus-visible):not(:disabled) { background: var(--hover); }
+.compose-box:has(.slash-commands:not([hidden])) { z-index: 3; }
 .queue {
   display: flex;
   align-items: baseline;

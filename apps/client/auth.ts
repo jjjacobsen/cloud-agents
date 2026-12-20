@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
-import type { WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { deleteBackup } from './backups.ts';
@@ -197,6 +197,7 @@ export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
+    (agent: string, payload: { type: 'history'; before: number }): Promise<HistoryPage | { error: string }>;
     (agent: string, payload: { type: 'skills'; request: SkillRequest }): Promise<SkillResult>;
     (agent: string, payload: { type: 'workspace'; request: WorkspaceRequest }): Promise<WorkspaceInfo | { error: string }>;
     (agent: string, payload: { type: 'environment'; request: EnvironmentRequest }): Promise<EnvironmentResult>;
@@ -205,13 +206,14 @@ export async function api(
 ): Promise<void> {
   const path = req.url?.split('?', 1)[0];
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
+  const history = path?.match(/^\/api\/history\/([a-z0-9-]{1,32})\/([1-9]\d{0,15})$/);
   const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
   const skills = path?.match(/^\/api\/skills\/([a-z0-9-]{1,32})$/)?.[1];
   const env = path?.match(/^\/api\/environment\/([a-z0-9-]{1,32})$/)?.[1];
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
   const method = vm || path === '/api/updates' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : image || path === '/api/me' || path === '/api/devices' ? 'GET'
+    : image || history || path === '/api/me' || path === '/api/devices' ? 'GET'
     : skills || env || target || path === '/api/backups/delete' || path === '/api/updates/check' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
@@ -219,15 +221,20 @@ export async function api(
     return fail(res, 405, 'Method not allowed');
   }
   if (path === '/api/me') return json(res, 200, device ?? null);
-  if (image) {
+  const resource = history ?? image;
+  if (resource) {
+    const [, agent, key] = resource;
     if (!device) return fail(res, 401, 'Pair this device first');
-    if (!allowed(device, image[1])) return fail(res, 403, 'Agent access required');
-    const result = await requestRunner(image[1], { type: 'image', imageId: image[2] });
+    if (!allowed(device, agent)) return fail(res, 403, 'Agent access required');
+    const result = history
+      ? await requestRunner(agent, { type: 'history', before: Number(key) })
+      : await requestRunner(agent, { type: 'image', imageId: key });
+    const current = identify(req);
+    if (!current || !allowed(current, agent)) return fail(res, 403, 'Agent access required');
     if ('error' in result) return fail(res, 503, result.error);
+    if ('messages' in result) return json(res, 200, result);
     const picture = result.picture;
     if (!picture || !['image/png', 'image/jpeg', 'image/webp'].includes(picture.mimeType)) return fail(res, 404, 'Image not found');
-    const current = identify(req);
-    if (!current || !allowed(current, image[1])) return fail(res, 403, 'Agent access required');
     res.writeHead(200, { 'Content-Type': picture.mimeType, 'X-Content-Type-Options': 'nosniff' });
     res.end(Buffer.from(picture.data, 'base64'));
     return;

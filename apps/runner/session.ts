@@ -7,7 +7,6 @@ import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/p
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   CompactionTask,
-  ConversationTranscript,
   createRegistry,
   DEFAULT_COMPACTION_POLICY,
   defineEntry,
@@ -19,14 +18,16 @@ import {
   LiveDoc,
   type CompactionSettings,
   type ContextView,
+  type ConversationView,
+  type EntryId,
+  type EntryRecord,
   type InboxState,
   type LiveState,
   type ModelRef,
-  type TranscriptView,
 } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
+import type { HistoryPage, ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import { makeImages, savePicture } from './images.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
@@ -41,6 +42,7 @@ import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 export { loadModelConfig } from './models.ts';
 
 const demoModel = { provider: 'faux', modelId: 'faux-1' };
+const historyPageSize = 50;
 
 const Prompt = defineEntry<{ author: string; images?: ImageRef[] }>('cloud.prompt');
 const count = defineTool({
@@ -106,19 +108,16 @@ function contextTokens(view: ContextView) {
   return total;
 }
 
-function makeView({ docs, items }: TranscriptView): View {
-  const live = docs[LiveDoc.definition.kind] as LiveState;
-  const inbox = docs[InboxDoc.definition.kind] as InboxState;
+function entryMessages(entries: readonly EntryRecord[]): View['messages'] {
   const messages: View['messages'] = [];
-  for (const item of items) {
-    if (item.kind !== 'entry') continue;
-    const { entry } = item;
+  for (const entry of entries) {
+    const entryId = entry.id;
     const message = entry.model?.[0];
     if (Prompt.is(entry) && message?.role === 'user') {
-      messages.push({ id: `user:${entry.id}`, role: 'user', text: contentText(message.content), author: entry.data.author, images: entry.data.images });
+      messages.push({ id: `user:${entryId}`, entryId, role: 'user', text: contentText(message.content), author: entry.data.author, images: entry.data.images });
     } else if (message?.role === 'assistant' && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
       const text = contentText(message.content);
-      if (text) messages.push({ id: `assistant:${entry.byTaskId}`, role: 'assistant', text });
+      if (text) messages.push({ id: `assistant:${entry.byTaskId}`, entryId, role: 'assistant', text });
     } else if (message?.role === 'toolResult') {
       let activity = message.toolName === subagentName ? workerActivity(message.details) : undefined;
       if (activity?.status === 'running' && message.isError) {
@@ -127,9 +126,16 @@ function makeView({ docs, items }: TranscriptView): View {
       const text = activity ? 'Subagent' : `${message.toolName}:\n${contentText(message.content)}`;
       const images = message.toolName === 'imagegen' || activity
         ? (message.details as { images?: ImageRef[] } | undefined)?.images : undefined;
-      messages.push({ id: `tool:${message.toolCallId}`, role: 'tool', text, images, ...(activity ? { activity } : {}) });
+      messages.push({ id: `tool:${message.toolCallId}`, entryId, role: 'tool', text, images, ...(activity ? { activity } : {}) });
     }
   }
+  return messages;
+}
+
+function makeView({ docs, entries, before }: ConversationView): View {
+  const live = docs[LiveDoc.definition.kind] as LiveState;
+  const inbox = docs[InboxDoc.definition.kind] as InboxState;
+  const messages = entryMessages(entries);
   for (const tool of live.tools ?? []) {
     if (tool.status !== 'done') {
       const activity = tool.name === subagentName ? workerActivity(tool.details) : undefined;
@@ -148,8 +154,8 @@ function makeView({ docs, items }: TranscriptView): View {
   });
   const status = live.runFailure || live.compactionFailure ? 'error'
     : live.run || live.compactions?.length ? 'running'
-    : messages.length ? 'finished' : 'idle';
-  return { status, messages, queue, compacting: Boolean(live.compactions?.length) };
+    : messages.length || before !== undefined ? 'finished' : 'idle';
+  return { status, messages, firstEntry: entries[0]?.id, hasEarlier: before !== undefined, queue, compacting: Boolean(live.compactions?.length) };
 }
 
 export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig) {
@@ -217,11 +223,8 @@ export async function openSession(path: string, publish: (view: View) => void, m
     const root = await harness.root(context, { agent: { model, cwd } });
     await root.configure({ cwd }, context);
     await runConfig.attach(harness, root);
-    const watch = await root.watch(context);
-    const transcript = new ConversationTranscript((query, limit, ctx) => root.entries(query, limit, undefined, ctx));
-    let snapshot = transcript.merge(watch.value);
-    while (snapshot.items[0]?.kind === 'earlier') snapshot = await transcript.loadEarlier(context);
-    let current = makeView(snapshot);
+    const watch = await root.watch(context, { min: historyPageSize, max: historyPageSize });
+    let current = makeView(watch.value);
     let usedTokens = contextTokens(await root.context(context));
     let tail = watch.value.entries.at(-1)?.id;
     let run = (watch.value.docs[LiveDoc.definition.kind] as LiveState).run;
@@ -254,19 +257,23 @@ export async function openSession(path: string, publish: (view: View) => void, m
         usedTokens = contextTokens(await root.context(context, { at: last }));
         tail = last;
       }
-      current = makeView(transcript.merge(call.value));
+      current = makeView(call.value);
       if (finishedTurn) await refreshGit();
       else publishView();
     });
     void watch.closed.then(end => {
       if (end.kind !== 'failed') return;
-      current = { ...makeView(transcript.merge(watch.value)), status: 'error' };
+      current = { ...makeView(watch.value), status: 'error' };
       publishView();
     });
     harness.resume();
 
     return {
       catalog: providerCatalog,
+      async history(before: number): Promise<HistoryPage> {
+        const { items, next } = await root.entries({ maxEntryId: (before - 1) as EntryId }, historyPageSize, undefined, context);
+        return { messages: entryMessages(items.toReversed()), firstEntry: items.at(-1)?.id, hasEarlier: next !== undefined };
+      },
       async authorize(request: ProviderRequest, interaction: ProviderInteraction) {
         await authorize(providerModels, providerCatalog, request, interaction);
         if (modelConfig) compaction = realCompactionSettings(models);

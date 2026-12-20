@@ -6,12 +6,13 @@ import { setupUpdates } from './updates.ts';
 import { setupSidebar } from './sidebar.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
+import { setupScroll } from './scroll.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
 import { setupSkills, setupCommands } from './skills.ts';
 import { setupEnvironment } from './environment.ts';
 import { clipboardImages, closeImagePreview, deleteImages, encodeImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
 import type { DraftImage } from './images.ts';
-import type { Agent, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
+import type { Agent, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 type Submission = Omit<ClientMessage, 'author' | 'images'> & { images?: DraftImage[] };
@@ -60,6 +61,8 @@ const context = document.querySelector<HTMLElement>('#context')!;
 const modelInfo = document.querySelector('#model-info')!;
 const git = document.querySelector('#git')!;
 const timeline = document.querySelector<HTMLElement>('#timeline')!;
+const scroll = setupScroll(timeline);
+const earlier = document.querySelector<HTMLButtonElement>('#load-history')!;
 const empty = document.querySelector<HTMLElement>('#empty')!;
 const emptyAvatar = document.querySelector('#empty-avatar')!;
 const emptyName = document.querySelector('#empty-name')!;
@@ -328,6 +331,39 @@ function renderMetadata(next: View) {
 
 let frame = 0;
 let latest: View;
+
+earlier.addEventListener('click', async () => {
+  const before = view?.firstEntry;
+  const socket = live;
+  if (!selected || !socket || !before) return;
+  earlier.disabled = true;
+  earlier.textContent = 'Loading…';
+  try {
+    const page = await api<HistoryPage>(`/api/history/${selected.id}/${before}`);
+    if (socket !== live || view?.firstEntry !== before) return;
+    const anchor = messages.firstElementChild;
+    const top = anchor?.getBoundingClientRect().top;
+    const fragment = document.createDocumentFragment();
+    for (const message of page.messages) {
+      const row = renderMessage(message);
+      updateMessage(row, message);
+      if (message.images) renderMessageImages(row.querySelector('.message-content')!, selected.id, message.images);
+      fragment.append(row);
+    }
+    messages.prepend(fragment);
+    view = { ...view, ...page, messages: [...page.messages, ...view.messages] };
+    earlier.hidden = !page.hasEarlier;
+    empty.hidden = true;
+    earlier.textContent = 'Load earlier messages';
+    if (anchor && top !== undefined) timeline.scrollTop += anchor.getBoundingClientRect().top - top;
+    scroll.update();
+  } catch {
+    if (socket === live) earlier.textContent = 'Retry loading earlier messages';
+  } finally {
+    if (socket === live) earlier.disabled = false;
+  }
+});
+
 function scheduleView(next: View) {
   latest = next;
   if (!frame) frame = requestAnimationFrame(() => {
@@ -337,7 +373,15 @@ function scheduleView(next: View) {
 }
 
 function renderView(next: View) {
-  const atBottom = !view || timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
+  const atBottom = !view || scroll.isAtBottom();
+  // Retain rows the reader has scrolled back to. Drop old rows in batches when following live output.
+  const start = next.firstEntry;
+  if (view && next.hasEarlier && start !== undefined && (!atBottom || view.messages.length < 100 || earlier.disabled)
+      && view.messages.some(row => row.entryId !== undefined && row.entryId >= start)) {
+    const prior = view.messages.filter(row => row.entryId !== undefined && row.entryId < start);
+    next = { ...next, firstEntry: view.firstEntry, hasEarlier: view.hasEarlier, messages: [...prior, ...next.messages] };
+  }
+  earlier.hidden = !next.hasEarlier;
   renderMetadata(next);
   // Most streamed frames change only the last row.
   let first = 0;
@@ -367,7 +411,7 @@ function renderView(next: View) {
     if (messages.children[index] !== row) messages.insertBefore(row, messages.children[index] ?? null);
   }
   while (messages.childElementCount > next.messages.length) messages.lastElementChild!.remove();
-  empty.hidden = next.messages.length > 0 || next.status === 'running';
+  empty.hidden = next.messages.length > 0 || Boolean(next.hasEarlier) || next.status === 'running';
 
   if (next.queue.length !== view?.queue.length || next.queue.some((text, index) => text !== view?.queue[index])) {
     queuedPrompts.replaceChildren(...next.queue.map(text => {
@@ -382,7 +426,7 @@ function renderView(next: View) {
   view = next;
   if (commandsChanged) refreshCommands();
   updateSend();
-  if (atBottom) timeline.scrollTop = timeline.scrollHeight;
+  if (atBottom) scroll.scrollToBottom();
 }
 
 function connect(path: string, receive: (data: string, socket: WebSocket) => void, disconnected: (code: number) => void) {
@@ -488,11 +532,16 @@ function receiveLive(data: string, socket: WebSocket) {
     case 'view': {
       const retry = !live;
       live = socket;
+      if (retry) {
+        earlier.disabled = false;
+        earlier.textContent = 'Load earlier messages';
+      }
       scheduleView(message.view);
       if (retry) for (const request of outbox.pending) sendSubmission(request, socket);
       break;
     }
     case 'offline':
+      earlier.disabled = true;
       live = undefined;
       compacting.hidden = true;
       updateSend();
@@ -523,6 +572,8 @@ function selectAgent(agent: Agent | undefined) {
   cancelAnimationFrame(frame);
   frame = 0;
   view = undefined;
+  earlier.hidden = true;
+  scroll.scrollToBottom();
   git.textContent = context.textContent = modelInfo.textContent = '';
   messages.replaceChildren();
   queuedPrompts.replaceChildren();
@@ -541,6 +592,7 @@ function selectAgent(agent: Agent | undefined) {
         return;
       }
       live = undefined;
+      earlier.disabled = true;
       stopTyping();
       compacting.hidden = true;
       typing.textContent = '';

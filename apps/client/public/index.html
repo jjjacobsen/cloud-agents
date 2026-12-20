@@ -111,6 +111,7 @@
     <main id="conversation" hidden>
       <div class="timeline" id="timeline">
         <div class="thread column">
+          <button id="load-history" type="button" class="secondary" hidden>Load earlier messages</button>
           <div class="empty" id="empty" hidden>
             <span class="avatar agent-avatar" id="empty-avatar" aria-hidden="true"></span>
             <h2 id="empty-name"></h2>
@@ -119,6 +120,9 @@
         </div>
       </div>
       <footer class="column">
+        <button id="scroll-to-bottom" type="button" aria-label="Scroll to bottom" title="Scroll to bottom" aria-controls="timeline" hidden>
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 5v10m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
         <section class="queue" id="queue" aria-labelledby="queue-heading" hidden>
           <h2 id="queue-heading">Queue <span id="queue-count"></span></h2>
           <ol id="queued-prompts"></ol>

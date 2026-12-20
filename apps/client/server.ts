@@ -8,7 +8,7 @@ import { resumeUpdate, updating } from './updates.ts';
 import { transfer } from './backups.ts';
 import { registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
-import type { Agent, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { Agent, HistoryPage, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { allowed, api, identify, removeAgentAccess, type Device } from './auth.ts';
@@ -23,6 +23,7 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/scroll.ts', ['text/javascript', stripTypeScriptTypes(asset('scroll.ts'))]],
   ['/skills.css', ['text/css', asset('skills.css')]],
   ['/skills.ts', ['text/javascript', stripTypeScriptTypes(asset('skills.ts'))]],
   ['/environment.css', ['text/css', asset('environment.css')]],
@@ -166,8 +167,8 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-type Request = { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
-type Result = SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
+type Request = { type: 'history'; before: number } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
+type Result = HistoryPage | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
 const requests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: Result) => void }>();
 
 function machineRequest(id: string, command?: Record<string, unknown>) {
@@ -190,6 +191,7 @@ function removeMachine(id: string) {
   publishAgents();
 }
 
+function requestRunner(agent: string, payload: Extract<Request, { type: 'history' }>): Promise<HistoryPage | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'skills' }>): Promise<SkillResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'workspace' }>): Promise<WorkspaceResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'environment' }>): Promise<EnvironmentResult>;
@@ -206,7 +208,7 @@ function requestRunner(agent: string, payload: Request): Promise<Result> {
       resolve(result);
     }
     const timer = setTimeout(() => finish({ error: 'Agent request timed out' }), 80_000);
-    const write = payload.type !== 'image' && !['status', 'list'].includes(payload.request.action);
+    const write = 'request' in payload && !['status', 'list'].includes(payload.request.action);
     requests.set(id, { runner, write, finish });
     runner.send(JSON.stringify({ ...payload, id }));
   });
@@ -333,7 +335,7 @@ function register(peer: WebSocket, id: string) {
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
-    if (parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
+    if (parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
       const pending = requests.get(parsed.id);
       if (pending?.runner === peer) pending.finish(parsed.type === 'image' ? { picture: parsed.picture } : parsed.result);
       return;

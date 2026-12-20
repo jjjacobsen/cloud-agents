@@ -69,9 +69,24 @@ function connect() {
       const result = guest ? environment(message.request) : { error: 'Environment variables require an agent VM' };
       return send(connection, { type: 'environment', id: message.id, result });
     }
+    if (message.type === 'history') {
+      const { id, before } = message;
+      if (typeof id !== 'string') return;
+      if (!Number.isSafeInteger(before) || before < 1) {
+        return send(connection, { type: 'history', id, result: { error: 'Invalid history cursor' } });
+      }
+      try {
+        const page = await session.history(before);
+        send(connection, { type: 'history', id, result: page });
+      } catch {
+        send(connection, { type: 'history', id, result: { error: 'Could not load history' } });
+      }
+      return;
+    }
     if (message.type === 'image') {
-      const visible = view.messages.some(entry => entry.images?.some(ref => ref.id === message.imageId));
-      const picture = visible ? readPicture(message.imageId) : undefined;
+      // The guest has its own image store, including images outside the live window.
+      const allowed = guest || view.messages.some(entry => entry.images?.some(ref => ref.id === message.imageId));
+      const picture = allowed ? readPicture(message.imageId) : undefined;
       return send(connection, { type: 'image', id: message.id, picture });
     }
     if (message.type === 'workspace') {
