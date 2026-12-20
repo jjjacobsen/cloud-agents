@@ -129,6 +129,7 @@
           <a href="/settings/global">Global instructions</a>
           <a href="/settings/agents">Agents</a>
           <a href="/settings/hosts">Hosts</a>
+          <a href="/settings/backups">Backups</a>
           <a href="/settings/voice">Voice</a>
         </nav>
       </aside>
@@ -137,6 +138,10 @@
         <section data-section="hosts" aria-labelledby="hosts-title" hidden>
           <h2 id="hosts-title">Hosts</h2>
           <div id="hosts"></div>
+        </section>
+        <section data-section="backups" aria-labelledby="backups-title" hidden>
+          <h2 id="backups-title">Backups</h2>
+          <div id="backups"></div>
         </section>
         <section data-section="voice" aria-labelledby="voice-title" hidden>
           <h2 id="voice-title">Voice</h2>
@@ -204,8 +209,8 @@
           <p id="no-settings-agents" hidden>No agents available</p>
           <div id="provisioning"></div>
           <div id="editor-switcher" hidden><select aria-label="Agent"></select></div>
-          <section id="machine" class="settings-card" hidden></section>
           <div id="agent-editors"></div>
+          <section id="machine" class="settings-card" hidden></section>
           <template id="agent-editor">
             <div class="agent-editor">
               <form class="settings-card" data-scope="agent" method="post">
@@ -218,6 +223,7 @@
                   <button type="button" class="secondary preview-button">Effective instructions</button>
                 </div>
               </form>
+              <hr class="agent-divider">
               <section class="settings-card workspace-settings">
                 <h3>Workspace</h3>
                 <fieldset class="workspace-fields" hidden>

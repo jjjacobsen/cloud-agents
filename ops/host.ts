@@ -1,10 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
 import type { StatsFs } from 'node:fs';
-import { readdir, statfs, unlink } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, rename, rm, statfs, unlink } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
 
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const host = process.argv[2];
@@ -18,6 +19,7 @@ const limaHome = resolve(process.env.LIMA_HOME || join(home, '.lima'));
 const domain = `gui/${userInfo().uid}`;
 const linkPrefix = 'local.cloud-agents.link.';
 const createScript = fileURLToPath(new URL('./create-vm.sh', import.meta.url));
+const enableScript = fileURLToPath(new URL('./enable-mac.sh', import.meta.url));
 const env = { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH}` };
 const exec = promisify(execFile);
 const GiB = 2 ** 30;
@@ -25,7 +27,7 @@ const GiB = 2 ** 30;
 type State = { type: 'state'; id: string; status: 'creating' | 'ready' | 'failed' };
 type Vm = { id: string; arch: string; status: 'running' | 'stopped' | 'unknown'; cpus: number; memory: number; disk: number };
 type Inventory = { type: 'inventory'; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
-type Action = 'start' | 'stop' | 'restart' | 'delete';
+type Action = 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore';
 type Manage = { id: string; requestId: string; action: Action };
 class ActionError extends Error {}
 
@@ -156,39 +158,149 @@ async function unload(target: string) {
   await step('Could not unload the VM LaunchAgent', '/bin/launchctl', 'bootout', target);
 }
 
-async function applyAction({ id, action }: Manage) {
-  const vm = (await managedVms()).find(vm => vm.id === id);
-  if (!vm) throw new ActionError('VM is not managed by Cloud Agents');
-  if (action === 'delete' && vm.status !== 'stopped') throw new ActionError('Stop the VM before deleting it');
-  if (vm.status !== (action === 'start' || action === 'delete' ? 'stopped' : 'running')) throw new ActionError('VM status changed. Check its state and try again');
+function linkService(id: string) {
+  return `${domain}/${linkPrefix}${id}`;
+}
 
-  const limaService = `${domain}/io.lima-vm.autostart.${id}`;
-  const link = `${domain}/${linkPrefix}${id}`;
-  const plist = join(agents, `${linkPrefix}${id}.plist`);
-  if (action === 'stop') {
-    await step('Could not stop the VM', 'limactl', 'stop', '--tty=false', id);
-    await step('Could not disable VM automatic startup', 'limactl', 'autostart', 'disable', '--tty=false', id);
-    await unload(limaService);
-    // Keep the link plist as the ownership record, but do not retry SSH while stopped.
-    await step('Could not disable the VM tunnel', '/bin/launchctl', 'disable', link);
-    await unload(link);
-  } else if (action === 'delete') {
-    await step('Could not remove VM automatic startup', 'limactl', 'autostart', 'disable', '--tty=false', id);
-    await unload(limaService);
-    await unload(link);
-    await step('Could not delete the VM', 'limactl', 'delete', '--tty=false', id);
-    await unlink(plist).catch(() => console.error('Deleted VM but could not remove its link registration'));
-  } else {
-    if (action === 'restart') {
-      await step('Could not restart the VM', 'limactl', 'restart', '--tty=false', id);
-    } else {
-      await step('Could not enable VM automatic startup', 'limactl', 'autostart', 'enable', '--tty=false', id);
-      await step('Could not start the VM', 'limactl', 'start', '--tty=false', '--timeout=2m', id);
-      await unload(link);
-      await step('Could not enable the VM tunnel', '/bin/launchctl', 'enable', link);
-      await step('Could not start the VM tunnel', '/bin/launchctl', 'bootstrap', domain, plist);
+function linkPlist(id: string) {
+  return join(agents, `${linkPrefix}${id}.plist`);
+}
+
+async function vmStatus(id: string) {
+  return (await managedVms()).find(vm => vm.id === id)?.status;
+}
+
+function limaService(id: string) {
+  return `${domain}/io.lima-vm.autostart.${id}`;
+}
+
+async function disableAutostart(id: string) {
+  await step('Could not disable VM automatic startup', 'limactl', 'autostart', 'disable', '--tty=false', id);
+  await unload(limaService(id));
+}
+
+async function disableLink(id: string) {
+  // Keep the link plist as the ownership record, but do not retry SSH while stopped.
+  await step('Could not disable the VM tunnel', '/bin/launchctl', 'disable', linkService(id));
+  await unload(linkService(id));
+}
+
+async function stop(id: string) {
+  await step('Could not stop the VM', 'limactl', 'stop', '--tty=false', id);
+  await disableAutostart(id);
+  await disableLink(id);
+}
+
+async function start(id: string) {
+  await step('Could not enable VM automatic startup', 'limactl', 'autostart', 'enable', '--tty=false', id);
+  await step('Could not start the VM', 'limactl', 'start', '--tty=false', '--timeout=2m', id);
+  await unload(linkService(id));
+  await step('Could not enable the VM tunnel', '/bin/launchctl', 'enable', linkService(id));
+  await step('Could not start the VM tunnel', '/bin/launchctl', 'bootstrap', domain, linkPlist(id));
+}
+
+async function backup(id: string, requestId: string, status: 'running' | 'stopped') {
+  const metadata = await backupMetadata(requestId, id, host).catch(() => { throw new ActionError('Could not get backup metadata'); });
+  try {
+    if (status === 'running') await stop(id);
+    if (await vmStatus(id) !== 'stopped') throw new ActionError('VM did not stop');
+    await uploadArchive(requestId, join(limaHome, id), metadata).catch(() => { throw new ActionError('Could not upload the VM backup'); });
+  } finally {
+    if (status === 'running') {
+      try {
+        if (await vmStatus(id) === 'stopped') await start(id);
+        if (await vmStatus(id) !== 'running') throw new Error('VM did not start');
+      } catch {
+        throw new ActionError('Could not return the VM to its running state after backup');
+      }
     }
   }
+}
+
+async function entry(path: string) {
+  return lstat(path).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+}
+
+async function restoreTarget(id: string, target: string) {
+  const [instance, plist] = await Promise.all([entry(target), entry(linkPlist(id))]);
+  if ((plist && !plist.isFile()) || (instance && (!instance.isDirectory() || !plist))) {
+    throw new ActionError('Restore conflicts with an unmanaged VM or tunnel');
+  }
+  if (instance && await vmStatus(id) !== 'stopped') throw new ActionError('Restore requires a stopped managed VM');
+  return { instance, plist };
+}
+
+async function restore(id: string, requestId: string) {
+  const target = join(limaHome, id);
+  await restoreTarget(id, target);
+  await mkdir(limaHome, { recursive: true, mode: 0o700 });
+  const stage = await mkdtemp(join(limaHome, '_cloud-agents-restore-'));
+  const staged = join(stage, 'instance');
+  const previous = join(stage, 'previous');
+  let saved = false, installed = false, registered = false, keepStage = false;
+  try {
+    await mkdir(staged, { mode: 0o700 });
+    await extractArchive(requestId, staged, id, host).catch(() => { throw new ActionError('Could not extract the VM backup for this host'); });
+    const { instance, plist } = await restoreTarget(id, target);
+    if (instance) await disableAutostart(id);
+    else {
+      await step('Could not disable VM automatic startup', '/bin/launchctl', 'disable', limaService(id));
+      await unload(limaService(id));
+    }
+    await disableLink(id);
+    if (instance) {
+      await rename(target, previous);
+      saved = true;
+    }
+    await rename(staged, target);
+    installed = true;
+    if (!plist) {
+      await step('Could not register the restored VM tunnel', '/bin/bash', enableScript, '--register-link', id);
+      registered = true;
+    }
+    const { vms } = await freshInventory().catch(() => { throw new ActionError('Could not refresh host inventory'); });
+    if (vms.find(vm => vm.id === id)?.status !== 'stopped') throw new ActionError('Restored VM is not stopped');
+  } catch (error) {
+    try {
+      if (installed) await rename(target, staged);
+      if (saved) await rename(previous, target);
+      if (registered) await unlink(linkPlist(id));
+    } catch {
+      keepStage = true;
+      throw new ActionError('Could not roll back the restore. Inspect the VM and its restore directory on the Mac');
+    }
+    throw error;
+  } finally {
+    if (!keepStage) await rm(stage, { recursive: true, force: true }).catch(() => console.error('Could not clean up VM restore staging'));
+  }
+}
+
+async function applyAction({ id, action, requestId }: Manage) {
+  const status = await vmStatus(id);
+  if (!status) throw new ActionError('VM is not managed by Cloud Agents');
+  if (action === 'backup') {
+    if (status === 'unknown') throw new ActionError('Could not read VM state');
+    await backup(id, requestId, status);
+    return status;
+  }
+  if (action === 'delete' && status !== 'stopped') throw new ActionError('Stop the VM before deleting it');
+  if (status !== (action === 'start' || action === 'delete' ? 'stopped' : 'running')) throw new ActionError('VM status changed. Check its state and try again');
+  if (action === 'stop') {
+    await stop(id);
+    return 'stopped';
+  }
+  if (action === 'delete') {
+    await disableAutostart(id);
+    await unload(linkService(id));
+    await step('Could not delete the VM', 'limactl', 'delete', '--tty=false', id);
+    await unlink(linkPlist(id)).catch(() => console.error('Deleted VM but could not remove its link registration'));
+    return undefined;
+  }
+  if (action === 'restart') await step('Could not restart the VM', 'limactl', 'restart', '--tty=false', id);
+  else await start(id);
+  return 'running';
 }
 
 async function manage(request: Manage) {
@@ -200,18 +312,15 @@ async function manage(request: Manage) {
   } else {
     busy = true;
     try {
-      await applyAction(request);
+      if (action === 'restore') await restore(id, requestId);
+      else {
+        const expected = await applyAction(request);
+        const { vms } = await freshInventory().catch(() => { throw new ActionError('Could not refresh host inventory'); });
+        if (vms.find(vm => vm.id === id)?.status !== expected) throw new ActionError('VM did not reach the requested state');
+      }
     } catch (cause) {
       error = cause instanceof ActionError ? cause.message : 'Could not manage the VM';
-    }
-    try {
-      const { vms } = await freshInventory();
-      const status = vms.find(vm => vm.id === id)?.status;
-      const expected = action === 'delete' ? undefined : action === 'stop' ? 'stopped' : 'running';
-      if (status !== expected) error ??= 'VM did not reach the requested state';
-    } catch {
-      logInventoryError();
-      error ??= 'Could not refresh host inventory';
+      await freshInventory().catch(logInventoryError);
     }
     busy = false;
   }
@@ -231,7 +340,7 @@ function receive(data: unknown) {
   if (type === 'create' && /^ca-[a-f0-9]{12}$/.test(id) && Object.keys(message).length === 5) {
     void create(id, cpus, memory, disk);
   } else if (type === 'manage' && Object.keys(message).length === 4 &&
-      (action === 'start' || action === 'stop' || action === 'restart' || action === 'delete') &&
+      (action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore') &&
       typeof requestId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId)) {
     void manage({ id, action, requestId });
   }

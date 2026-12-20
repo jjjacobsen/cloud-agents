@@ -108,7 +108,7 @@ function mountProvisioning() {
       <p class="save-status" role="status"></p>
       <button type="button" class="secondary">Back to agents</button>
     </section>
-    <dialog class="provisioning-dialog" aria-labelledby="provisioning-title">
+    <dialog class="provisioning-dialog new-agent-dialog" aria-labelledby="provisioning-title">
       <form class="settings-card">
         <h3 id="provisioning-title">New agent</h3>
         <label>Name<input name="name" maxlength="64" required autofocus></label>
@@ -375,7 +375,7 @@ function mountProvisioning() {
   return syncRoute;
 }
 
-type MachineAction = 'start' | 'stop' | 'restart' | 'delete';
+type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'delete';
 type Machine = {
   host: string;
   arch?: string;
@@ -386,6 +386,7 @@ type Machine = {
   runner: 'offline' | 'idle' | 'running' | 'finished' | 'error';
   busy: boolean;
   action?: string;
+  backupComplete?: boolean;
   error?: string;
   name: string;
 };
@@ -410,8 +411,10 @@ function mountMachine(section: HTMLElement) {
       <button type="button" class="secondary" value="start">Start</button>
       <button type="button" class="secondary" value="stop">Stop</button>
       <button type="button" class="secondary" value="restart">Restart</button>
+      <button type="button" class="secondary" value="backup" aria-describedby="backup-machine-note">Back up</button>
       <button type="button" class="secondary machine-delete" value="delete">Delete</button>
     </div>
+    <p class="provisioning-resources"><span id="backup-machine-note" hidden>A running VM stops and restarts automatically during backup. </span><a href="/settings/backups">View backups</a></p>
     <p class="machine-status save-status" role="status"></p>
     <dialog class="provisioning-dialog" aria-labelledby="delete-machine-title" aria-describedby="delete-machine-warning">
       <form class="settings-card">
@@ -430,6 +433,7 @@ function mountMachine(section: HTMLElement) {
   const resources = section.querySelector<HTMLElement>('.provisioning-resources')!;
   const status = section.querySelector<HTMLElement>('.machine-status')!;
   const buttons = section.querySelectorAll<HTMLButtonElement>('.machine-actions button');
+  const backupNote = section.querySelector<HTMLElement>('#backup-machine-note')!;
   const dialog = section.querySelector('dialog')!;
   const form = dialog.querySelector('form')!;
   const name = form.querySelector('strong')!;
@@ -451,6 +455,8 @@ function mountMachine(section: HTMLElement) {
 
   function can(action: MachineAction) {
     if (!machine || machine.action || posting.has(id) || working()) return false;
+    if (action === 'backup') return machine.status === 'stopped' ||
+      (machine.status === 'running' && (machine.runner === 'idle' || machine.runner === 'finished'));
     return machine.status === (action === 'start' || action === 'delete' ? 'stopped' : 'running');
   }
 
@@ -458,10 +464,12 @@ function mountMachine(section: HTMLElement) {
     const pending = posting.get(id);
     const action = pending ?? machine?.action;
     const error = !pending && (loadError || commandError || machine?.error);
-    text(status, error || (action ? `In progress: ${action}` : !machine ? 'Checking machine…'
+    text(status, error || (action === 'backup' ? 'Backing up…' : action ? `In progress: ${action}` : !machine ? 'Checking machine…'
       : machine.busy ? 'Host is busy' : working() ? 'Agent is working'
-      : machine.status === 'running' && machine.runner === 'offline' ? 'Runner offline. Work may still be in progress' : ''));
+      : machine.status === 'running' && machine.runner === 'offline' ? 'Runner offline. Work may still be in progress'
+      : machine.backupComplete ? 'Backup complete' : ''));
     status.toggleAttribute('data-error', Boolean(error));
+    if (machine && action !== 'backup') backupNote.hidden = machine.status !== 'running';
     for (const button of buttons) button.disabled = !can(button.value as MachineAction);
     if (!dialog.open) return;
     if (!can('delete')) dialog.close();
@@ -541,7 +549,7 @@ function mountMachine(section: HTMLElement) {
       });
       if (response.status !== 202) error = (await response.json()).error;
     } catch {
-      error = `Could not ${action} agent`;
+      error = `Could not ${action === 'backup' ? 'back up' : action} agent`;
     }
     posting.delete(target);
     if (target !== id) return;

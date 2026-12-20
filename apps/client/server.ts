@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
+import { transfer } from './backups.ts';
 import { registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
 import type { Agent, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
@@ -18,6 +19,7 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/backups.ts', ['text/javascript', stripTypeScriptTypes(asset('backups.ts'))]],
   ['/github.ts', ['text/javascript', stripTypeScriptTypes(asset('github.ts'))]],
   ['/github.css', ['text/css', asset('github.css')]],
   ['/copy.ts', ['text/javascript', stripTypeScriptTypes(asset('copy.ts'))]],
@@ -160,6 +162,7 @@ function removeMachine(id: string) {
   agents.delete(id);
   removeAgentAccess(id);
   for (const [socket, client] of clients) {
+    client.device.agents = client.device.agents.filter(agent => agent !== id);
     if (client.agent === id) socket.close(4003);
   }
   publishAgents();
@@ -186,6 +189,10 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; form-action 'self' https://github.com");
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
+  if (req.socket.localPort === 4310 && req.url?.startsWith('/transfer/') && !req.headers.origin) {
+    void transfer(req, res).catch(() => res.destroy());
+    return;
+  }
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
     api(req, res, identify(req), revoke, syncSettings, machineRequest, workspace).catch(error => {
@@ -195,7 +202,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   const path = req.url!.split('?', 1)[0];
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|hosts|voice))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|hosts|backups|voice))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
@@ -205,6 +212,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
 // Only the browser listener may sit behind an HTTPS reverse proxy.
 for (const port of [4310, 4312]) {
   const http = createServer(serve);
+  if (port === 4310) http.requestTimeout = 24 * 60 * 60_000;
   http.on('upgrade', (req, socket, head) => {
     const list = req.url === '/agents';
     const [, route, id] = req.url?.match(/^\/(runner|host|live|authorize)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
@@ -215,7 +223,7 @@ for (const port of [4310, 4312]) {
 
     sockets.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
-      if (host) return registerHost(peer, id, removeMachine);
+      if (host) return registerHost(peer, id, removeMachine, syncSettings);
       if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);

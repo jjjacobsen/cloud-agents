@@ -1,6 +1,7 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelFields } from './controls.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown } from './markdown.ts';
+import { setupBackups } from './backups.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
@@ -515,7 +516,8 @@ function syncRoute() {
     setupProvisioning();
     if (settings?.agents.length) showEditor();
   }
-  if (settingsSection === 'hosts') setupHosts();
+  if (settingsSection === 'backups') setupBackups();
+  else if (settingsSection === 'hosts') setupHosts();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
   else if (settingsSection === 'devices') void loadDevices(currentDevice!);
   else if (!settings && !loadingSettings) void loadSettings(currentDevice!);
@@ -968,7 +970,7 @@ enhanceSelect(agentSelect);
 agentSelect.addEventListener('change', () => navigate(agentSelect.value));
 document.addEventListener('click', event => {
   if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const link = (event.target as Element).closest<HTMLAnchorElement>('#brand, #agents a, #settings-nav a, #settings-back, #open-settings');
+  const link = (event.target as Element).closest<HTMLAnchorElement>('#brand, #agents a, #settings-nav a, #settings-back, #open-settings, #machine a');
   if (!link) return;
   event.preventDefault();
   navigate(link.pathname);

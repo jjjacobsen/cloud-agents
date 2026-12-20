@@ -22,10 +22,11 @@
   background: var(--surface);
   color: var(--text);
 }
+.new-agent-dialog { width: min(38rem, 94vw); }
 .provisioning-dialog::backdrop { background: rgb(0 0 0 / 45%); }
 .provisioning-actions, .machine-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .provisioning-actions { justify-content: flex-end; }
-#machine { display: grid; gap: 8px; margin-top: 12px; }
+#machine { display: grid; gap: 8px; margin-top: 18px; }
 .machine-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: 6px 12px; margin: 0; }
 .machine-details dt { color: var(--muted); font-size: 13px; }
 .machine-details dd { margin: 0; overflow-wrap: anywhere; }
@@ -41,3 +42,12 @@
 #hosts :is(code, pre), .provisioning-hosts { overflow-wrap: anywhere; }
 .provisioning-hosts { padding-inline-start: 20px; }
 .provisioning-hosts li + li { margin-top: 6px; }
+#backups { display: grid; gap: 12px; }
+.backup-storage { display: grid; gap: 6px; }
+.backup-list, .backup-operations { margin: 0; padding: 0; list-style: none; }
+.backup-operations { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.backup-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.backup-card > div { flex: 1 1 14rem; min-width: 0; }
+#backups code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.backup-confirmation strong { white-space: pre-wrap; }
+.backup-confirmation strong, .backup-card p { overflow-wrap: anywhere; }

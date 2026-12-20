@@ -32,6 +32,14 @@ Under **Virtual machine**, stop or restart an idle VM. Stopping disables automat
 
 To delete a stopped VM, type the agent name. This removes the VM disk, conversation, workspace and local credentials without a backup. Revoke any external credentials separately
 
+## Back up and restore
+
+In **Settings → Agents → Virtual machine**, select **Back up**. A running idle VM stops for the backup and restarts afterward. A stopped VM stays stopped. Keep the host and web service online until the operation finishes
+
+Each backup is one `.tar.gz` file in `~/.local/share/cloud-agents-client/backups` on the web host. The archive contains the VM disk, Lima configuration and identity, agent name, instructions and model settings. It includes **unencrypted credentials**. Keep copies on private encrypted storage. To use another volume, link the backup directory to a dedicated folder owned by the web service user with mode `0700`
+
+To restore, put the original archive in that directory. Open **Settings → Backups**, select **Restore** and confirm the name. Restore only trusted files. The original Mac, host ID and Lima installation keys are required. Stop the VM first if it still exists. Restore replaces the stopped VM and starts it. It does not roll back global settings or device permissions. Grant members access again after restoring a deleted agent
+
 ## Manual creation
 
 From the repository root on the VM host, create a fresh instance:

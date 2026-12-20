@@ -2,6 +2,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync } from 'node:fs
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { BackupMetadata } from './backups.ts';
 import type { Settings, ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
 
 const system = readFileSync(new URL('../../packages/protocol/system.md', import.meta.url), 'utf8').trim();
@@ -93,6 +94,31 @@ export function rememberMachine(host: string, vm: Omit<Machine, 'host' | 'retire
     ON CONFLICT(id) DO UPDATE SET cpus = excluded.cpus, memory = excluded.memory, disk = excluded.disk
     WHERE host = excluded.host AND retired = 0 AND (cpus <> excluded.cpus OR memory <> excluded.memory OR disk <> excluded.disk)`)
     .run(vm.id, host, vm.cpus, vm.memory, vm.disk);
+}
+
+export function backupMetadata(id: string): BackupMetadata {
+  const row = store().prepare(`SELECT id, host, name, instructions, choices, cpus, memory, disk
+    FROM agents JOIN machines USING (id) WHERE id = ? AND retired = 0`).get(id);
+  if (!row) throw new Error('Unknown agent VM');
+  return { version: 1, created: new Date().toISOString(), ...row } as BackupMetadata;
+}
+
+export function restoreAgent(data: BackupMetadata) {
+  const db = store();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    rememberMachine(data.host, data);
+    db.prepare('UPDATE machines SET retired = 0, cpus = ?, memory = ?, disk = ? WHERE id = ? AND host = ?')
+      .run(data.cpus, data.memory, data.disk, data.id, data.host);
+    db.prepare(`INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions, choices = excluded.choices`)
+      .run(data.id, data.name, data.instructions, data.choices);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  catalogs.delete(data.id);
 }
 
 export function retireAgent(id: string) {

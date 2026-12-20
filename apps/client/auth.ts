@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
 import type { WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
-import { createAgent, provisioning } from './provisioning.ts';
+import { backupStatus, createAgent, managing, provisioning, restoreBackup } from './provisioning.ts';
 import { settings, updateSettings } from './settings.ts';
 
 export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
@@ -198,7 +198,7 @@ export async function api(
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
-  const method = vm || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
+  const method = vm || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
     : path === '/api/me' || path === '/api/devices' ? 'GET'
     : target || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
@@ -215,6 +215,7 @@ export async function api(
       .all().map(toDevice));
   }
 
+  if (path === '/api/backups' && method === 'GET') return json(res, 200, await backupStatus(machine));
   if (vm && method === 'GET') {
     const result = machine(vm);
     return result ? json(res, 200, result) : fail(res, 404, 'Unknown agent');
@@ -249,6 +250,14 @@ export async function api(
     const result = await workspace(target, body as WorkspaceRequest);
     return json(res, 'error' in result ? 400 : 200, result);
   }
+  if (path === '/api/backups') {
+    try {
+      await restoreBackup(body, machine, () => Boolean(db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)));
+      return json(res, 202, { ok: true });
+    } catch (error) {
+      return fail(res, 400, error instanceof Error && !('code' in error) ? error.message : 'Could not read the backup');
+    }
+  }
   if (vm || path === '/api/provision') {
     try {
       const result = vm ? machine(vm, body) : createAgent(body);
@@ -259,6 +268,7 @@ export async function api(
     }
   }
   if (path === '/api/settings') {
+    if (body.scope === 'agent' && typeof body.id === 'string' && managing(body.id)) return fail(res, 409, 'VM operation in progress');
     let result;
     try {
       result = updateSettings(body);

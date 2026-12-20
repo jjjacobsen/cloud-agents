@@ -36,13 +36,9 @@ pack() {
   COPYFILE_DISABLE=1 tar --exclude='.*' --exclude=node_modules -cf - "$@"
 }
 
-supervise() {
-  local label="local.cloud-agents.$1"
-  local plist="$agents/$label.plist"
-  shift
-  if launchctl print "$domain/$label" >/dev/null 2>&1; then
-    launchctl bootout "$domain/$label"
-  fi
+write_plist() {
+  local label=$1 plist=$2
+  shift 2
   plutil -create xml1 "$plist"
   plutil -insert Label -string "$label" "$plist"
   plutil -insert ProgramArguments -array "$plist"
@@ -53,8 +49,27 @@ supervise() {
   done
   plutil -insert KeepAlive -bool YES "$plist"
   plutil -insert ThrottleInterval -integer 10 "$plist"
+}
+
+supervise() {
+  local label="local.cloud-agents.$1"
+  local plist="$agents/$label.plist"
+  shift
+  if launchctl print "$domain/$label" >/dev/null 2>&1; then
+    launchctl bootout "$domain/$label"
+  fi
+  write_plist "$label" "$plist" "$@"
   launchctl bootstrap "$domain" "$plist"
 }
+
+# Keep the registration for a stopped restore without running the tunnel.
+register_link() (
+  local label="local.cloud-agents.link.$1" temp
+  temp=$(mktemp "$agents/.cloud-agents-link.XXXXXXXX")
+  trap 'rm -f "$temp"' EXIT
+  write_plist "$label" "$temp" /bin/bash "$dir/ops/tunnel.sh" link "$1"
+  ln "$temp" "$agents/$label.plist"
+)
 
 enable_link() {
   limactl autostart enable "$1"
@@ -87,7 +102,7 @@ main() {
   fi
   mac_setup
   if [[ -n $host ]]; then
-    pack ops/{create-vm,enable-mac,tunnel}.sh ops/host.ts images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
+    pack ops/{create-vm,enable-mac,tunnel}.sh ops/{host,archive}.ts images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
       (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$dir")
   else
     mkdir -p "$dir/ops"
@@ -104,5 +119,12 @@ main() {
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  main "$@"
+  if [[ ${1:-} == --register-link ]]; then
+    [[ $# == 2 ]] || usage
+    valid_name "$2" || usage
+    mac_setup
+    register_link "$2"
+  else
+    main "$@"
+  fi
 fi
