@@ -28,6 +28,11 @@
 }
 .select-trigger:hover:not(:disabled), .select-trigger[aria-expanded="true"] { background: var(--subtle); }
 .select-trigger[aria-expanded="true"] { border-color: var(--accent); }
+.sidebar-edit-row .select-control { flex: 0 0 min(34%, 140px); }
+.sidebar-edit-row .select-trigger { gap: 6px; min-height: 38px; padding-inline: 7px 10px; font-size: inherit; }
+@media (max-width: 620px) {
+  .sidebar-edit-row .select-trigger { min-height: 44px; }
+}
 .select-popup {
   position: fixed;
   inset: auto;

@@ -38,9 +38,11 @@
           <button class="sidebar-action" id="edit-sidebar" type="button" aria-label="Edit agent groups" aria-haspopup="dialog" aria-controls="sidebar-organizer">Edit</button>
         </div>
         <nav id="agents" aria-label="Agents">
-          <input id="agent-search" type="search" aria-label="Search agents" placeholder="Search…" autocomplete="off">
-          <div id="agent-links"></div>
-          <p id="agent-search-empty" role="status" hidden>No matching agents</p>
+          <input id="agent-search" type="search" aria-label="Search agents" placeholder="Search…" autocomplete="off" hidden>
+          <div id="agent-list">
+            <div id="agent-links"></div>
+            <p id="agent-search-empty" role="status" hidden>No matching agents</p>
+          </div>
         </nav>
         <div class="sidebar-footer">
           <div class="sidebar-tools">

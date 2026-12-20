@@ -218,6 +218,7 @@ export function enhanceSelect(select: HTMLSelectElement) {
         break;
     }
   });
+  return trigger;
 }
 
 function selectField(labelText: string, name: string, container: HTMLElement) {

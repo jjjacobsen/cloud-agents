@@ -30,6 +30,9 @@
 .machine-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: 6px 12px; margin: 0; }
 .machine-details dt { color: var(--muted); font-size: 13px; }
 .machine-details dd { margin: 0; overflow-wrap: anywhere; }
+.machine-ssh { min-width: 0; }
+.machine-ssh summary { cursor: pointer; color: var(--accent); }
+.machine-ssh p { margin-block: 8px; }
 .machine-status.save-status { display: block; min-height: 1.5em; }
 :is(.machine-delete, .backup-delete).secondary:not(:disabled) { color: var(--error); }
 :is(.machine-delete, .backup-delete).secondary:hover:not(:disabled) { background: var(--error-wash); }

@@ -89,6 +89,7 @@ a { color: var(--accent); }
   text-transform: uppercase;
 }
 #agents { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+#agent-search-empty { padding: 7px; color: var(--muted); }
 #agent-links, .agent-group-links { display: grid; gap: 4px; }
 .agent-group-links { padding-inline-start: 10px; }
 #mobile-agents { display: none; }
@@ -176,6 +177,8 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 :root:not([data-theme="dark"]) .theme-moon, :root[data-theme="dark"] .theme-sun { display: none; }
 
 @media (width > 620px) {
+  #agents { display: flex; flex: 1; flex-direction: column; overflow: visible; }
+  #agent-list { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
   :root[data-sidebar-mode="hover"] .sidebar:is(:hover, :has(:focus-visible, .picker-trigger[aria-expanded="true"])) .sidebar-panel {
     width: var(--sidebar-width);
     box-shadow: 4px 0 16px var(--shadow);
@@ -185,7 +188,7 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
   :root[data-sidebar-mode="hover"] .sidebar:not(:hover, :has(:focus-visible, .picker-trigger[aria-expanded="true"])) {
     & .rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     & .sidebar-heading { justify-content: center; margin-inline: 0; }
-    & h2 { display: none; }
+    & h2, & #agent-search { display: none; }
     & .agent-group-links { padding-inline-start: 0; }
     & .agent-group-toggle { justify-content: center; }
     & .agent .dot { position: absolute; inset: auto 3px 3px auto; margin: 0; outline: 2px solid var(--sidebar); }
@@ -422,7 +425,7 @@ body.pairing { display: block; height: auto; }
 }
 .pair-card input { margin-top: 4px; }
 .pair-card h1 { font-size: 22px; }
-#agent-search { display: none; }
+#agent-search { flex: none; margin-bottom: 4px; }
 #sidebar-organizer {
   width: min(540px, calc(100% - 16px));
   max-width: none;
@@ -441,10 +444,10 @@ body.pairing { display: block; height: auto; }
 #sidebar-group-form { display: flex; align-items: end; gap: 6px; }
 #sidebar-group-form label { flex: 1; min-width: 0; font-size: 13px; }
 #sidebar-editor { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px; }
-.sidebar-edit-group { margin-block: 4px; border: 1px solid var(--line); border-radius: 8px; }
+.sidebar-edit-group, #sidebar-editor > .sidebar-edit-row { margin-block: 4px; border: 1px solid var(--line); border-radius: 8px; }
 .sidebar-edit-row { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 2px 4px; }
 .sidebar-edit-heading { background: var(--subtle); border-radius: 8px; font-weight: 650; }
-.sidebar-edit-row + .sidebar-edit-row { border-top: 1px solid var(--line); }
+.sidebar-edit-group > .sidebar-edit-row + .sidebar-edit-row { border-top: 1px solid var(--line); }
 .sidebar-row-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sidebar-drag {
   display: grid;
@@ -459,16 +462,6 @@ body.pairing { display: block; height: auto; }
   cursor: grab;
 }
 .sidebar-edit-row .sidebar-action { justify-content: center; min-width: 36px; min-height: 38px; }
-.sidebar-edit-row select {
-  width: min(30%, 125px);
-  min-height: 38px;
-  padding-inline: 4px;
-  border: 1px solid var(--control);
-  border-radius: 6px;
-  background: var(--surface);
-  color: inherit;
-  font: inherit;
-}
 .sidebar-edit-row[data-dragging] { opacity: .5; }
 [data-drop="before"] { box-shadow: 0 -2px var(--accent); }
 [data-drop="after"] { box-shadow: 0 2px var(--accent); }
@@ -604,11 +597,9 @@ form.settings-card { display: grid; gap: 12px; }
     color: inherit;
     box-shadow: 0 8px 26px var(--shadow);
   }
-  #agent-search { display: block; margin-bottom: 4px; }
-  #agent-search-empty { padding: 7px; color: var(--muted); }
   .agent-group-toggle { min-height: 42px; }
   .sidebar-footer { display: flex; margin: 0; padding: 0; }
-  .sidebar-drag, .sidebar-edit-row .sidebar-action, .sidebar-edit-row select { min-height: 44px; }
+  .sidebar-drag, .sidebar-edit-row .sidebar-action { min-height: 44px; }
   .picker-menu { inset-block: calc(100% + 6px) auto; inset-inline: auto 0; }
   #messages { gap: 17px; }
   .settings { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
