@@ -1,0 +1,21 @@
+.environment-settings, .environment-fields, .environment-list { display: grid; gap: 10px; }
+.environment-fields, .environment-list { min-width: 0; margin: 0; padding: 0; border: 0; }
+.environment-list { list-style: none; }
+.environment-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--subtle);
+}
+.environment-list > li > span { display: flex; gap: 4px; }
+.environment-settings code { font: 13px var(--mono); overflow-wrap: anywhere; }
+.environment-warning { color: var(--muted); font-size: 14px; }
+.environment-form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.environment-form > label { flex: 1 1 10rem; }
+.environment-form > button { min-height: 42px; }
+.environment-retry { justify-self: start; }
+.environment-settings > .save-status:empty { display: none; }

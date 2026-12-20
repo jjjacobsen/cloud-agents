@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
 import type { ProviderEvent, RunnerConfig, RunnerMessage, ServerMessage, View } from '../../packages/protocol/index.ts';
+import { environment } from './environment.ts';
+import { readPicture } from './images.ts';
 import { startGitHub } from './github.ts';
 import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
@@ -59,6 +61,15 @@ function connect() {
   };
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
+    if (message.type === 'environment') {
+      const result = guest ? environment(message.request) : { error: 'Environment variables require an agent VM' };
+      return send(connection, { type: 'environment', id: message.id, result });
+    }
+    if (message.type === 'image') {
+      const visible = view.messages.some(entry => entry.images?.some(ref => ref.id === message.imageId));
+      const picture = visible ? readPicture(message.imageId) : undefined;
+      return send(connection, { type: 'image', id: message.id, picture });
+    }
     if (message.type === 'workspace') {
       const { id, request } = message;
       if (!guest || managingWorkspace || (request.action === 'clone' && (view.status === 'running' || view.queue.length))) {
@@ -144,16 +155,15 @@ function connect() {
       }
       return;
     }
-    const { type, id, author, text } = message;
-    if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || !text.trim()) return;
+    const { type, id, author, text, images } = message;
+    if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || (!text.trim() && !images?.length)) return;
     if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select a model in agent settings first' });
     if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the repository to finish cloning' });
     try {
-      await session.submit(id, author, text);
+      await session.submit(id, author, text, images);
       send(connection, { type: 'ack', id });
     } catch (error) {
-      console.error(error);
-      send(connection, { type: 'error', id, message: 'Could not submit prompt' });
+      send(connection, { type: 'error', id, message: images?.length ? 'Could not submit images. Use PNG, JPEG or WebP with a vision model' : 'Could not submit prompt' });
     }
   };
 }

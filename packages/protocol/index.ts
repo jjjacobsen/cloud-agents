@@ -1,6 +1,8 @@
+import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
+
 export type View = {
   status: 'idle' | 'running' | 'finished' | 'error';
-  messages: { id: string; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; activity?: WorkerActivity }[];
+  messages: { id: string; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity }[];
   queue: string[];
   compacting?: boolean;
   modelRequired?: boolean;
@@ -18,6 +20,7 @@ export type WorkerActivity = {
 };
 export type ModelChoice = { provider?: string; modelId: string; thinking: string };
 export type ModelCatalog = {
+  imageModels?: ImageModel[];
   provider: string;
   defaultModel: string;
   models: { provider: string; id: string; levels: string[]; contextWindow: number }[];
@@ -35,7 +38,7 @@ export type ProviderEvent =
   | { status: 'dismiss'; promptId: string }
   | { status: 'done'; catalog?: ModelCatalog }
   | { status: 'error'; error: string };
-type Choices = { orchestrator?: ModelChoice; worker?: ModelChoice };
+type Choices = { image?: ImageModel; orchestrator?: ModelChoice; worker?: ModelChoice };
 export type GitHubInfo = {
   repository: string; slug: string; status: 'install' | 'connected' | 'error'; message?: string;
 } | null;
@@ -60,14 +63,18 @@ export type Settings = {
 };
 export type RunnerConfig = Choices & { name: string; instructions: string };
 export type RunnerMessage = ClientMessage
+  | { type: 'image'; id: string; imageId: string }
+  | { type: 'environment'; id: string; request: EnvironmentRequest }
   | { type: 'workspace'; id: string; request: WorkspaceRequest }
   | { type: 'authorize'; id: string; request: ProviderRequest }
   | { type: 'authReply'; id: string; promptId: string; answer: string }
   | { type: 'cancelAuth'; id: string }
   | { type: 'configure'; config: RunnerConfig };
 
-export type ClientMessage = { type: 'submit'; id: string; author: string; text: string };
+export type ClientMessage = { type: 'submit'; id: string; author: string; text: string; images?: Picture[] };
 export type ServerMessage =
+  | { type: 'image'; id: string; picture?: Picture }
+  | { type: 'environment'; id: string; result: EnvironmentResult }
   | { type: 'workspace'; id: string; result: WorkspaceInfo | { error: string } }
   | { type: 'authorization'; id: string; event: ProviderEvent }
   | { type: 'catalog'; catalog: ModelCatalog }

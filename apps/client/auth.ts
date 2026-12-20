@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
 import type { WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { deleteBackup } from './backups.ts';
 import { checkRelease, startUpdate, updateStatus } from './updates.ts';
 import { backupStatus, createAgent, managing, provisioning, restoreBackup } from './provisioning.ts';
@@ -194,21 +195,40 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
 export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
-  workspace: (agent: string, request: WorkspaceRequest) => Promise<WorkspaceInfo | { error: string }>,
+  requestRunner: {
+    (agent: string, payload: { type: 'workspace'; request: WorkspaceRequest }): Promise<WorkspaceInfo | { error: string }>;
+    (agent: string, payload: { type: 'environment'; request: EnvironmentRequest }): Promise<EnvironmentResult>;
+    (agent: string, payload: { type: 'image'; imageId: string }): Promise<{ picture?: Picture } | { error: string }>;
+  },
 ): Promise<void> {
   const path = req.url?.split('?', 1)[0];
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
+  const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
+  const env = path?.match(/^\/api\/environment\/([a-z0-9-]{1,32})$/)?.[1];
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
   const method = vm || path === '/api/updates' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : path === '/api/me' || path === '/api/devices' ? 'GET'
-    : target || path === '/api/backups/delete' || path === '/api/updates/check' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
+    : image || path === '/api/me' || path === '/api/devices' ? 'GET'
+    : env || target || path === '/api/backups/delete' || path === '/api/updates/check' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
     res.setHeader('Allow', method);
     return fail(res, 405, 'Method not allowed');
   }
   if (path === '/api/me') return json(res, 200, device ?? null);
+  if (image) {
+    if (!device) return fail(res, 401, 'Pair this device first');
+    if (!allowed(device, image[1])) return fail(res, 403, 'Agent access required');
+    const result = await requestRunner(image[1], { type: 'image', imageId: image[2] });
+    if ('error' in result) return fail(res, 503, result.error);
+    const picture = result.picture;
+    if (!picture || !['image/png', 'image/jpeg', 'image/webp'].includes(picture.mimeType)) return fail(res, 404, 'Image not found');
+    const current = identify(req);
+    if (!current || !allowed(current, image[1])) return fail(res, 403, 'Agent access required');
+    res.writeHead(200, { 'Content-Type': picture.mimeType, 'X-Content-Type-Options': 'nosniff' });
+    res.end(Buffer.from(picture.data, 'base64'));
+    return;
+  }
   if (path !== '/api/pair' && !device?.admin) {
     return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
   }
@@ -245,12 +265,17 @@ export async function api(
   if (!device || !db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)) {
     return fail(res, 401, 'Pair this device first');
   }
+  if (env) {
+    if (!['list', 'set', 'remove'].includes(String(body.action))) return fail(res, 400, 'Invalid environment action');
+    const result = await requestRunner(env, { type: 'environment', request: body as EnvironmentRequest });
+    return json(res, 'error' in result ? 400 : 200, result);
+  }
   if (target) {
     if (!allowed(device, target)) return fail(res, 403, 'Agent access required');
     if (typeof body.action !== 'string' || !['status', 'generate', 'identity', 'test', 'clone', 'github-register', 'github-check', 'github-disconnect'].includes(body.action)) {
       return fail(res, 400, 'Invalid workspace action');
     }
-    const result = await workspace(target, body as WorkspaceRequest);
+    const result = await requestRunner(target, { type: 'workspace', request: body as WorkspaceRequest });
     return json(res, 'error' in result ? 400 : 200, result);
   }
   if (path === '/api/updates/check') {

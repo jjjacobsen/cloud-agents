@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BackupMetadata } from './backups.ts';
 import type { Settings, ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
+import type { ImageModel } from '../../packages/protocol/media.ts';
 
 const system = readFileSync(new URL('../../packages/protocol/system.md', import.meta.url), 'utf8').trim();
 let database: DatabaseSync | undefined;
@@ -28,6 +29,16 @@ function choice(value: unknown, catalog: ModelCatalog, parent?: ModelChoice): Mo
   const level = thinking === '' && parent ? parent.thinking : thinking;
   if (!model || (level !== '' && !model.levels.includes(level))) throw new Error('Unsupported model or thinking level');
   return { provider, modelId, thinking };
+}
+
+function imageChoice(value: unknown, catalog: ModelCatalog): ImageModel {
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 2 ||
+    !('provider' in value) || typeof value.provider !== 'string' || !value.provider ||
+    !('modelId' in value) || typeof value.modelId !== 'string' || !value.modelId ||
+    !catalog.imageModels?.some(model => model.provider === value.provider && model.modelId === value.modelId)) {
+    throw new Error('Unsupported image model');
+  }
+  return { provider: value.provider, modelId: value.modelId };
 }
 
 function store() {
@@ -191,11 +202,20 @@ export function updateSettings(body: unknown): Settings {
     if ([...settings().agents, ...pending].some(agent => agent.id !== id && slugFor(agent.name) === slug)) throw new Error('That agent URL is already in use');
     const db = store();
     let choices = null;
-    if ('orchestrator' in body && 'worker' in body) {
+    const updateText = 'orchestrator' in body && 'worker' in body;
+    const updateImage = 'image' in body;
+    if (updateText || updateImage) {
       const catalog = catalogs.get(id);
-      if (!catalog) throw new Error('Reconnect the runner before changing models');
-      const orchestrator = choice(body.orchestrator, catalog);
-      choices = JSON.stringify({ orchestrator, worker: choice(body.worker, catalog, orchestrator) });
+      if (!catalog && (updateText || body.image !== null)) throw new Error('Reconnect the runner before changing models');
+      const row = db.prepare('SELECT choices FROM agents WHERE id = ?').get(id);
+      if (!row) throw new Error('Unknown agent');
+      const next = JSON.parse(row.choices as string) as Pick<Settings['agents'][number], 'orchestrator' | 'worker' | 'image'>;
+      if (updateText) {
+        next.orchestrator = choice(body.orchestrator, catalog!);
+        next.worker = choice(body.worker, catalog!, next.orchestrator);
+      }
+      if (updateImage) next.image = body.image === null ? undefined : imageChoice(body.image, catalog!);
+      choices = JSON.stringify(next);
     }
     const result = db.prepare('UPDATE agents SET name = ?, instructions = ?, choices = coalesce(?, choices) WHERE id = ?')
       .run(title, instructions, choices, id);

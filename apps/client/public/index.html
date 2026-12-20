@@ -12,6 +12,8 @@
     <link rel="stylesheet" href="/provisioning.css">
     <link rel="stylesheet" href="/github.css">
     <link rel="stylesheet" href="/updates.css">
+    <link rel="stylesheet" href="/environment.css">
+    <link rel="stylesheet" href="/images.css">
     <script type="module" src="/app.ts"></script>
   </head>
   <body class="loading">
@@ -126,8 +128,9 @@
             <span id="typing"></span>
           </div>
           <div class="compose-box">
+            <ul class="draft-images" id="draft-images" aria-label="Pasted images" hidden></ul>
             <span id="prompt-measure" aria-hidden="true"></span>
-            <textarea id="prompt" enterkeyhint="enter" rows="1" placeholder="Message…" aria-label="Message" autocomplete="off" required disabled></textarea>
+            <textarea id="prompt" enterkeyhint="enter" rows="1" placeholder="Message…" aria-label="Message" autocomplete="off" disabled></textarea>
             <button id="send" type="submit" aria-label="Send" title="Send" disabled>
               <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 15V5m-4 4 4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
@@ -143,6 +146,13 @@
         </form>
       </footer>
     </main>
+    <dialog id="image-preview" aria-label="Image preview">
+      <header>
+        <a download>Download</a>
+        <button class="secondary" type="button" autofocus>Close</button>
+      </header>
+      <img alt="">
+    </dialog>
     <main class="settings" id="settings" aria-labelledby="settings-title" hidden>
       <aside class="settings-sidebar">
         <header>
@@ -253,6 +263,7 @@
                   <button type="button" class="secondary preview-button">Effective instructions</button>
                 </div>
               </form>
+              <section class="settings-card environment-settings"></section>
               <hr class="agent-divider">
               <section class="settings-card workspace-settings">
                 <h3>Workspace</h3>

@@ -9,6 +9,7 @@ import { transfer } from './backups.ts';
 import { registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
 import type { Agent, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { allowed, api, identify, removeAgentAccess, type Device } from './auth.ts';
 
 function asset(name: string) {
@@ -21,6 +22,10 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/environment.css', ['text/css', asset('environment.css')]],
+  ['/environment.ts', ['text/javascript', stripTypeScriptTypes(asset('environment.ts'))]],
+  ['/images.css', ['text/css', asset('images.css')]],
+  ['/images.ts', ['text/javascript', stripTypeScriptTypes(asset('images.ts'))]],
   ['/updates.css', ['text/css', asset('updates.css')]],
   ['/updates.ts', ['text/javascript', stripTypeScriptTypes(asset('updates.ts'))]],
   ['/sidebar.ts', ['text/javascript', stripTypeScriptTypes(asset('sidebar.ts'))]],
@@ -112,7 +117,7 @@ function publishAgents() {
 function syncSettings() {
   const data = settings();
   for (const agent of data.agents) {
-    const { id, name, orchestrator, worker } = agent;
+    const { id, name, orchestrator, worker, image } = agent;
     const slug = slugFor(name);
     const entry: Registration = agents.get(id) ?? {
       info: { id, name, slug, status: 'offline' },
@@ -121,7 +126,7 @@ function syncSettings() {
     Object.assign(entry.info, { name, slug });
     agents.set(id, entry);
     const config: RunnerConfig = {
-      name, orchestrator, worker,
+      name, orchestrator, worker, image,
       instructions: [data.system, data.global, agent.instructions].filter(Boolean).join('\n\n'),
     };
     const payload = JSON.stringify({ type: 'configure', config });
@@ -151,13 +156,15 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-const workspaceRequests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: WorkspaceResult) => void }>();
+type Request = { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
+type Result = WorkspaceResult | EnvironmentResult | { picture?: Picture };
+const requests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: Result) => void }>();
 
 function machineRequest(id: string, command?: Record<string, unknown>) {
   const entry = agents.get(id);
   if (!entry) return;
   const working = entry.queued || entry.submitting.size > 0 || (entry.runner !== undefined && (
-    [...workspaceRequests.values()].some(item => item.write && item.runner === entry.runner) ||
+    [...requests.values()].some(item => item.write && item.runner === entry.runner) ||
     [...authorizations.values()].some(item => item.runner === entry.runner)
   ));
   return machine(entry.info, working, command);
@@ -173,25 +180,29 @@ function removeMachine(id: string) {
   publishAgents();
 }
 
-function workspace(agent: string, request: WorkspaceRequest): Promise<WorkspaceResult> {
+function requestRunner(agent: string, payload: Extract<Request, { type: 'workspace' }>): Promise<WorkspaceResult>;
+function requestRunner(agent: string, payload: Extract<Request, { type: 'environment' }>): Promise<EnvironmentResult>;
+function requestRunner(agent: string, payload: Extract<Request, { type: 'image' }>): Promise<{ picture?: Picture } | { error: string }>;
+function requestRunner(agent: string, payload: Request): Promise<Result> {
   if (managing(agent)) return Promise.resolve({ error: 'VM operation in progress' });
   const runner = agents.get(agent)?.runner;
   if (runner?.readyState !== WebSocket.OPEN) return Promise.resolve({ error: 'Agent offline' });
   return new Promise(resolve => {
     const id = randomUUID();
-    function finish(result: WorkspaceResult) {
+    function finish(result: Result) {
       clearTimeout(timer);
-      workspaceRequests.delete(id);
+      requests.delete(id);
       resolve(result);
     }
-    const timer = setTimeout(() => finish({ error: 'Workspace request timed out' }), 80_000);
-    workspaceRequests.set(id, { runner, write: request.action !== 'status', finish });
-    runner.send(JSON.stringify({ type: 'workspace', id, request }));
+    const timer = setTimeout(() => finish({ error: 'Agent request timed out' }), 80_000);
+    const write = payload.type !== 'image' && !['status', 'list'].includes(payload.request.action);
+    requests.set(id, { runner, write, finish });
+    runner.send(JSON.stringify({ ...payload, id }));
   });
 }
 
 function serve(req: IncomingMessage, res: ServerResponse) {
-  res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; form-action 'self' https://github.com");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; form-action 'self' https://github.com");
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
   if (req.socket.localPort === 4310 && req.url?.startsWith('/transfer/') && !req.headers.origin) {
@@ -201,7 +212,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   if (req.url === '/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version }));
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
-    api(req, res, identify(req), revoke, syncSettings, machineRequest, workspace).catch(error => {
+    api(req, res, identify(req), revoke, syncSettings, machineRequest, requestRunner).catch(error => {
       console.error(error);
       res.writeHead(500).end();
     });
@@ -260,14 +271,30 @@ for (const port of [4310, 4312]) {
         }
         const entry = agents.get(id);
         const target = entry?.runner;
-        if (entry && target?.readyState === WebSocket.OPEN && typeof request.id === 'string' && typeof request.text === 'string' && request.text.trim()) {
+        const { images, text } = request;
+        if (images !== undefined && !validPictures(images)) {
+          return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Use up to 6 images totaling 12 MiB or less' }));
+        }
+        if (entry && target?.readyState === WebSocket.OPEN && typeof request.id === 'string' && typeof text === 'string' && (text.trim() || images?.length)) {
           entry.submitting.add(request.id);
-          target.send(JSON.stringify({ ...request, author: device.name }));
+          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images }));
         }
       });
     });
   });
   http.listen(port, '127.0.0.1');
+}
+
+function validPictures(images: unknown) {
+  if (!Array.isArray(images) || images.length > 6) return false;
+  let bytes = 0;
+  for (const image of images) {
+    if (!image || !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType)
+      || typeof image.data !== 'string' || !image.data.length || image.data.length % 4 ||
+      /[^a-zA-Z0-9+/=]/.test(image.data)) return false;
+    bytes += Buffer.byteLength(image.data, 'base64');
+  }
+  return bytes <= 12 * 1024 * 1024;
 }
 
 function register(peer: WebSocket, id: string) {
@@ -294,9 +321,9 @@ function register(peer: WebSocket, id: string) {
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
-    if (parsed.type === 'workspace') {
-      const pending = workspaceRequests.get(parsed.id);
-      if (pending?.runner === peer) pending.finish(parsed.result);
+    if (parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
+      const pending = requests.get(parsed.id);
+      if (pending?.runner === peer) pending.finish(parsed.type === 'image' ? { picture: parsed.picture } : parsed.result);
       return;
     }
     if (parsed.type === 'authorization') {
@@ -323,7 +350,7 @@ function register(peer: WebSocket, id: string) {
     broadcast(message);
   });
   peer.on('close', () => {
-    for (const pending of workspaceRequests.values()) {
+    for (const pending of requests.values()) {
       if (pending.runner === peer) pending.finish({ error: 'Agent disconnected' });
     }
     for (const pending of authorizations.values()) {

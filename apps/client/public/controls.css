@@ -86,7 +86,8 @@
 .select-empty { padding: 5px 8px; color: var(--muted); }
 
 .model-roles { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.model-roles .model-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
+.model-roles .model-fields, .image-model-settings .model-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
+.image-model-settings .model-selection-status { margin-top: 6px; }
 .model-selection-status { color: var(--muted); font-size: 14px; }
 .model-selection-status:empty { display: none; }
 .provider-login {

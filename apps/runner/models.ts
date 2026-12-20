@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Api, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { getSupportedThinkingLevels, type Models, type Provider } from '@earendil-works/pi-ai/models';
+import { getSupportedThinkingLevels, isModelType, type Models, type Provider } from '@earendil-works/pi-ai/models';
 import type { ModelRef } from '@earendil-works/pi-durable';
 import type { ModelCatalog, ModelChoice, ProviderRequest } from '../../packages/protocol/index.ts';
 import { AgentCredentials, configDir, loginProvider, providerMethods, type ProviderInteraction } from './providers.ts';
@@ -22,10 +22,13 @@ function supportsIsolatedAuth(model: Model<Api>) {
 
 async function describeProvider(models: Models, provider: Provider) {
   const { id, name } = provider;
-  const available = (await models.getAvailable(id)).filter(supportsIsolatedAuth);
+  const available = await models.getAllAvailable(id);
+  const chat = available.filter(model => isModelType(model, 'chat')).filter(supportsIsolatedAuth);
+  const images = provider.generateImages ? available.filter(model => isModelType(model, 'image')) : [];
   return {
-    provider: { id, name, ...providerMethods(provider), connected: available.length > 0 || Boolean(await models.checkAuth(id)) },
-    models: available.map(model => ({
+    provider: { id, name, ...providerMethods(provider), connected: chat.length > 0 || images.length > 0 || Boolean(await models.checkAuth(id)) },
+    imageModels: images.map(model => ({ provider: id, modelId: model.id })),
+    models: chat.map(model => ({
       provider: id,
       id: model.id,
       levels: getSupportedThinkingLevels(model),
@@ -36,12 +39,14 @@ async function describeProvider(models: Models, provider: Provider) {
 
 export async function makeModelSelection(models: Models, { provider, modelId: defaultModel }: ModelRef) {
   const entries = await Promise.all(models.getProviders()
-    .filter(item => item.auth.oauth?.login || item.refreshModels || item.getModels().some(supportsIsolatedAuth))
+    .filter(item => item.auth.oauth?.login || item.refreshModels || item.getModels().some(supportsIsolatedAuth)
+      || item.generateImages && models.getModelsOfType('image', item.id).length > 0)
     .map(item => describeProvider(models, item)));
   const catalog: ModelCatalog = {
     provider,
     defaultModel,
     models: entries.flatMap(entry => entry.models),
+    imageModels: entries.flatMap(entry => entry.imageModels),
     providers: entries.map(entry => entry.provider).filter(p => p.apiKey || p.oauth || p.connected),
   };
 
@@ -72,6 +77,7 @@ export async function authorize(models: Models, catalog: ModelCatalog, request: 
     const entry = await describeProvider(models, provider);
     catalog.providers[index] = entry.provider;
     catalog.models = [...catalog.models.filter(model => model.provider !== id), ...entry.models];
+    catalog.imageModels = [...(catalog.imageModels ?? []).filter(model => model.provider !== id), ...entry.imageModels];
   } catch {
     throw new Error('Credentials saved, but the model catalog did not update');
   }

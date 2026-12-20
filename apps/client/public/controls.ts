@@ -250,6 +250,8 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   if (!catalog) return;
   let primary = agent.orchestrator;
   let secondary = agent.worker;
+  let imageChoice = agent.image;
+  let imageEnabled = Boolean(imageChoice);
   const container = form.querySelector<HTMLElement>('.model-settings')!;
   const save = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const sections = document.createElement('fieldset');
@@ -261,26 +263,65 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
 
   function updateSave(message: string) {
     notice.textContent = message;
-    save.textContent = message ? 'Save name and instructions' : 'Save';
+    save.textContent = !message ? 'Save' : image.section.hidden ? 'Save name and instructions' : 'Save without text models';
   }
 
-  function role(title: string, name: string) {
+  function role(title: string, name: string, parent: HTMLElement) {
     const section = document.createElement('section');
     const heading = document.createElement('h3');
     const fields = document.createElement('div');
     heading.textContent = title;
     fields.className = 'model-fields';
     section.append(heading, fields);
-    sections.append(section);
+    parent.append(section);
     return {
-      section,
+      section, fields,
       provider: selectField('Provider', `${name}Provider`, fields),
       model: selectField('Model', name, fields),
-      thinking: selectField('Thinking', `${name}Thinking`, fields),
     };
   }
-  const orchestrator = role('Orchestrator', 'orchestrator');
-  const worker = role('Subagents', 'worker');
+  function textRole(title: string, name: string) {
+    const fields = role(title, name, sections);
+    return { ...fields, thinking: selectField('Thinking', `${name}Thinking`, fields.fields) };
+  }
+  const orchestrator = textRole('Orchestrator', 'orchestrator');
+  const worker = textRole('Subagents', 'worker');
+  const image = role('Image generation', 'image', container);
+  image.section.className = 'image-model-settings';
+  const imageNotice = document.createElement('p');
+  imageNotice.className = 'model-selection-status';
+  imageNotice.setAttribute('role', 'status');
+  image.section.append(imageNotice);
+
+  function renderImage() {
+    const { imageModels = [], providers } = catalog!;
+    imageEnabled ||= Boolean(imageModels.length);
+    image.section.hidden = image.provider.disabled = !imageEnabled;
+    const provider = imageChoice?.provider ?? '';
+    const available = new Set(imageModels.map(model => model.provider));
+    if (provider) available.add(provider);
+    const names = new Map(providers.map(item => [item.id, item.name]));
+    setOptions(image.provider, [new Option('None', ''), ...[...available].map(id => new Option(names.get(id) ?? id, id))], provider);
+
+    const modelId = imageChoice?.modelId ?? '';
+    const options = imageModels.filter(model => model.provider === provider).map(model => new Option(model.modelId, model.modelId));
+    if (modelId && !options.some(option => option.value === modelId)) {
+      const unavailable = new Option(`${modelId} (unavailable)`, modelId);
+      unavailable.disabled = true;
+      options.unshift(unavailable);
+    }
+    image.model.disabled = !provider;
+    setOptions(image.model, [placeholder(provider ? 'Choose a model' : 'No image model'), ...options], modelId);
+    imageNotice.textContent = provider && !modelId ? 'Choose an image model, then save' : '';
+  }
+  image.provider.addEventListener('change', () => {
+    imageChoice = image.provider.value ? { provider: image.provider.value, modelId: '' } : undefined;
+    renderImage();
+  });
+  image.model.addEventListener('change', () => {
+    imageChoice = { provider: image.provider.value, modelId: image.model.value };
+    renderImage();
+  });
 
   function renderModels() {
     const { provider: defaultProvider, defaultModel, providers, models } = catalog!;
@@ -349,22 +390,27 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
     if (providerChanged && secondary && !secondary.provider) secondary = { ...secondary, modelId: '' };
   });
   onChange(worker, choice => { secondary = choice; });
+  renderImage();
   renderModels();
   if (catalog.providers.length) form.append(providerLogin(agent.id, catalog, next => {
     catalog = next;
+    renderImage();
     renderModels();
   }));
 }
 
 export function modelChoices(data: FormData) {
+  const provider = data.get('imageProvider');
+  const modelId = data.get('image');
+  const image = provider === '' ? { image: null } : provider && modelId ? { image: { provider: String(provider), modelId: String(modelId) } } : {};
   const workerProvider = data.get('workerProvider');
-  if (!data.get('orchestrator') || (workerProvider && workerProvider !== data.get('orchestratorProvider') && !data.get('worker'))) return {};
+  if (!data.get('orchestrator') || (workerProvider && workerProvider !== data.get('orchestratorProvider') && !data.get('worker'))) return image;
   const choice = (role: string): ModelChoice => ({
     provider: data.get(role) ? String(data.get(`${role}Provider`) || data.get('orchestratorProvider')) : '',
     modelId: String(data.get(role) ?? ''),
     thinking: String(data.get(`${role}Thinking`) ?? ''),
   });
-  return { orchestrator: choice('orchestrator'), worker: choice('worker') };
+  return { ...image, orchestrator: choice('orchestrator'), worker: choice('worker') };
 }
 
 function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catalog: ModelCatalog) => void) {

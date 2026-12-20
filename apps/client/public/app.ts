@@ -7,10 +7,14 @@ import { setupSidebar } from './sidebar.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
+import { setupEnvironment } from './environment.ts';
+import { clipboardImages, closeImagePreview, deleteImages, encodeImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
+import type { DraftImage } from './images.ts';
 import type { Agent, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
-type Submission = Omit<ClientMessage, 'author'>;
+type Submission = Omit<ClientMessage, 'author' | 'images'> & { images?: DraftImage[] };
+type Outbox = { draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
 
 const pairScreen = document.querySelector<HTMLElement>('#pair-screen')!;
@@ -65,13 +69,14 @@ const queuedPrompts = document.querySelector('#queued-prompts')!;
 const typing = document.querySelector('#typing')!;
 const compacting = document.querySelector<HTMLElement>('#compacting')!;
 const composer = document.querySelector<HTMLFormElement>('#composer')!;
+const draftImages = document.querySelector<HTMLElement>('#draft-images')!;
 const prompt = document.querySelector<HTMLTextAreaElement>('#prompt')!;
 const send = document.querySelector<HTMLButtonElement>('#send')!;
 const feedback = document.querySelector('#feedback')!;
 const editorSwitcher = document.querySelector<HTMLElement>('#editor-switcher')!;
 const editorSelect = editorSwitcher.querySelector('select')!;
 enhanceSelect(editorSelect);
-editorSelect.addEventListener('change', showEditor);
+editorSelect.addEventListener('change', () => showEditor());
 const preview = document.querySelector<HTMLDialogElement>('.instruction-preview')!;
 preview.querySelector('button')!.addEventListener('click', () => preview.close());
 
@@ -89,7 +94,20 @@ let stopDirectory: (() => void) | undefined;
 let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
 let view: View | undefined;
+const outboxes = new Map<string, Outbox>();
+const pasting = new WeakSet<Outbox>();
 let outbox = loadOutbox();
+let sending = Promise.resolve();
+const renderDraftImages = setupDraftImages(draftImages, id => {
+  const focused = draftImages.contains(document.activeElement);
+  const removed = outbox.images.filter(image => image.id === id);
+  outbox.images = outbox.images.filter(image => image.id !== id);
+  outbox.error = '';
+  saveOutbox();
+  void deleteImages(removed);
+  updateDraftImages();
+  if (focused) prompt.focus({ preventScroll: true });
+});
 let voiceBusy = false;
 const voice = setupVoice(prompt, send, busy => {
   voiceBusy = busy;
@@ -104,15 +122,20 @@ function outboxKey(agent: Agent) {
   return `cloud-agents-outbox:${agent.id}`;
 }
 
-function loadOutbox(agent?: Agent): { draft: string; pending: Submission[]; error: string } {
+function loadOutbox(agent?: Agent): Outbox {
+  const existing = agent && outboxes.get(agent.id);
+  if (existing) return existing;
   const saved = agent && sessionStorage.getItem(outboxKey(agent));
-  return saved ? JSON.parse(saved) : { draft: '', pending: [], error: '' };
+  const state: Outbox = saved ? JSON.parse(saved) : { draft: '', images: [], pending: [], error: '' };
+  state.images ??= [];
+  if (agent) outboxes.set(agent.id, state);
+  return state;
 }
 
-function saveOutbox() {
-  outbox.draft = prompt.value;
-  const key = outboxKey(selected!);
-  if (outbox.draft || outbox.pending.length || outbox.error) sessionStorage.setItem(key, JSON.stringify(outbox));
+function saveOutbox(agent = selected!, state = outbox) {
+  if (state === outbox) state.draft = prompt.value;
+  const key = outboxKey(agent);
+  if (state.draft || state.images.length || state.pending.length || state.error) sessionStorage.setItem(key, JSON.stringify(state));
   else sessionStorage.removeItem(key);
 }
 
@@ -136,7 +159,7 @@ function resizePrompt() {
   const newline = value.includes('\n');
   promptMeasure.textContent = newline ? '' : value;
   const wrapped = newline || promptMeasure.scrollWidth > promptMeasure.clientWidth;
-  prompt.parentElement!.classList.toggle('multiline', wrapped);
+  prompt.parentElement!.classList.toggle('multiline', wrapped || Boolean(outbox.images.length));
   if (!CSS.supports('field-sizing', 'content')) {
     prompt.style.height = 'auto';
     prompt.style.height = `${prompt.scrollHeight}px`;
@@ -145,12 +168,21 @@ function resizePrompt() {
 new ResizeObserver(resizePrompt).observe(promptMeasure);
 
 function updateSend() {
-  send.disabled = view?.modelRequired || voiceBusy || live?.readyState !== WebSocket.OPEN || !prompt.value.trim();
+  send.disabled = view?.modelRequired || voiceBusy || live?.readyState !== WebSocket.OPEN || pasting.has(outbox) ||
+    (!prompt.value.trim() && !outbox.images.length) || Boolean(imageLimit(outbox.images));
 }
 
 function renderFeedback() {
-  feedback.toggleAttribute('data-error', Boolean(outbox.error));
-  feedback.textContent = outbox.error || (outbox.pending.length ? `Awaiting confirmation (${outbox.pending.length})` : '');
+  const error = outbox.error || imageLimit(outbox.images);
+  feedback.toggleAttribute('data-error', Boolean(error));
+  feedback.textContent = error || (outbox.pending.length ? `Awaiting confirmation (${outbox.pending.length})` : '');
+}
+
+function updateDraftImages() {
+  renderDraftImages(outbox.images);
+  resizePrompt();
+  renderFeedback();
+  updateSend();
 }
 
 function renderMessage(message: Message) {
@@ -276,7 +308,7 @@ function renderView(next: View) {
   while (first < next.messages.length) {
     const a = view?.messages[first];
     const b = next.messages[first];
-    if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author ||
+    if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author || !sameImages(a.images, b.images) ||
         a.role !== b.role || (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
     first++;
   }
@@ -293,6 +325,9 @@ function renderView(next: View) {
     const reuse = previous && previous.message.role === message.role && previous.message.author === message.author;
     const row = reuse ? previous.row : renderMessage(message);
     updateMessage(row, message, reuse ? previous.message : undefined);
+    if (!sameImages(reuse ? previous.message.images : undefined, message.images)) {
+      renderMessageImages(row.querySelector('.message-content')!, selected!.id, message.images);
+    }
     if (messages.children[index] !== row) messages.insertBefore(row, messages.children[index] ?? null);
   }
   while (messages.childElementCount > next.messages.length) messages.lastElementChild!.remove();
@@ -301,7 +336,7 @@ function renderView(next: View) {
   if (next.queue.length !== view?.queue.length || next.queue.some((text, index) => text !== view?.queue[index])) {
     queuedPrompts.replaceChildren(...next.queue.map(text => {
       const item = document.createElement('li');
-      item.textContent = text;
+      item.textContent = text || 'Image message';
       return item;
     }));
     queueCount.textContent = String(next.queue.length);
@@ -368,6 +403,40 @@ function updateTyping() {
   typingTimeout = window.setTimeout(stopTyping, 4000);
 }
 
+function completeSubmission(id: string, error?: string) {
+  const index = outbox.pending.findIndex(request => request.id === id);
+  if (index < 0) return;
+  const [request] = outbox.pending.splice(index, 1);
+  if (error !== undefined) {
+    if (!prompt.value) prompt.value = request.text;
+    outbox.images.unshift(...request.images ?? []);
+    outbox.error = error;
+  }
+  saveOutbox();
+  if (error !== undefined) updateDraftImages();
+  else {
+    void deleteImages(request.images ?? []);
+    renderFeedback();
+  }
+}
+
+function sendSubmission(request: Submission, socket: WebSocket) {
+  const state = outbox;
+  const ready = () => live === socket && outbox === state && socket.readyState === WebSocket.OPEN && state.pending.includes(request);
+  sending = sending.then(async () => {
+    if (!ready()) return;
+    const { images, ...submission } = request;
+    let pictures;
+    try {
+      pictures = images?.length ? await encodeImages(images) : undefined;
+    } catch {
+      if (ready()) completeSubmission(request.id, 'Could not read pasted images');
+      return;
+    }
+    if (ready()) socket.send(JSON.stringify({ ...submission, images: pictures }));
+  });
+}
+
 function receiveLive(data: string, socket: WebSocket) {
   const message: ServerMessage | { type: 'typing'; names: string[] } = JSON.parse(data);
   switch (message.type) {
@@ -381,7 +450,7 @@ function receiveLive(data: string, socket: WebSocket) {
       const retry = !live;
       live = socket;
       scheduleView(message.view);
-      if (retry) for (const request of outbox.pending) socket.send(JSON.stringify(request));
+      if (retry) for (const request of outbox.pending) sendSubmission(request, socket);
       break;
     }
     case 'offline':
@@ -390,20 +459,9 @@ function receiveLive(data: string, socket: WebSocket) {
       updateSend();
       break;
     case 'ack':
-    case 'error': {
-      const index = outbox.pending.findIndex(request => request.id === message.id);
-      if (index < 0) break;
-      const [request] = outbox.pending.splice(index, 1);
-      if (message.type === 'error') {
-        if (!prompt.value) prompt.value = request.text;
-        resizePrompt();
-        outbox.error = message.message;
-      }
-      saveOutbox();
-      updateSend();
-      renderFeedback();
+    case 'error':
+      completeSubmission(message.id, message.type === 'error' ? message.message : undefined);
       break;
-    }
   }
 }
 
@@ -416,11 +474,13 @@ function selectAgent(agent: Agent | undefined) {
   }
 
   voice.cancel();
+  closeImagePreview();
   stopTyping();
   typing.textContent = '';
   stopLive?.();
   stopLive = undefined;
   live = undefined;
+  sending = Promise.resolve();
   cancelAnimationFrame(frame);
   frame = 0;
   view = undefined;
@@ -430,12 +490,10 @@ function selectAgent(agent: Agent | undefined) {
   compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
   prompt.value = outbox.draft;
-  resizePrompt();
   prompt.disabled = !agent;
   renderAgent();
-  renderFeedback();
+  updateDraftImages();
   if (agent) {
-    updateSend();
     stopLive = connect(`/live/${encodeURIComponent(agent.id)}`, receiveLive, () => {
       live = undefined;
       stopTyping();
@@ -465,6 +523,7 @@ function syncRoute() {
   agentSidebar.close();
   const section = Array.from(settingsPanels).find(panel => `/settings/${panel.dataset.section}` === location.pathname)?.dataset.section;
   if (preview.open) preview.close();
+  closeImagePreview();
   const previous = settingsSection;
   settingsSection = (currentDevice?.admin || section === 'voice') ? section : undefined;
   if (settingsSection) {
@@ -480,7 +539,10 @@ function syncRoute() {
   }
 
   document.title = 'Settings · Cloud Agents';
-  if (previous === settingsSection) return;
+  if (previous === settingsSection) {
+    if (settingsSection === 'agents' && settings?.agents.length) showEditor(true);
+    return;
+  }
   if (!previous && !savingSettings) clearSettings();
   for (const panel of settingsPanels) panel.hidden = panel.dataset.section !== settingsSection;
   for (const link of settingsNav) {
@@ -491,7 +553,7 @@ function syncRoute() {
   settingsStatus.hidden = settingsSection !== 'agents' && settingsSection !== 'global';
   if (settingsSection === 'agents') {
     setupProvisioning();
-    if (settings?.agents.length) showEditor();
+    if (settings?.agents.length) showEditor(true);
   }
   if (settingsSection === 'backups') setupBackups();
   else if (settingsSection === 'updates') setupUpdates();
@@ -525,8 +587,13 @@ function showPairing(error = '') {
   currentDevice = undefined;
   for (let i = sessionStorage.length - 1; i >= 0; i--) {
     const key = sessionStorage.key(i)!;
+    if (key.startsWith('cloud-agents-outbox:')) {
+      const state: Outbox = JSON.parse(sessionStorage.getItem(key)!);
+      void deleteImages([...(state.images ?? []), ...state.pending.flatMap(request => request.images ?? [])]);
+    }
     if (key.startsWith('cloud-agents-')) sessionStorage.removeItem(key);
   }
+  outboxes.clear();
   agents = [];
   listState = 'connecting';
   settingsSection = undefined;
@@ -593,8 +660,18 @@ function clearSettings() {
   preview.querySelectorAll('p').forEach(text => { text.textContent = ''; });
 }
 
-function showEditor() {
+function showEditor(fromRoute = false) {
+  const url = new URL(location.href);
+  const requested = url.searchParams.get('agent');
+  if (fromRoute && requested && Array.from(editorSelect.options).some(option => option.value === requested)) {
+    editorSelect.value = requested;
+    refreshSelect(editorSelect);
+  }
   const id = editorSelect.value;
+  if (id !== requested) {
+    url.searchParams.set('agent', id);
+    history.replaceState(null, '', url);
+  }
   setupMachine(machine, id);
   let existing = false;
   for (const form of agentEditors.querySelectorAll<HTMLFormElement>('form[data-scope="agent"]')) {
@@ -618,7 +695,8 @@ function showEditor() {
   form.querySelector('textarea')!.value = agent.instructions;
   form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
   agentEditors.append(editor);
-  setupWorkspace(editor, agent.id);
+  setupEnvironment(editor.querySelector<HTMLElement>('.environment-settings')!, id);
+  setupWorkspace(editor, id);
 }
 
 function setupWorkspace(editor: HTMLElement, agentId: string) {
@@ -710,7 +788,7 @@ async function loadSettings(device: Device) {
   try {
     const next = await api<Settings>('/api/settings');
     if (currentDevice !== device) return;
-    const requested = settings ? editorSelect.value : new URLSearchParams(location.search).get('agent') ?? selected?.id;
+    const requested = new URLSearchParams(location.search).get('agent') ?? (settings ? editorSelect.value : selected?.id);
     if (!settings) {
       globalForm.querySelector('textarea')!.value = next.global;
       globalForm.querySelector('.save-status')!.textContent = '';
@@ -919,6 +997,38 @@ prompt.addEventListener('input', () => {
   saveOutbox();
   updateSend();
 });
+prompt.addEventListener('paste', async event => {
+  if (!event.clipboardData || !selected) return;
+  const files = clipboardImages(event.clipboardData);
+  if (!files.length) return;
+  event.preventDefault();
+  const agent = selected;
+  const state = outbox;
+  const error = pasting.has(state) ? 'Wait for the pasted images to load' : imageLimit([...state.images, ...files]);
+  if (error) {
+    state.error = error;
+    saveOutbox();
+    renderFeedback();
+    return;
+  }
+  pasting.add(state);
+  state.error = '';
+  updateSend();
+  try {
+    const images = await saveImages(files);
+    if (outboxes.get(agent.id) !== state) {
+      void deleteImages(images);
+      return;
+    }
+    state.images.push(...images);
+  } catch (error) {
+    state.error = error instanceof Error ? error.message : 'Could not save pasted images';
+  } finally {
+    pasting.delete(state);
+    if (outboxes.get(agent.id) === state) saveOutbox(agent, state);
+    if (outbox === state) updateDraftImages();
+  }
+});
 prompt.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || matchMedia('(pointer: coarse)').matches) return;
   event.preventDefault();
@@ -927,30 +1037,30 @@ prompt.addEventListener('keydown', event => {
 composer.addEventListener('submit', event => {
   event.preventDefault();
   const text = prompt.value.trim();
-  if (send.disabled || live?.readyState !== WebSocket.OPEN || !text) return;
+  if (send.disabled || live?.readyState !== WebSocket.OPEN) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text };
+  if (outbox.images.length) request.images = outbox.images;
   stopTyping();
   outbox.pending.push(request);
+  outbox.images = [];
   prompt.value = '';
-  resizePrompt();
   outbox.error = '';
   saveOutbox();
-  live.send(JSON.stringify(request));
-  updateSend();
-  renderFeedback();
+  sendSubmission(request, live);
+  updateDraftImages();
 });
 
 function navigate(path: string) {
-  if (path !== location.pathname) history.pushState(null, '', path);
+  if (path !== location.pathname + location.search) history.pushState(null, '', path);
   syncRoute();
 }
 
 document.addEventListener('click', event => {
   if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const link = (event.target as Element).closest<HTMLAnchorElement>('#brand, #agents a, #settings-nav a, #settings-back, #open-settings, #machine a');
+  const link = (event.target as Element).closest<HTMLAnchorElement>('#brand, #agents a, #settings-nav a, #settings-back, #open-settings, #machine a, #model-info a');
   if (!link) return;
   event.preventDefault();
-  navigate(link.pathname);
+  navigate(link.pathname + link.search);
 });
 window.addEventListener('popstate', () => {
   readPairLink();

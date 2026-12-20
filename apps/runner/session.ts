@@ -27,6 +27,9 @@ import {
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
+import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
+import { makeImages, savePicture } from './images.ts';
+import { search } from './search.ts';
 import { makeCodemodeSandbox } from './codemode.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
 import type { ProviderInteraction } from './providers.ts';
@@ -37,7 +40,7 @@ export { loadModelConfig } from './models.ts';
 
 const demoModel = { provider: 'faux', modelId: 'faux-1' };
 
-const Prompt = defineEntry<{ author: string }>('cloud.prompt');
+const Prompt = defineEntry<{ author: string; images?: ImageRef[] }>('cloud.prompt');
 const count = defineTool({
   name: 'sample_count',
   description: 'Count from one to five',
@@ -110,7 +113,7 @@ function makeView({ docs, items }: TranscriptView): View {
     const { entry } = item;
     const message = entry.model?.[0];
     if (Prompt.is(entry) && message?.role === 'user') {
-      messages.push({ id: `user:${entry.id}`, role: 'user', text: contentText(message.content), author: entry.data.author });
+      messages.push({ id: `user:${entry.id}`, role: 'user', text: contentText(message.content), author: entry.data.author, images: entry.data.images });
     } else if (message?.role === 'assistant' && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
       const text = contentText(message.content);
       if (text) messages.push({ id: `assistant:${entry.byTaskId}`, role: 'assistant', text });
@@ -120,7 +123,9 @@ function makeView({ docs, items }: TranscriptView): View {
         activity = { ...activity, status: 'failed', detail: 'Worker stopped before returning a summary' };
       }
       const text = activity ? 'Subagent' : `${message.toolName}:\n${contentText(message.content)}`;
-      messages.push({ id: `tool:${message.toolCallId}`, role: 'tool', text, ...(activity ? { activity } : {}) });
+      const images = message.toolName === 'imagegen' || activity
+        ? (message.details as { images?: ImageRef[] } | undefined)?.images : undefined;
+      messages.push({ id: `tool:${message.toolCallId}`, role: 'tool', text, images, ...(activity ? { activity } : {}) });
     }
   }
   for (const tool of live.tools ?? []) {
@@ -183,6 +188,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
     const extensions = [runConfig.extension, primary,
       ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
       ...(workspace ? [workspace.extension] : []),
+      ...(modelConfig && workspace ? [search, makeImages(models, () => runConfig.image, workspace)] : []),
     ];
     for (const extension of extensions) registry.install(extension);
     harness = await Harness.open(await openNodeSqliteStorage(path), {
@@ -253,8 +259,18 @@ export async function openSession(path: string, publish: (view: View) => void, m
         await authorize(providerModels, providerCatalog, request, interaction);
         if (modelConfig) compaction = realCompactionSettings(models);
       },
-      async submit(id: string, author: string, text: string) {
-        await root.submit({ type: 'input', requestId: id, content: text, entry: { kind: Prompt.kind, data: { author } } }, context);
+      async submit(id: string, author: string, text: string, pictures?: Picture[]) {
+        const selected = runConfig.orchestrator.model!;
+        if (pictures?.length && !models.getModel(selected.provider, selected.modelId)?.input.includes('image')) {
+          throw new Error('A vision model is required');
+        }
+        const images = pictures?.map((picture, index) => savePicture(picture,
+          `paste-${index + 1}.${picture.mimeType.slice(6)}`));
+        const content = pictures?.length ? [
+          ...(text ? [{ type: 'text' as const, text }] : []),
+          ...pictures.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
+        ] : text;
+        await root.submit({ type: 'input', requestId: id, content, entry: { kind: Prompt.kind, data: images?.length ? { author, images } : { author } } }, context);
       },
       configure(config: RunnerConfig) {
         runConfig.configure(config);

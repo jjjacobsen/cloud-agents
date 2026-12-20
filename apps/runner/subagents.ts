@@ -1,6 +1,7 @@
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { AssistantEntry, configure, defineExtension, defineTool, LiveDoc, type AgentChange, type ConversationView, type Harness, type LiveState, type ToolSlot } from '@earendil-works/pi-durable';
 
+import type { ImageRef } from '../../packages/protocol/media.ts';
 import type { WorkerActivity } from '../../packages/protocol/index.ts';
 
 export const subagentName = 'subagent';
@@ -111,10 +112,15 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
           const recent = await conversation.entries({}, 50, undefined, ctx);
           const entries = [...recent.items].reverse();
           const tools = toolLines(entries, latestBash(entries) ?? bash);
+          const images = entries.flatMap(entry => {
+            const message = entry.model?.[0];
+            return message?.role === 'toolResult' && message.toolName === 'imagegen'
+              ? (message.details as { images?: ImageRef[] } | undefined)?.images ?? [] : [];
+          });
           return {
             output: [{ type: 'text', text: summary }],
             isError: !text,
-            details: { ...activity, status: text ? 'done' : 'failed', detail: summary, tools },
+            details: { ...activity, status: text ? 'done' : 'failed', detail: summary, tools, images },
           };
         } finally {
           await watch.stop();

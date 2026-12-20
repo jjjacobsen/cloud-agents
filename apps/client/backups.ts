@@ -51,8 +51,11 @@ function parseMetadata(bytes: Buffer): BackupMetadata {
     typeof data.disk !== 'number' || !(data.disk >= 8 && data.disk <= 4096) ||
     !choices || typeof choices !== 'object' || Array.isArray(choices)) throw new InvalidArchive();
   for (const [key, choice] of Object.entries(choices)) {
-    if (key !== 'orchestrator' && key !== 'worker' || !choice || typeof choice !== 'object' ||
-      !('modelId' in choice) || typeof choice.modelId !== 'string' || !('thinking' in choice) || typeof choice.thinking !== 'string' ||
+    if (!choice || typeof choice !== 'object' || !('modelId' in choice) || typeof choice.modelId !== 'string') throw new InvalidArchive();
+    if (key === 'image') {
+      if (!choice.modelId || !('provider' in choice) || typeof choice.provider !== 'string' || !choice.provider ||
+        Object.keys(choice).length !== 2) throw new InvalidArchive();
+    } else if (key !== 'orchestrator' && key !== 'worker' || !('thinking' in choice) || typeof choice.thinking !== 'string' ||
       ('provider' in choice && typeof choice.provider !== 'string') ||
       Object.keys(choice).some(key => key !== 'provider' && key !== 'modelId' && key !== 'thinking')) throw new InvalidArchive();
   }

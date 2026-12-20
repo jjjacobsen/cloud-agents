@@ -1,7 +1,16 @@
 import { dirname } from 'node:path';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
-import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { CodingTools, createBashTool } from '@earendil-works/pi-durable/tools';
 import { Connection, RemoteExecutionEnv } from '@earendil-works/pi-env';
+import { getVariables } from './environment.ts';
+
+const bash = createBashTool({
+  prepare(execution) {
+    // Pass values only through this shell's remote exec options, not through argv or internal commands.
+    execution.env = { ...getVariables(), ...execution.env };
+  },
+});
+const extension = { ...CodingTools, tools: CodingTools.tools!.map(tool => tool.name === bash.name ? bash : tool) };
 
 export function makeGuestTools() {
   const cwd = '/home/agent/workspace';
@@ -25,7 +34,7 @@ export function makeGuestTools() {
   return {
     cwd,
     connection,
-    extension: CodingTools,
+    extension,
     env,
     async gitStatus() {
       const output = await git('--no-optional-locks', 'status', '--porcelain=v1', '--branch');

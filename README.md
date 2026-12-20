@@ -50,6 +50,12 @@ In **Settings → Agents**, choose a display name. Changing the name updates the
 
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
 
+In **Settings → Agents → Environment variables**, add `EXA_API_KEY` to enable Exa search and page retrieval. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
+
+Paste up to six PNG, JPEG or WebP images per message (12 MiB total) with a vision model. To generate images, connect a provider with image models and save a separate selection under **Image generation**. Generated files go into the workspace. Open or download the chat copies from the conversation
+
+For mobile projects, see [Optional Android testing on a Mac worker](docs/android.md)
+
 To clone a repository into `/home/agent/workspace`, open **Settings → Agents → Workspace** for the connected agent. Save the Git name and email. Select **Generate key**. On GitHub, add the public key under the repository’s **Settings → Deploy keys**, not your account settings. Allow write access only if the agent needs to push. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**
 
 ## Connect GitHub CLI

@@ -53,6 +53,7 @@ export function makeRunConfig(initialConfig: RunnerConfig, selectModel: (choice?
     }),
     get orchestrator() { return active.orchestrator; },
     get worker() { return active.worker; },
+    get image() { return active.config.image; },
     async attach(harness: Harness, root: Conversation) {
       let pending: Promise<void> | undefined;
       // Pi Durable 1.10 has no hook before model selection. Wait for the pin at its agent read,
