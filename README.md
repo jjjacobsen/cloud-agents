@@ -116,6 +116,10 @@ Select **Close** to end the shell. Terminal output does not enter the conversati
 
 After entering a primary GitHub HTTPS URL or cloning over SSH, open **Settings → Agents → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**
 
+New apps request **Secrets** and **Environments** read and write access. This permits listing, replacing and deleting repository and environment secrets, but not retrieving their values. **Allow repository administration** also permits creating and editing environments and deleting the repository
+
+For an existing app, open the owner's **Developer settings → GitHub Apps → Edit → Permissions & events** on GitHub. Set **Secrets** and **Environments** to **Read and write**. Add **Administration** only if needed. Save, approve the new installation permissions on GitHub, then select **Check connection** in Cloud Agents
+
 The runner keeps the app key private. It renews a short-lived token for that repository only. The agent uses `gh` as the app, not your personal account. Anyone who can prompt the agent can use its access, including changing workflows and triggering deployments. Git over SSH still uses the separate deploy key
 
 **Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub only if no other agent needs it. A duplicate VM inherits the same app, SSH keys, CLI sessions, environment variables and provider credentials. For older guests, run `sudo bash images/base/install-gh.sh` from the installed application inside the VM

@@ -7,7 +7,7 @@ import type { GitHubInfo, GitHubRequest } from '../../packages/protocol/index.ts
 const stateDir = join(homedir(), '.local/state/cloud-agents');
 const configPath = join(stateDir, 'github.json');
 const tokenPath = '/var/lib/cloud-github/token';
-const permissions = { contents: 'write', issues: 'write', pull_requests: 'write', actions: 'write', workflows: 'write', checks: 'read' };
+const requiredPermissions = { contents: 'write', issues: 'write', pull_requests: 'write', actions: 'write', workflows: 'write', checks: 'read' };
 const minute = 60_000;
 
 type App = { id: number; slug: string; pem: string; repository: string; repositoryId?: number };
@@ -145,10 +145,15 @@ async function renew(app: App) {
       await response.body?.cancel();
       throw new GitHubError(installMessage, 'install');
     }
-    const install = await json<{ id: number; repository_selection: string }>(response, 'Could not check the GitHub App installation');
+    const install = await json<{ id: number; repository_selection: string; permissions: Record<string, string> }>(response, 'Could not check the GitHub App installation');
     if (install.repository_selection !== 'selected') throw new GitHubError(installMessage, 'install');
     if (!numericId(install.id)) throw new GitHubError('Invalid GitHub App installation');
 
+    // Existing installations keep their previous grants until the owner approves changes.
+    const permissions: Record<string, string> = { ...requiredPermissions };
+    for (const name of ['secrets', 'environments', 'administration']) {
+      if (install.permissions[name] === 'write') permissions[name] = 'write';
+    }
     const scope = app.repositoryId ? { repository_ids: [app.repositoryId] } : { repositories: [app.repository.split('/')[1]] };
     const access = await json<{
       token: string; expires_at: string; permissions: Record<string, string>;
@@ -178,7 +183,10 @@ async function renew(app: App) {
     atomicWrite(tokenPath, candidate, 0o640);
     const previous = currentToken;
     currentToken = candidate;
-    state = { status: 'connected' };
+    const missing = ['Secrets', 'Environments'].filter(name => !permissions[name.toLowerCase()]);
+    const message = missing.length ? `Connected. Missing write access: ${missing.join(', ')}`
+      : permissions.administration ? 'Connected. Includes repository administration' : 'Connected';
+    state = { status: 'connected', message };
     schedule(Math.max(1_000, expires - Date.now() - 5 * minute));
     if (previous && previous !== candidate) await revoke(previous).catch(() => {});
   } catch (error) {

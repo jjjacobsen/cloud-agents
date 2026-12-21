@@ -46,13 +46,15 @@ export function setupGitHub(
     <p class="github-repository">Repository: <code></code></p>
     <form method="post" target="_self">
       <p class="github-before-clone git-hint" hidden>For a private HTTPS clone, create and install the app, then check the connection before cloning</p>
-      <p class="git-hint">Give this agent access to issues, pull requests, releases and Actions for this repository. It can also change workflows and trigger deployments</p>
+      <p class="git-hint">This agent can manage code, issues, pull requests, releases, workflows, repository secrets, and environment secrets and variables. It can trigger deployments</p>
       <label>Repository owner
         <select>
           <option value="personal">Personal account</option>
           <option value="organization">Organization</option>
         </select>
       </label>
+      <label class="choice"><input type="checkbox">Allow repository administration</label>
+      <p class="git-hint">Required to create or edit environments. Also allows repository deletion</p>
       <input type="hidden" name="manifest" hidden>
       <button type="submit">Create private app</button>
     </form>
@@ -62,7 +64,7 @@ export function setupGitHub(
         <button class="secondary github-check" type="button">Check connection</button>
         <button class="secondary github-disconnect" type="button">Disconnect</button>
       </div>
-      <p class="git-hint">After disconnecting, uninstall the app on GitHub to revoke its access</p>
+      <p class="git-hint">Uninstall the app on GitHub only if no other agent uses it</p>
     </div>
     <p class="github-feedback" role="status"></p>`;
 
@@ -71,6 +73,7 @@ export function setupGitHub(
   const beforeClone = section.querySelector<HTMLElement>('.github-before-clone')!;
   const form = section.querySelector('form')!;
   const owner = form.querySelector('select')!;
+  const administration = form.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   const manifest = form.querySelector<HTMLInputElement>('input[name="manifest"]')!;
   const create = form.querySelector('button')!;
   enhanceSelect(owner);
@@ -110,7 +113,7 @@ export function setupGitHub(
     for (const button of [create, check, disconnect]) button.ariaDisabled = String(busy);
 
     const status = mismatch ? `This app is for ${app!.repository}. Disconnect it before setup`
-      : app?.status === 'connected' ? 'Connected'
+      : app?.status === 'connected' ? app.message || 'Connected'
       : app?.message || (app?.status === 'error' ? 'Could not connect to GitHub' : app ? 'Waiting for installation' : '');
     const message = notice?.text ?? status;
     if (feedback.textContent !== message) feedback.textContent = message;
@@ -173,6 +176,8 @@ export function setupGitHub(
         public: false,
         default_permissions: {
           contents: 'write', issues: 'write', actions: 'write', pull_requests: 'write', workflows: 'write', checks: 'read',
+          secrets: 'write', environments: 'write',
+          ...(administration.checked && { administration: 'write' }),
         },
       });
       sessionStorage.setItem(storageKey, JSON.stringify({ state, repository, url: registrationUrl || undefined, expires: Date.now() + 3_600_000 }));
