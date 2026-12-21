@@ -97,7 +97,7 @@ ssh "${ssh_opts[@]}" -R 127.0.0.1:14310:127.0.0.1:14310 "lima-$vm" '
   sudo install -m 0640 -g agent /dev/null /run/cloud-android/token
   sudo tee /run/cloud-android/token >/dev/null
   trap "sudo rm -f /run/cloud-android/token" EXIT
-  cd /home/agent/workspace
+  cd /
   sudo -Hu agent /usr/local/bin/agent-device devices --json | grep -q emulator-5560
   echo connected
   sleep infinity' <<< "$token" > connection &
