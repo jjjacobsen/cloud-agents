@@ -13,7 +13,29 @@ export function setupScroll(timeline: HTMLElement) {
     button.hidden = following = true;
   }
 
-  button.addEventListener('click', scrollToBottom);
+  // Ignore the tail of a fling until wheel events stop or a new gesture starts.
+  let releaseTimer: number;
+  function release() {
+    clearTimeout(releaseTimer);
+    timeline.style.overflowY = '';
+    timeline.removeEventListener('wheel', waitForQuiet);
+    timeline.removeEventListener('pointerdown', release);
+    document.removeEventListener('keydown', release);
+  }
+
+  function waitForQuiet() {
+    clearTimeout(releaseTimer);
+    releaseTimer = window.setTimeout(release, 150);
+  }
+
+  button.addEventListener('click', () => {
+    timeline.style.overflowY = 'hidden';
+    scrollToBottom();
+    timeline.addEventListener('wheel', waitForQuiet, { passive: true });
+    timeline.addEventListener('pointerdown', release);
+    document.addEventListener('keydown', release);
+    waitForQuiet();
+  });
   timeline.addEventListener('scroll', update, { passive: true });
 
   const resize = new ResizeObserver(() => {
