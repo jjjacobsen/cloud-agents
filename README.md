@@ -71,9 +71,9 @@ In **Settings → Notifications**, enable alerts on each paired browser. The opt
 
 Use **Cancel** to remove a queued message before it starts. To ask another agent for work, use the clock → **Allow one handoff to** and describe the request in your prompt. The sending device needs access to both agents. One request and one reply are allowed. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
 
-Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. **Finish now** requests a final response. **Stop** cancels the current run, not queued messages or completed tool actions
+Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a run. Stop cancels the current run, not queued messages or completed tool actions. Type a follow-up to queue it instead
 
-Expand a completed run for elapsed time and reported token counts across the agent, workers and compaction. Token targets count input, output and cache writes. Totals also include cache reads. Elapsed time starts when execution begins and includes interruptions
+Each run ends with a short chat message showing elapsed time and total tokens across the agent, workers and compaction. Token targets count input, output and cache writes. Totals also include cache reads. Elapsed time starts when execution begins and includes interruptions
 
 In **Settings → Automations**, choose an agent, prompt and schedule or webhook. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending run. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a run already accepted by the VM. Automations use the shared chat, workspace and credentials. Use a separate agent for independent work
 

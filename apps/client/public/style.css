@@ -198,6 +198,7 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 .empty h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.04em; overflow-wrap: anywhere; }
 #load-history { align-self: center; margin-bottom: 18px; }
 #messages { display: grid; gap: 22px; }
+.message-group { display: grid; gap: inherit; }
 .message { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; }
 .message-content > h2, .tool-header > h2 { font-size: 14px; overflow-wrap: anywhere; }
 .message-text { margin-top: 3px; }
@@ -414,6 +415,7 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 .compose-box > .voice-control { grid-column: 2; }
 .compose-box.multiline > :is(.voice-activity, .voice-control) { grid-row: 2; }
 #send { grid-column: 3; justify-content: center; width: 34px; min-height: 34px; padding: 0; border-radius: 5px; }
+#send[type="submit"] .stop-icon, #send[type="button"] .send-icon { display: none; }
 .compose-box:has(.draft-images:not([hidden])) {
   & :is(#prompt, #prompt-measure) { grid-row: 2; }
   & :is(.voice-activity, .voice-control, #send) { grid-row: 3; }

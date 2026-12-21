@@ -4,6 +4,7 @@ import type { RunOptions, RunStats } from '../../../packages/protocol/runs.ts';
 const number = new Intl.NumberFormat().format;
 const limits = { minutes: 10_080, tokens: 100_000_000 };
 const finalPromptLimit = 8_000;
+const clockIcon = '<svg width="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M10 6.5V10l2.5 1.5"/></svg>';
 
 export function runFields(container: HTMLElement, initial?: RunOptions): () => RunOptions | undefined {
   const fields = document.createElement('div');
@@ -56,14 +57,6 @@ export function runFields(container: HTMLElement, initial?: RunOptions): () => R
   };
 }
 
-function active(run: RunStats) {
-  return run.status === 'running' || run.status === 'finishing';
-}
-
-function elapsed(run: RunStats) {
-  return Math.max(0, (run.ended ?? Date.now()) - run.started);
-}
-
 function duration(ms: number) {
   const seconds = Math.floor(ms / 1_000);
   const hours = Math.floor(seconds / 3_600);
@@ -71,40 +64,34 @@ function duration(ms: number) {
   return [hours && `${hours}h`, minutes && `${minutes}m`, `${seconds % 60}s`].filter(Boolean).join(' ');
 }
 
-function targetTokens(run: RunStats) {
-  return run.input + run.output + run.cacheWrite;
-}
-
-function breakdown(run: RunStats) {
-  return `${number(run.input)} input · ${number(run.output)} output · ${number(run.cacheRead)} cache read · ${number(run.cacheWrite)} cache write`;
-}
-
-export function renderRun(content: HTMLElement, run?: RunStats): void {
-  let stats = content.querySelector<HTMLElement>(':scope > .run-result');
-  if (!run || active(run)) {
-    stats?.remove();
+export function renderRun(group: Element, run?: RunStats): void {
+  let receipt = group.querySelector(':scope > .run-result');
+  if (run?.ended === undefined) {
+    receipt?.remove();
     return;
   }
-  if (!stats) {
-    stats = document.createElement('details');
-    stats.className = 'run-result';
-    stats.append(document.createElement('summary'), document.createElement('p'));
-    stats.lastElementChild!.className = 'run-breakdown';
-    content.append(stats);
+  const elapsed = duration(Math.max(0, run.ended - run.started));
+  const tokens = number(run.input + run.output + run.cacheRead + run.cacheWrite);
+  const summary = `Run ${run.status} · ${elapsed} · ${tokens} total tokens`;
+  if (!receipt) {
+    receipt = document.createElement('article');
+    receipt.className = 'message tool run-result';
+    receipt.innerHTML = `<span class="avatar" aria-hidden="true">${clockIcon}</span><p class="message-content"></p>`;
+    receipt.lastElementChild!.textContent = summary;
+    group.append(receipt);
+  } else if (receipt.lastElementChild!.textContent !== summary) {
+    receipt.lastElementChild!.textContent = summary;
   }
-  const target = run.options.minutes ? ` / ${number(run.options.minutes)} min` : '';
-  stats.firstElementChild!.textContent = `Run ${run.status} · ${duration(elapsed(run))}${target} · ${number(targetTokens(run) + run.cacheRead)} total tokens`;
-  stats.lastElementChild!.textContent = breakdown(run) + (run.options.tokens ? ` · Target: ${number(targetTokens(run))} / ${number(run.options.tokens)}` : '');
 }
 
-export function setupRuns(prompt: HTMLTextAreaElement, control: (id: string, action: 'finish' | 'stop') => void, changed: (options?: RunOptions, recipient?: string) => void, recipients: () => { id: string; name: string }[]) {
+export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOptions, recipient?: string) => void, recipients: () => { id: string; name: string }[]) {
   const box = prompt.parentElement!;
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'run-toggle';
   toggle.setAttribute('aria-haspopup', 'dialog');
   toggle.setAttribute('aria-controls', 'run-dialog');
-  toggle.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M10 6.5V10l2.5 1.5"/></svg>';
+  toggle.innerHTML = clockIcon;
   box.querySelector('#send')!.before(toggle);
 
   const badge = document.createElement('span');
@@ -182,65 +169,5 @@ export function setupRuns(prompt: HTMLTextAreaElement, control: (id: string, act
     changed(next, recipient);
   });
 
-  const panel = document.createElement('section');
-  panel.className = 'run-live';
-  panel.setAttribute('aria-label', 'Active run');
-  panel.hidden = true;
-  panel.innerHTML = `
-    <div class="run-live-header">
-      <p class="run-live-summary"></p>
-      <div class="run-actions">
-        <button type="button" class="secondary">Finish now</button>
-        <button type="button" class="secondary">Stop</button>
-      </div>
-    </div>
-    <progress></progress>
-    <p class="run-breakdown"></p>`;
-  box.after(panel);
-  const summary = panel.querySelector('.run-live-summary')!;
-  const progress = panel.querySelector('progress')!;
-  const usage = panel.querySelector('.run-breakdown')!;
-  const [finish, stop] = panel.querySelectorAll('button');
-  let current: RunStats | undefined;
-  let timer: number | undefined;
-
-  finish.addEventListener('click', () => { if (current) control(current.id, 'finish'); });
-  stop.addEventListener('click', () => { if (current) control(current.id, 'stop'); });
-
-  function tick() {
-    const run = current!;
-    const ms = elapsed(run);
-    const { minutes, tokens } = run.options;
-    let text = `${run.status === 'finishing' ? 'Finishing' : 'Running'} · ${duration(ms)}`;
-    if (minutes !== undefined) {
-      text += ` / ${number(minutes)} min`;
-      progress.max = minutes * 60_000;
-      progress.value = ms;
-    } else if (tokens !== undefined) {
-      const used = targetTokens(run);
-      text += ` · ${number(used)} / ${number(tokens)} tokens`;
-      progress.max = tokens;
-      progress.value = used;
-    }
-    if (summary.textContent !== text) summary.textContent = text;
-  }
-
-  function update(run: RunStats | undefined) {
-    current = run && active(run) ? run : undefined;
-    panel.hidden = !current;
-    if (!current) {
-      window.clearInterval(timer);
-      timer = undefined;
-      return;
-    }
-    finish.disabled = current.status === 'finishing';
-    usage.textContent = breakdown(current);
-    const { minutes, tokens } = current.options;
-    progress.hidden = minutes === undefined && tokens === undefined;
-    progress.setAttribute('aria-label', minutes !== undefined ? 'Time target progress' : 'Token target progress');
-    tick();
-    timer ??= window.setInterval(tick, 1_000);
-  }
-
-  return { options: () => options, reset: () => restore(), update, restore };
+  return { options: () => options, reset: () => restore(), restore };
 }

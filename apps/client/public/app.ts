@@ -128,9 +128,7 @@ const voice = setupVoice(prompt, send, {
 });
 
 const attach = setupAttachments(composer, prompt, attachFiles);
-const runs = setupRuns(prompt, (id, action) => {
-  if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'control', id, action }));
-}, (options, recipient) => {
+const runs = setupRuns(prompt, (options, recipient) => {
   outbox.options = options;
   outbox.recipient = recipient;
   saveOutbox();
@@ -223,10 +221,24 @@ function resizePrompt() {
 }
 new ResizeObserver(resizePrompt).observe(promptMeasure);
 
+function activeRun() {
+  const run = view?.run;
+  if (run?.status === 'running' || run?.status === 'finishing') return run;
+}
+
 function updateSend() {
+  const connected = live?.readyState === WebSocket.OPEN;
+  const draft = Boolean(prompt.value.trim() || outbox.images.length);
+  const stop = connected && !draft && Boolean(activeRun());
+  const type = stop ? 'button' : 'submit';
+  if (send.type !== type) {
+    send.type = type;
+    send.title = stop ? 'Stop' : 'Send';
+    send.setAttribute('aria-label', send.title);
+  }
   attach.disabled = prompt.disabled || voiceBusy || pasting.has(outbox);
-  send.disabled = view?.modelRequired || voiceBusy || live?.readyState !== WebSocket.OPEN || pasting.has(outbox) ||
-    (!prompt.value.trim() && !outbox.images.length) || Boolean(imageLimit(outbox.images));
+  send.disabled = !connected || !stop &&
+    (!draft || view?.modelRequired || voiceBusy || pasting.has(outbox) || Boolean(imageLimit(outbox.images)));
 }
 
 function renderFeedback() {
@@ -257,6 +269,9 @@ new ResizeObserver(([entry]) => {
 }).observe(messages);
 
 function renderMessage(message: Message) {
+  // Keep one timeline child per protocol message, even when it has a receipt.
+  const group = document.createElement('div');
+  group.className = 'message-group';
   const row = document.createElement('article');
   const avatar = document.createElement('span');
   const content = document.createElement('div');
@@ -286,7 +301,8 @@ function renderMessage(message: Message) {
     content.append(header, text);
   } else content.append(heading, text);
   row.append(avatar, content);
-  return row;
+  group.append(row);
+  return group;
 }
 
 function activityParts(status: string, detail: string) {
@@ -302,10 +318,11 @@ function activityParts(status: string, detail: string) {
   return { tools: '', result: detail };
 }
 
-function updateMessage(row: Element, message: Message, image: MarkdownImage, previous?: Message) {
+function updateMessage(group: Element, message: Message, image: MarkdownImage, previous?: Message) {
+  if (message.run || previous?.run) renderRun(group, message.run);
+  const row = group.firstElementChild!;
   const text = row.querySelector<HTMLElement>('.message-text')!;
   if (message.role !== 'tool') {
-    if (message.run || previous?.run) renderRun(row.querySelector<HTMLElement>('.message-content')!, message.run);
     if (message.role === 'assistant') {
       if (message.text !== previous?.text || message.text.includes('![')) renderMarkdown(text, message.text, image);
     } else if (message.text !== previous?.text) text.textContent = message.text;
@@ -398,10 +415,10 @@ earlier.addEventListener('click', async () => {
     const generated = generatedImages(selected.id);
     for (const message of page.messages) {
       generated.add(message);
-      const row = renderMessage(message);
-      updateMessage(row, message, generated.render);
-      if (message.images) renderMessageImages(row.querySelector('.message-content')!, selected.id, message.images);
-      fragment.append(row);
+      const group = renderMessage(message);
+      updateMessage(group, message, generated.render);
+      if (message.images) renderMessageImages(group.querySelector('.message-content')!, selected.id, message.images);
+      fragment.append(group);
     }
     // An earlier tool result can resolve an image in an already visible reply.
     if (generated.hasImages) {
@@ -444,7 +461,6 @@ function renderView(next: View) {
     next = { ...next, firstEntry: view.firstEntry, hasEarlier: view.hasEarlier, messages: [...prior, ...next.messages] };
   }
   earlier.hidden = !next.hasEarlier;
-  runs.update(live ? next.run : undefined);
   renderMetadata(next);
   // Most streamed frames change only the last row.
   const generated = generatedImages(selected!.id);
@@ -453,28 +469,29 @@ function renderView(next: View) {
     const a = view?.messages[first];
     const b = next.messages[first];
     if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author || !sameImages(a.images, b.images) ||
-        a.run?.id !== b.run?.id || a.role !== b.role || (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
+        a.role !== b.role || (a.run || b.run) && JSON.stringify(a.run) !== JSON.stringify(b.run) ||
+        (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
     generated.add(b);
     first++;
   }
-  const rows = new Map<string, { message: Message; row: Element }[]>();
+  const groups = new Map<string, { message: Message; group: Element }[]>();
   for (let index = first; index < (view?.messages.length ?? 0); index++) {
     const message = view!.messages[index];
-    const list = rows.get(message.id) ?? [];
-    list.push({ message, row: messages.children[index] });
-    rows.set(message.id, list);
+    const list = groups.get(message.id) ?? [];
+    list.push({ message, group: messages.children[index] });
+    groups.set(message.id, list);
   }
   for (let index = first; index < next.messages.length; index++) {
     const message = next.messages[index];
-    const previous = rows.get(message.id)?.shift();
+    const previous = groups.get(message.id)?.shift();
     const reuse = previous && previous.message.role === message.role && previous.message.author === message.author;
-    const row = reuse ? previous.row : renderMessage(message);
+    const group = reuse ? previous.group : renderMessage(message);
     generated.add(message);
-    updateMessage(row, message, generated.render, reuse ? previous.message : undefined);
+    updateMessage(group, message, generated.render, reuse ? previous.message : undefined);
     if (!sameImages(reuse ? previous.message.images : undefined, message.images)) {
-      renderMessageImages(row.querySelector('.message-content')!, selected!.id, message.images);
+      renderMessageImages(group.querySelector('.message-content')!, selected!.id, message.images);
     }
-    if (messages.children[index] !== row) messages.insertBefore(row, messages.children[index] ?? null);
+    if (messages.children[index] !== group) messages.insertBefore(group, messages.children[index] ?? null);
   }
   while (messages.childElementCount > next.messages.length) messages.lastElementChild!.remove();
   empty.hidden = next.messages.length > 0 || Boolean(next.hasEarlier) || next.status === 'running';
@@ -628,7 +645,6 @@ function receiveLive(data: string, socket: WebSocket) {
       }
       break;
     case 'offline':
-      runs.update(undefined);
       earlier.disabled = true;
       live = undefined;
       compacting.hidden = true;
@@ -659,7 +675,6 @@ function selectAgent(agent: Agent | undefined) {
   cancelAnimationFrame(frame);
   frame = 0;
   view = undefined;
-  runs.update(undefined);
   earlier.hidden = true;
   scroll.scrollToBottom();
   git.textContent = context.textContent = modelInfo.textContent = '';
@@ -681,7 +696,6 @@ function selectAgent(agent: Agent | undefined) {
         return;
       }
       live = undefined;
-      runs.update(undefined);
       earlier.disabled = true;
       stopTyping();
       compacting.hidden = true;
@@ -1346,12 +1360,17 @@ async function attachFiles(files: File[]) {
 prompt.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || matchMedia('(pointer: coarse)').matches) return;
   event.preventDefault();
-  if (!send.disabled) composer.requestSubmit();
+  if (!send.disabled && send.type === 'submit') composer.requestSubmit();
+});
+send.addEventListener('click', () => {
+  if (send.type !== 'button' || live?.readyState !== WebSocket.OPEN) return;
+  const run = activeRun();
+  if (run) live.send(JSON.stringify({ type: 'control', id: run.id, action: 'stop' }));
 });
 composer.addEventListener('submit', event => {
   event.preventDefault();
   const text = prompt.value.trim();
-  if (send.disabled || live?.readyState !== WebSocket.OPEN) return;
+  if ((!text && !outbox.images.length) || send.disabled || live?.readyState !== WebSocket.OPEN) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: runs.options(), recipient: outbox.recipient };
   runs.reset();
   outbox.recipient = undefined;

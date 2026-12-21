@@ -58,23 +58,9 @@ button.run-toggle:is(:hover, :focus-visible):not(:disabled) { background: var(--
 #run-dialog .run-actions { justify-content: end; }
 .run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
-.run-live {
-  display: grid;
-  gap: 4px;
-  margin-top: 6px;
-  padding: 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
+.run-result {
+  align-items: center;
+  color: var(--muted);
   font-size: 13px;
-}
-.run-live-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
-.run-live-summary { font-weight: 600; }
-.run-live button { min-height: 30px; padding: 4px 8px; }
-.run-live progress { width: 100%; height: 6px; accent-color: var(--accent); }
-.run-result summary { cursor: pointer; width: fit-content; }
-.run-result { margin-top: 6px; font-size: 13px; }
-.run-breakdown, .run-result { color: var(--muted); font-variant-numeric: tabular-nums; }
-@media (pointer: coarse) {
-  .run-live button { min-height: 36px; }
+  font-variant-numeric: tabular-nums;
 }
