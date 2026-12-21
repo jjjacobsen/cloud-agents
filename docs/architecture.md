@@ -85,7 +85,7 @@ The web server can see content and, if compromised, could impersonate a device u
 
 Keep the existing Tailscale access. Use one Cloudflare Tunnel with two separate public hostnames:
 
-- `family.example.com`: Cloudflare Access sends a one-time PIN to an allowlisted email address before browser pairing. Pair family browsers with non-admin grants to isolated agents only
+- `family.example.com`: Cloudflare Access sends a one-time PIN to an allowlisted email address before browser pairing. Set global and application sessions to one month. Pair family browsers with non-admin grants to isolated agents only
 - `hooks.example.com`: Expose only `POST /hooks/:id`. Use existing webhook signature or bearer token checks. Do not use browser Access or expose any other routes on this hostname
 
 ## Interaction and tools

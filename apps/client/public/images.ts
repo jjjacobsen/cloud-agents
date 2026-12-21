@@ -1,3 +1,4 @@
+import type { View } from '../../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../../packages/protocol/media.ts';
 
 export type DraftImage = { id: string; size: number; mimeType?: Picture['mimeType']; fileName?: string };
@@ -202,27 +203,68 @@ export function sameImages(a: ImageRef[] | undefined, b: ImageRef[] | undefined)
   return a === b || !!a && !!b && a.length === b.length && a.every((image, i) => image.id === b[i].id && image.name === b[i].name);
 }
 
+function imageUrl(agentId: string, ref: ImageRef) {
+  return `/api/images/${encodeURIComponent(agentId)}/${encodeURIComponent(ref.id)}`;
+}
+
+function imageThumbnail(url: string, name: string, alt = name) {
+  const thumbnail = document.createElement('button');
+  thumbnail.type = 'button';
+  thumbnail.setAttribute('aria-label', `Preview ${alt || name}`);
+  const image = document.createElement('img');
+  image.loading = 'lazy';
+  image.alt = alt;
+  image.src = url;
+  thumbnail.append(image);
+  thumbnail.addEventListener('click', () => {
+    previewImage.src = previewDownload.href = url;
+    previewImage.alt = alt || name;
+    previewDownload.download = name;
+    preview.showModal();
+  });
+  return thumbnail;
+}
+
+export function generatedImages(agentId: string) {
+  const paths = new Map<string, ImageRef>();
+  const basenames = new Map<string, string | null>();
+  return {
+    get hasImages() { return paths.size > 0; },
+    add(message: View['messages'][number]) {
+      const prefix = 'imagegen:\nSaved images:\n';
+      if (message.role !== 'tool' || !message.images?.length || !message.text.startsWith(prefix)) return;
+      // Imagegen reports paths in the same order as its attachment refs.
+      const files = message.text.slice(prefix.length).split('\n');
+      message.images.forEach((ref, index) => {
+        const path = files[index];
+        if (!path || path.slice(path.lastIndexOf('/') + 1) !== ref.name) return;
+        paths.set(path, ref);
+        const known = basenames.get(ref.name);
+        if (known !== path) basenames.set(ref.name, known === undefined ? path : null);
+      });
+    },
+    render(href: string, alt: string, title?: string) {
+      const path = href.replace(/^(?:\.\/)+/, '');
+      const basenameMatch = basenames.get(path);
+      const ref = paths.get(path) ?? (basenameMatch ? paths.get(basenameMatch) : undefined);
+      if (!ref) return;
+      const thumbnail = imageThumbnail(imageUrl(agentId, ref), ref.name, alt);
+      thumbnail.className = 'markdown-image';
+      if (title) thumbnail.title = title;
+      return thumbnail;
+    },
+  };
+}
+
 export function renderMessageImages(content: Element, agentId: string, images: ImageRef[] = []) {
   content.querySelector('.message-images')?.remove();
   if (!images.length) return;
   const list = document.createElement('ul');
   list.className = 'message-images';
   for (const ref of images) {
-    const url = `/api/images/${encodeURIComponent(agentId)}/${encodeURIComponent(ref.id)}`;
+    const url = imageUrl(agentId, ref);
     const item = document.createElement('li');
-    const thumbnail = document.createElement('button');
-    thumbnail.type = 'button';
-    thumbnail.setAttribute('aria-label', `Preview ${ref.name}`);
-    const image = document.createElement('img');
-    image.src = url;
-    image.loading = 'lazy';
-    image.alt = ref.name;
-    thumbnail.append(image);
-    thumbnail.addEventListener('click', () => {
-      previewImage.src = previewDownload.href = url;
-      previewImage.alt = previewDownload.download = ref.name;
-      preview.showModal();
-    });
+    const thumbnail = imageThumbnail(url, ref.name);
     const download = document.createElement('a');
     download.href = url;
     download.download = ref.name;

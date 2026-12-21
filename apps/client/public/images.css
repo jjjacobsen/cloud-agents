@@ -76,10 +76,8 @@ button.attach-files:is(:hover, :focus-visible):not(:disabled) { background: var(
 }
 .message-images { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 7px; }
 .message-images li { width: min(138px, 100%); }
-.message-images button {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1;
+.message-images button { display: block; width: 100%; aspect-ratio: 1; }
+.message-images button, .markdown-image {
   overflow: hidden;
   padding: 0;
   border: 1px solid var(--line);
@@ -88,7 +86,9 @@ button.attach-files:is(:hover, :focus-visible):not(:disabled) { background: var(
   cursor: zoom-in;
 }
 .message-images a { display: inline-block; padding: 3px 0; font-size: 13px; }
-.message-images button:focus-visible { border-color: var(--control); }
+.message-images button:focus-visible, .markdown-image:focus-visible { border-color: var(--control); }
+.markdown-image { display: inline-block; max-width: min(100%, 36rem); vertical-align: middle; }
+.markdown-image img { display: block; max-width: 100%; max-height: 60dvh; object-fit: contain; }
 #image-preview {
   max-width: calc(100% - 24px);
   max-height: calc(100dvh - 24px);

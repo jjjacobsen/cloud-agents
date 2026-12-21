@@ -131,7 +131,19 @@ export function setupNotifications() {
       <button type="button" class="secondary" data-test hidden>Send test alert</button>
     </div>
     <p class="save-status" data-availability></p>
-    <p class="save-status" role="status"></p>`;
+    <p class="save-status" role="status"></p>
+    <section class="settings-card">
+      <h3>Set up notifications on iPhone</h3>
+      <ol>
+        <li>Open Cloud Agents in Safari on iOS 16.4 or later</li>
+        <li>Tap <strong>Share</strong>, then <strong>Add to Home Screen</strong></li>
+        <li>Leave <strong>Open as Web App</strong> on if shown, then tap <strong>Add</strong></li>
+        <li>Open Cloud Agents from the Home Screen and pair the device if prompted</li>
+        <li>Go to <strong>Settings → Notifications</strong></li>
+        <li>Tap <strong>Enable browser alerts</strong>, then <strong>Allow</strong></li>
+        <li>Tap <strong>Send test alert</strong> to check delivery</li>
+      </ol>
+    </section>`;
   const enable = panel.querySelector<HTMLButtonElement>('[data-enable]')!;
   const disable = panel.querySelector<HTMLButtonElement>('[data-disable]')!;
   const sound = panel.querySelector<HTMLButtonElement>('[data-sound]')!;
@@ -154,7 +166,7 @@ export function setupNotifications() {
     test.disabled = busy;
     test.textContent = canPush || local ? 'Send test alert' : 'Test sound';
     availability.textContent = appleMobile && !standalone
-      ? 'On iOS or iPadOS 16.4 or later, open this site in Safari. Tap Share → Add to Home Screen. If shown, leave Open as Web App on. Open the app from the Home Screen, pair it if asked, then enable browser alerts here'
+      ? 'Open Cloud Agents from the Home Screen to enable browser alerts'
       : local ? 'Push is unavailable. Alerts work while Cloud Agents is open'
       : !alertsSupported ? 'Browser alerts are not available in this browser'
       : workerError ? 'Could not start browser alerts. Reload this page and try again'

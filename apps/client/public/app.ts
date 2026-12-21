@@ -1,7 +1,7 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelChoicesChanged, modelFields, saveModelChoices } from './controls.ts';
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
-import { renderMarkdown } from './markdown.ts';
+import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { setupBackups } from './backups.ts';
 import { setupRuns, renderRun } from './runs.ts';
 import { setupAutomations } from './automations.ts';
@@ -13,7 +13,7 @@ import { setupScroll } from './scroll.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
 import { setupSkills, setupCommands } from './skills.ts';
 import { setupEnvironment } from './environment.ts';
-import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, encodeImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
+import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, encodeImages, generatedImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
 import type { DraftImage } from './images.ts';
 import type { Agent, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
@@ -264,14 +264,13 @@ function activityParts(status: string, detail: string) {
   return { tools: '', result: detail };
 }
 
-function updateMessage(row: Element, message: Message, previous?: Message) {
+function updateMessage(row: Element, message: Message, image: MarkdownImage, previous?: Message) {
   const text = row.querySelector<HTMLElement>('.message-text')!;
   if (message.role !== 'tool') {
     if (message.run || previous?.run) renderRun(row.querySelector<HTMLElement>('.message-content')!, message.run);
-    if (message.text !== previous?.text) {
-      if (message.role === 'assistant') renderMarkdown(text, message.text);
-      else text.textContent = message.text;
-    }
+    if (message.role === 'assistant') {
+      if (message.text !== previous?.text || message.text.includes('![')) renderMarkdown(text, message.text, image);
+    } else if (message.text !== previous?.text) text.textContent = message.text;
     return;
   }
   const info = message.activity;
@@ -358,11 +357,22 @@ earlier.addEventListener('click', async () => {
     const anchor = messages.firstElementChild;
     const top = anchor?.getBoundingClientRect().top;
     const fragment = document.createDocumentFragment();
+    const generated = generatedImages(selected.id);
     for (const message of page.messages) {
+      generated.add(message);
       const row = renderMessage(message);
-      updateMessage(row, message);
+      updateMessage(row, message, generated.render);
       if (message.images) renderMessageImages(row.querySelector('.message-content')!, selected.id, message.images);
       fragment.append(row);
+    }
+    // An earlier tool result can resolve an image in an already visible reply.
+    if (generated.hasImages) {
+      for (const [index, message] of view.messages.entries()) {
+        generated.add(message);
+        if (message.role === 'assistant' && message.text.includes('![')) {
+          renderMarkdown(messages.children[index].querySelector<HTMLElement>('.message-text')!, message.text, generated.render);
+        }
+      }
     }
     messages.prepend(fragment);
     view = { ...view, ...page, messages: [...page.messages, ...view.messages] };
@@ -399,12 +409,14 @@ function renderView(next: View) {
   runs.update(live ? next.run : undefined);
   renderMetadata(next);
   // Most streamed frames change only the last row.
+  const generated = generatedImages(selected!.id);
   let first = 0;
   while (first < next.messages.length) {
     const a = view?.messages[first];
     const b = next.messages[first];
     if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author || !sameImages(a.images, b.images) ||
         a.run?.id !== b.run?.id || a.role !== b.role || (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
+    generated.add(b);
     first++;
   }
   const rows = new Map<string, { message: Message; row: Element }[]>();
@@ -419,7 +431,8 @@ function renderView(next: View) {
     const previous = rows.get(message.id)?.shift();
     const reuse = previous && previous.message.role === message.role && previous.message.author === message.author;
     const row = reuse ? previous.row : renderMessage(message);
-    updateMessage(row, message, reuse ? previous.message : undefined);
+    generated.add(message);
+    updateMessage(row, message, generated.render, reuse ? previous.message : undefined);
     if (!sameImages(reuse ? previous.message.images : undefined, message.images)) {
       renderMessageImages(row.querySelector('.message-content')!, selected!.id, message.images);
     }

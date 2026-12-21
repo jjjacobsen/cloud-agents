@@ -8,9 +8,11 @@ const listItem = /^( {0,3})([-+*]|\d{1,9}[.)])(?:([ \t]+)(.*)|$)/;
 const escape = /\\([!-/:-@[-`{-~])/g;
 const punctuation = /[\p{P}\p{S}]/u;
 
-export function renderMarkdown(target: HTMLElement, source: string) {
+export type MarkdownImage = (path: string, alt: string, title?: string) => HTMLElement | undefined;
+
+export function renderMarkdown(target: HTMLElement, source: string, image?: MarkdownImage) {
   const fragment = target.ownerDocument.createDocumentFragment();
-  appendBlocks(fragment, source.replace(/\r\n?/g, '\n').split('\n'));
+  appendBlocks(fragment, source.replace(/\r\n?/g, '\n').split('\n'), image);
   target.replaceChildren(fragment);
 }
 
@@ -32,7 +34,7 @@ function codeEnds(source: string) {
   return ends;
 }
 
-function appendInline(parent: HTMLElement | DocumentFragment, source: string, table = false) {
+function appendInline(parent: HTMLElement | DocumentFragment, source: string, image?: MarkdownImage, table = false) {
   const tokens = /\\[!-/:-@[-`{-~]|`+|!?\[|\*+|_+|\\?\n/g;
   const label = /(!?)\[((?:\\[^\n]|[^[\]\\\n])*)\]\(/y;
   const destination = /(?:<([^<>\s]+)>|((?:[^()\s[\]\\<>]|\\[^\s]|\([^()\s[\]<>]*\))+))(?:[ \t]+"([^"\n]*)")?[ \t]*\)/y;
@@ -65,13 +67,17 @@ function appendInline(parent: HTMLElement | DocumentFragment, source: string, ta
       const url = text && destination.exec(source);
       if (text && url) {
         const href = (url[1] ?? url[2]).replace(escape, '$1');
-        if (!text[1] && /^https?:\/\//i.test(href) && URL.canParse(href)) {
+        const title = url[3]?.replace(escape, '$1');
+        const thumbnail = text[1] ? image?.(href, text[2].replace(escape, '$1'), title) : undefined;
+        if (thumbnail) {
+          parent.append(thumbnail);
+        } else if (!text[1] && /^https?:\/\//i.test(href) && URL.canParse(href)) {
           const link = element(parent, 'a');
           link.href = href;
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
-          if (url[3]) link.title = url[3].replace(escape, '$1');
-          appendInline(link, text[2], table);
+          if (title) link.title = title;
+          appendInline(link, text[2], undefined, table);
         } else {
           parent.append(source.slice(match.index, destination.lastIndex));
         }
@@ -138,7 +144,7 @@ function startsBlock(line: string) {
   return fence.test(line) || heading.test(line) || rule.test(line) || quote.test(line) || listItem.test(line);
 }
 
-function appendBlocks(parent: HTMLElement | DocumentFragment, lines: string[], depth = 0, tight = false) {
+function appendBlocks(parent: HTMLElement | DocumentFragment, lines: string[], image: MarkdownImage | undefined, depth = 0, tight = false) {
   for (let i = 0; i < lines.length;) {
     const line = lines[i++];
     if (!line.trim()) continue;
@@ -157,13 +163,13 @@ function appendBlocks(parent: HTMLElement | DocumentFragment, lines: string[], d
       i++;
     } else if (title) {
       const tag = `h${title[1].length}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
-      appendInline(element(parent, tag), (title[2] ?? '').trim().replace(/(?:^|[ \t])#+$/, '').trimEnd());
+      appendInline(element(parent, tag), (title[2] ?? '').trim().replace(/(?:^|[ \t])#+$/, '').trimEnd(), image);
     } else if (rule.test(line)) {
       element(parent, 'hr');
     } else if (depth < 24 && quote.test(line)) {
       const body = [line.replace(quote, '')];
       while (i < lines.length && quote.test(lines[i])) body.push(lines[i++].replace(quote, ''));
-      appendBlocks(element(parent, 'blockquote'), body, depth + 1);
+      appendBlocks(element(parent, 'blockquote'), body, image, depth + 1);
     } else if (depth < 24 && item) {
       const marker = item[2].at(-1)!;
       const ordered = marker === '.' || marker === ')';
@@ -194,7 +200,7 @@ function appendBlocks(parent: HTMLElement | DocumentFragment, lines: string[], d
         loose ||= blank;
         i++;
       }
-      for (const body of items) appendBlocks(element(list, 'li'), body, depth + 1, !loose);
+      for (const body of items) appendBlocks(element(list, 'li'), body, image, depth + 1, !loose);
     } else {
       const separator = lines[i] ?? '';
       if (/^ {0,3}[:|-]/.test(separator)) {
@@ -214,7 +220,7 @@ function appendBlocks(parent: HTMLElement | DocumentFragment, lines: string[], d
               const left = rules[col].startsWith(':');
               const right = rules[col].endsWith(':');
               if (left || right) cell.style.textAlign = left ? (right ? 'center' : 'left') : 'right';
-              appendInline(cell, cells[col] ?? '', true);
+              appendInline(cell, cells[col] ?? '', image, true);
             }
           };
           row(element(table, 'thead'), 'th', labels);
@@ -233,10 +239,10 @@ function appendBlocks(parent: HTMLElement | DocumentFragment, lines: string[], d
       }
       const setext = underline.exec(lines[i] ?? '');
       if (setext) {
-        appendInline(element(parent, setext[1][0] === '=' ? 'h1' : 'h2'), body.join('\n').trimEnd());
+        appendInline(element(parent, setext[1][0] === '=' ? 'h1' : 'h2'), body.join('\n').trimEnd(), image);
         i++;
       } else {
-        appendInline(tight ? parent : element(parent, 'p'), body.join('\n').trimEnd());
+        appendInline(tight ? parent : element(parent, 'p'), body.join('\n').trimEnd(), image);
       }
     }
   }
