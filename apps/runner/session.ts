@@ -184,8 +184,8 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const library = defineExtension({
     name: 'cloud-skills',
     sections: [{ key: 'cloud-skills', tag: false, render: () => skills.length
-      ? 'When a request matches a skill or starts with /<skill-name>, read its SKILL.md before acting. Resolve relative paths from its folder. Available skills:\n' +
-        skills.map(({ name, description, path }) => `/${name}: ${description} (${path})`).join('\n')
+      ? 'When a request matches a skill, read its SKILL.md before acting. Resolve relative paths from its folder. Available skills:\n' +
+        skills.map(({ name, description, path }) => `${name}: ${description} (${path})`).join('\n')
       : '' }],
   });
   const registry = createRegistry();
@@ -258,7 +258,6 @@ export async function openSession(path: string, publish: (view: View) => void, m
         queueIds: [...current.queue.map(() => null), ...runs.queue.map(({ id }) => id)],
         ...(runs.current ? { run: runs.current } : {}),
         status: runs.failed || current.status === 'error' ? 'error' : runs.current ? 'running' : current.status,
-        skills,
         gitStatus,
         ...(guest && !modelConfig ? { modelRequired: true } : {
           context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
@@ -306,10 +305,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       async skills(request: SkillRequest): Promise<SkillResult> {
         if (!guest) return { error: 'Skills require an agent VM' };
         const result = await manageSkills(request);
-        if ('skills' in result) {
-          skills = result.skills;
-          publishView();
-        }
+        if ('skills' in result) skills = result.skills;
         return result;
       },
       async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff) {

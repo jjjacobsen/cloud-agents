@@ -2,6 +2,7 @@ import { enhanceSelect } from './controls.ts';
 import type { RunOptions, RunStats } from '../../../packages/protocol/runs.ts';
 
 const number = new Intl.NumberFormat().format;
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format;
 const limits = { minutes: 10_080, tokens: 100_000_000 };
 const finalPromptLimit = 8_000;
 const clockIcon = '<svg width="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M10 6.5V10l2.5 1.5"/></svg>';
@@ -71,18 +72,18 @@ export function renderRun(group: Element, run?: RunStats): void {
     return;
   }
   const elapsed = duration(Math.max(0, run.ended - run.started));
-  const tokens = number(run.input + run.output + run.cacheRead + run.cacheWrite);
+  const tokens = number(run.input + run.output + run.cacheWrite);
+  const cached = run.cacheRead ? ` + ${compact(run.cacheRead)} cached` : '';
   const status = run.status[0].toUpperCase() + run.status.slice(1);
-  const summary = `${status} · ${elapsed} · ${tokens} tokens`;
+  const summary = `${status} · ${elapsed} · ${tokens} tokens${cached}`;
   if (!receipt) {
     receipt = document.createElement('article');
     receipt.className = 'message tool run-result';
     receipt.innerHTML = `<span class="avatar" aria-hidden="true">${clockIcon}</span><p class="message-content"></p>`;
-    receipt.lastElementChild!.textContent = summary;
     group.append(receipt);
-  } else if (receipt.lastElementChild!.textContent !== summary) {
-    receipt.lastElementChild!.textContent = summary;
   }
+  receipt.lastElementChild!.textContent = summary;
+  receipt.setAttribute('title', `${number(run.input)} input · ${number(run.output)} output · ${number(run.cacheWrite)} cache writes · ${number(run.cacheRead)} cache reads`);
 }
 
 export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOptions, recipient?: string) => void, recipients: () => { id: string; name: string }[]) {

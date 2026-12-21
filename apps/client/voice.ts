@@ -108,6 +108,37 @@ function decode(audio: Buffer, signal: AbortSignal) {
   });
 }
 
+function meanSquare(pcm: Float32Array, start: number, end: number) {
+  let energy = 0;
+  for (let i = start; i < end; i++) energy += pcm[i] * pcm[i];
+  return energy / (end - start);
+}
+
+function* splitAtPauses(pcm: Float32Array) {
+  const minChunk = 25 * sampleRate;
+  const minTail = 10 * sampleRate;
+  const frame = sampleRate / 50;
+  const pause = 15 * frame;
+  // Offline Parakeet uses full attention. Split only inside a quiet pause, never mid-speech at a deadline.
+  let start = 0;
+  if (pcm.length >= minChunk + minTail + pause / 2) {
+    const quietPower = Math.min(0.005 ** 2, meanSquare(pcm, 0, pcm.length) / 64);
+    let quiet = 0;
+    let offset = minChunk - pause / 2;
+    while (offset + frame <= pcm.length - minTail) {
+      quiet = meanSquare(pcm, offset, offset + frame) <= quietPower ? quiet + frame : 0;
+      offset += frame;
+      if (quiet < pause) continue;
+      const cut = offset - pause / 2;
+      yield pcm.subarray(start, cut);
+      start = cut;
+      offset = start + minChunk - pause / 2;
+      quiet = 0;
+    }
+  }
+  yield pcm.subarray(start);
+}
+
 async function loadModel() {
   const { TranscribeModel } = await import('transcribe-cpp');
   return TranscribeModel.load(modelPath, { backend: 'cpu' });
@@ -118,7 +149,7 @@ function releaseLater(model: VoiceModel) {
   idle = setTimeout(() => {
     loading = undefined;
     model.dispose();
-  }, 3 * 60_000).unref();
+  }, (maxSeconds + 60) * 1000).unref();
 }
 
 export async function prepareVoice() {
@@ -147,14 +178,21 @@ export async function transcribe(audio: Buffer, signal: AbortSignal): Promise<st
   idle = undefined;
   try {
     signal.throwIfAborted();
-    const result = await model.transcribe(pcm, { language: 'en', timestamps: 'none', signal }).catch(() => {
-      // Native errors can include a partial transcript.
+    using session = model.createSession();
+    const parts: string[] = [];
+    for (const chunk of splitAtPauses(pcm)) {
       signal.throwIfAborted();
-      throw new Error('Voice transcription failed');
-    });
-    signal.throwIfAborted();
-    if (result.aborted || result.truncated) throw new Error('Voice transcription did not finish');
-    return result.text.trim();
+      const result = await session.run(chunk, { language: 'en', timestamps: 'none', signal }).catch(() => {
+        // Native errors can include a partial transcript.
+        signal.throwIfAborted();
+        throw new Error('Voice transcription failed');
+      });
+      signal.throwIfAborted();
+      if (result.aborted || result.truncated) throw new Error('Voice transcription did not finish');
+      const text = result.text.trim();
+      if (text) parts.push(text);
+    }
+    return parts.join(' ');
   } finally {
     releaseLater(model);
   }

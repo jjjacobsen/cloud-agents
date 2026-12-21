@@ -30,6 +30,7 @@ type Capture = {
   recorder?: MediaRecorder;
   frame?: number;
   timer?: number;
+  clock?: { started: number; interval: number };
 };
 
 type Stage = 'idle' | 'opening' | 'recording' | 'transcribing';
@@ -40,8 +41,8 @@ const icons = {
   cancel: '<path d="m5 5 10 10M15 5 5 15"/>',
 };
 
-function icon(button: HTMLButtonElement, shape: keyof typeof icons, label: string) {
-  button.innerHTML = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">${icons[shape]}</svg>`;
+function icon(button: HTMLButtonElement, shape: keyof typeof icons | null, label: string) {
+  button.innerHTML = shape ? `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">${icons[shape]}</svg>` : '';
   button.setAttribute('aria-label', label);
   button.title = label;
 }
@@ -78,6 +79,7 @@ function release(capture: Capture) {
   }
   if (capture.frame !== undefined) cancelAnimationFrame(capture.frame);
   clearTimeout(capture.timer);
+  clearInterval(capture.clock?.interval);
 }
 
 export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement, options: {
@@ -100,7 +102,10 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   wave.classList.add('voice-wave');
   const bars = document.createElementNS(wave.namespaceURI, 'path');
   wave.append(bars);
-  activity.append(discard, wave);
+  const elapsed = document.createElement('span');
+  elapsed.className = 'voice-elapsed';
+  elapsed.setAttribute('role', 'timer');
+  activity.append(discard, wave, elapsed);
   send.before(activity, toggle);
   const status = document.createElement('p');
   status.className = 'voice-status';
@@ -117,13 +122,16 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     stage = stageNext;
     const here = Boolean(active && active.draft.agentId === visibleAgent);
     const shown = here ? stage : 'idle';
+    const focus = document.activeElement;
     toggle.dataset.stage = shown;
-    toggle.disabled = !visibleAgent || Boolean(active && !here);
+    toggle.disabled = !visibleAgent || Boolean(active && !here) || shown === 'transcribing';
     if (shown === 'recording') icon(toggle, 'stop', 'Stop recording');
     else if (shown === 'idle') icon(toggle, 'mic', 'Record voice');
-    else icon(toggle, 'cancel', shown === 'opening' ? 'Cancel microphone request' : 'Cancel transcription');
-    if (shown !== 'recording' && document.activeElement === discard) toggle.focus({ preventScroll: true });
-    activity.hidden = shown !== 'recording';
+    else if (shown === 'opening') icon(toggle, 'cancel', 'Cancel microphone request');
+    else icon(toggle, null, labels.transcribing);
+    activity.hidden = shown !== 'recording' && shown !== 'transcribing';
+    if (shown === 'transcribing' && focus === toggle) discard.focus({ preventScroll: true });
+    else if (activity.hidden && focus === discard) toggle.focus({ preventScroll: true });
     status.removeAttribute('data-error');
     status.textContent = labels[shown];
     returnButton.hidden = !active || here;
@@ -185,9 +193,20 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     tick(performance.now());
   }
 
-  async function transcribe(capture: Capture, chunks: Blob[], mime: string) {
+  function showElapsed(ms: number) {
+    const seconds = Math.floor(ms / 1000);
+    elapsed.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+
+  function finishRecording(capture: Capture) {
+    if (stage !== 'recording') return;
+    showElapsed(performance.now() - capture.clock!.started);
     release(capture);
-    if (stage === 'recording') show('transcribing');
+    show('transcribing');
+  }
+
+  async function transcribe(capture: Capture, chunks: Blob[], mime: string) {
+    finishRecording(capture);
     try {
       if (!chunks.length) throw new Error('No audio was recorded');
       const response = await fetch('/api/voice/transcribe', {
@@ -209,8 +228,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   function stop() {
     if (active?.recorder?.state !== 'recording') return;
     active.recorder.stop();
-    release(active);
-    show('transcribing');
+    finishRecording(active);
   }
 
   async function start() {
@@ -249,6 +267,9 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       recorder.addEventListener('error', () => fail(capture, new Error('Could not record audio')), { signal });
       recorder.addEventListener('stop', () => void transcribe(capture, chunks, chunks[0]?.type || recorder.mimeType), { signal, once: true });
       recorder.start(1000);
+      const started = performance.now();
+      showElapsed(0);
+      capture.clock = { started, interval: window.setInterval(() => showElapsed(performance.now() - started), 1000) };
       capture.timer = window.setTimeout(stop, maxDuration);
       show('recording');
       draw(capture, stream);
@@ -266,7 +287,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   function returnToOrigin() {
     if (!active) return;
     options.returnToAgent(active.draft.agentId);
-    toggle.focus({ preventScroll: true });
+    (stage === 'transcribing' ? discard : toggle).focus({ preventScroll: true });
   }
 
   show('idle');
@@ -287,7 +308,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
-    if (toggle.disabled) returnToOrigin();
+    if (active && active.draft.agentId !== visibleAgent) returnToOrigin();
     else activate();
   }, { capture: true });
   window.addEventListener('pagehide', cancel);

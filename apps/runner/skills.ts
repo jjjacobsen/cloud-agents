@@ -97,7 +97,6 @@ const guestSkills = String.raw`
       const skill = metadata(Buffer.from(files.find(file => file.path === 'SKILL.md').data, 'base64').toString('utf8'));
       if (!skill) return { error: 'SKILL.md needs a valid name and description in its frontmatter' };
       ({ name } = skill);
-      if (name === 'commit') return { error: 'The /commit command is reserved' };
       mkdirSync(root, { recursive: true, mode: 0o700 });
     } else if (action === 'remove') {
       if (!validName(name)) return { error: 'Enter a valid skill name' };

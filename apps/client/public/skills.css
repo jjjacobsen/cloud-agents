@@ -19,30 +19,3 @@
 .skills-actions, .skills-github { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .skills-github > label { flex: 1 1 14rem; }
 .skills-retry { justify-self: start; }
-
-.slash-commands {
-  position: absolute;
-  z-index: 1;
-  inset: auto 0 calc(100% + 6px);
-  max-height: min(15rem, 30dvh);
-  padding: 4px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: 0 6px 20px var(--shadow);
-}
-.slash-commands > [role="option"] {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 38px;
-  padding: 4px 8px;
-  border-radius: 5px;
-  cursor: pointer;
-  font-size: 13px;
-}
-.slash-commands > [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--hover); }
-.slash-commands :is(code, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.slash-commands span { color: var(--muted); }

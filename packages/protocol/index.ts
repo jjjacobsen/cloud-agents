@@ -1,7 +1,7 @@
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
 import type { RunOptions, RunStats } from './runs.ts';
-import type { Skill, SkillRequest, SkillResult } from './skills.ts';
+import type { SkillRequest, SkillResult } from './skills.ts';
 
 export type HistoryPage = { messages: View['messages']; firstEntry?: number; hasEarlier: boolean };
 
@@ -9,7 +9,6 @@ export type View = {
   run?: RunStats;
   firstEntry?: number;
   hasEarlier?: boolean;
-  skills?: Skill[];
   status: 'idle' | 'running' | 'finished' | 'error';
   messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity }[];
   queue: string[];

@@ -77,7 +77,7 @@ Use **Cancel** to remove a queued message before it starts. To ask another agent
 
 Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a run. Stop cancels the current run, not queued messages or completed tool actions. Type a follow-up to queue it instead
 
-Each run ends with a short chat message showing elapsed time and total tokens across the agent, workers and compaction. Token targets count input, output and cache writes. Totals also include cache reads. Elapsed time starts when execution begins and includes interruptions
+Each run ends with a short chat message showing elapsed time and token usage across the agent, workers and compaction. The token count matches the target: input, output and cache writes. Repeated cache reads appear separately. Elapsed time starts when execution begins and includes interruptions
 
 In **Settings → Automations**, choose an agent, prompt and schedule or webhook. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending run. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a run already accepted by the VM. Automations use the shared chat, workspace and credentials. Use a separate agent for independent work
 
@@ -90,8 +90,6 @@ In **Settings → Agents**, choose a display name. Changing the name updates the
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
 
 In **Settings → Agents → Skills**, upload a trusted folder or a single `SKILL.md`, or paste a public GitHub repository, folder or `SKILL.md` link. The skill folder must contain a `SKILL.md` with `name` and `description` in its YAML header. Use lowercase letters, numbers and single hyphens for the name. Limit: 200 files, 4 MiB total. Review scripts and instructions before installing. Agents and subagents can use them with the agent's permissions
-
-Type `/` in chat to select a skill or the built-in `/commit` command. Add any instructions, then send. Commands are model requests, not direct shell commands
 
 In **Settings → Agents → Environment variables**, add `EXA_API_KEY` to enable Exa search and page retrieval. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
 

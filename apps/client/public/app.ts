@@ -11,7 +11,7 @@ import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupScroll } from './scroll.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
-import { setupSkills, setupCommands } from './skills.ts';
+import { setupSkills } from './skills.ts';
 import { setupEnvironment } from './environment.ts';
 import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, encodeImages, generatedImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
 import type { DraftImage } from './images.ts';
@@ -102,7 +102,6 @@ let stopDirectory: (() => void) | undefined;
 let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
 let view: View | undefined;
-const refreshCommands = setupCommands(prompt, () => view?.skills ?? []);
 const outboxes = new Map<string, Outbox>();
 const pasting = new WeakSet<Outbox>();
 let outbox = loadOutbox();
@@ -181,7 +180,6 @@ function captureVoiceDraft() {
         const atCursor = prompt.selectionStart === index && prompt.selectionEnd === index;
         prompt.setRangeText(insertion, index, index, atCursor ? 'end' : 'preserve');
         resizePrompt();
-        refreshCommands();
         updateSend();
         if (!conversation.hidden && matchMedia('(pointer: fine)').matches &&
             (document.activeElement === document.body || document.activeElement?.matches('.voice-control'))) prompt.focus({ preventScroll: true });
@@ -254,20 +252,6 @@ function updateDraftImages() {
   updateSend();
 }
 
-let toolOutputId = 0;
-let toolLayoutWidth = 0;
-
-function updateToolToggle(text: HTMLElement) {
-  const toggle = text.parentElement!.querySelector<HTMLButtonElement>('.tool-toggle')!;
-  toggle.hidden = text.hidden || text.scrollHeight <= Math.round(2 * parseFloat(getComputedStyle(text).lineHeight));
-}
-
-new ResizeObserver(([entry]) => {
-  if (entry.contentRect.width === toolLayoutWidth) return;
-  toolLayoutWidth = entry.contentRect.width;
-  messages.querySelectorAll<HTMLElement>('.tool-preview:not([hidden])').forEach(updateToolToggle);
-}).observe(messages);
-
 function renderMessage(message: Message) {
   // Keep one timeline child per protocol message, even when it has a receipt.
   const group = document.createElement('div');
@@ -275,34 +259,35 @@ function renderMessage(message: Message) {
   const row = document.createElement('article');
   const avatar = document.createElement('span');
   const content = document.createElement('div');
-  const heading = document.createElement('h2');
-  const text = document.createElement(message.role === 'tool' ? 'pre' : 'div');
   row.className = `message ${message.role}`;
   avatar.className = message.role === 'assistant' ? 'avatar agent-avatar' : 'avatar';
   avatar.setAttribute('aria-hidden', 'true');
   avatar.textContent = { user: 'D', assistant: selected!.name.charAt(0).toUpperCase(), tool: '›_' }[message.role];
-  heading.textContent = { user: message.author ?? 'Device', assistant: selected!.name, tool: '' }[message.role];
-  text.className = { user: 'message-text', assistant: 'message-text markdown', tool: 'message-text tool-preview' }[message.role];
   content.className = 'message-content';
-  if (message.role === 'tool') {
-    const header = document.createElement('div');
-    const toggle = document.createElement('button');
-    header.className = 'tool-header';
-    text.id = `tool-output-${++toolOutputId}`;
-    toggle.className = 'tool-toggle';
-    toggle.type = 'button';
-    toggle.hidden = true;
-    toggle.setAttribute('aria-controls', text.id);
-    toggle.setAttribute('aria-expanded', 'false');
-    toggle.addEventListener('click', () => {
-      toggle.setAttribute('aria-expanded', String(text.classList.toggle('expanded')));
-    });
-    header.append(heading, toggle);
-    content.append(header, text);
-  } else content.append(heading, text);
+  if (message.activity) {
+    row.classList.add('worker');
+    const activity = activityTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
+    content.append(activity);
+  } else if (message.role === 'tool') {
+    const details = document.createElement('details');
+    details.className = 'tool-details';
+    details.innerHTML = '<summary><span class="tool-name"></span><code class="tool-preview"></code></summary><div class="tool-body"><pre class="tool-output"></pre></div>';
+    content.append(details);
+  } else {
+    const heading = document.createElement('h2');
+    const text = document.createElement('div');
+    heading.textContent = message.role === 'user' ? message.author ?? 'Device' : selected!.name;
+    text.className = message.role === 'user' ? 'message-text' : 'message-text markdown';
+    content.append(heading, text);
+  }
   row.append(avatar, content);
   group.append(row);
   return group;
+}
+
+function renderAttachments(group: Element, message: Message, agentId: string) {
+  const content = group.querySelector(message.role === 'tool' ? '.tool-body, .activity-body' : '.message-content')!;
+  renderMessageImages(content, agentId, message.images);
 }
 
 function activityParts(status: string, detail: string) {
@@ -321,47 +306,45 @@ function activityParts(status: string, detail: string) {
 function updateMessage(group: Element, message: Message, image: MarkdownImage, previous?: Message) {
   if (message.run || previous?.run) renderRun(group, message.run);
   const row = group.firstElementChild!;
-  const text = row.querySelector<HTMLElement>('.message-text')!;
   if (message.role !== 'tool') {
+    const text = row.querySelector<HTMLElement>('.message-text')!;
     if (message.role === 'assistant') {
       if (message.text !== previous?.text || message.text.includes('![')) renderMarkdown(text, message.text, image);
     } else if (message.text !== previous?.text) text.textContent = message.text;
     return;
   }
   const info = message.activity;
-  const previousInfo = previous?.activity;
-  const header = row.querySelector<HTMLElement>('.tool-header')!;
-  const details = row.querySelector<HTMLElement>('.activity');
-  row.classList.toggle('worker', Boolean(info));
-  header.hidden = Boolean(info);
   if (!info) {
-    if (message.text !== previous?.text || previousInfo) {
+    if (message.text !== previous?.text) {
       const newline = message.text.indexOf('\n');
       const title = newline === -1 ? message.text : message.text.slice(0, newline);
-      const name = title.split(':', 1)[0];
-      header.querySelector('h2')!.textContent = title.replace(/:$/, '');
-      header.querySelector('.tool-toggle')!.setAttribute('aria-label', `Toggle ${name} output`);
-      const output = newline === -1 ? '' : message.text.slice(newline + 1);
-      text.textContent = output.replace(/^<harness>\r?\n(\[(?:info|warn|error)\][\s\S]*?)\r?\n<\/harness>$/gm, '$1');
-      text.hidden = !text.textContent.trim();
-      queueMicrotask(() => updateToolToggle(text));
+      const colon = title.indexOf(':');
+      const name = colon === -1 ? title : title.slice(0, colon);
+      const status = colon === -1 ? '' : title.slice(colon + 1).trim();
+      const output = newline === -1 ? '' : message.text.slice(newline + 1)
+        .replace(/^<harness>\r?\n(\[(?:info|warn|error)\][\s\S]*?)\r?\n<\/harness>$/gm, '$1');
+      const preview = output.trim().replace(/\r?\n[\s\S]*/, '…');
+      row.querySelector('.tool-name')!.textContent = name;
+      row.querySelector('.tool-preview')!.textContent = [status, preview].filter(Boolean).join(' · ');
+      row.querySelector('.tool-output')!.textContent = preview ? output : status || name;
     }
-    details?.remove();
     return;
   }
-  text.hidden = true;
-  const activity = details ?? activityTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
-  if (info.model) {
-    const { provider, modelId, thinking } = info.model;
-    activity.querySelector('.activity-model')!.textContent = `(${provider}) ${modelId} · Thinking: ${thinking}`;
-  }
+  const previousInfo = previous?.activity;
+  const activity = row.querySelector<HTMLElement>('.activity')!;
+  const model = info.model;
+  const metadata = activity.querySelector('.activity-model')!;
+  metadata.textContent = model ? `${model.modelId} · ${model.thinking}` : '';
+  metadata.setAttribute('data-provider', model?.provider ?? '');
+  activity.querySelector('.activity-model-full')!.textContent = model ? `(${model.provider}) ${model.modelId} · Thinking: ${model.thinking}` : '';
   if (info.status !== previousInfo?.status) {
     activity.dataset.status = info.status;
     activity.querySelector('.activity-status')!.textContent = info.status;
   }
   if (info.task !== previousInfo?.task || info.label !== previousInfo?.label) {
-    const title = info.label ?? info.task.split(/[.\n]/)[0].slice(0, 70);
-    activity.querySelector('.activity-title')!.textContent = 'Subagent · ' + title;
+    const title = info.label ?? info.task.split('\n', 1)[0];
+    activity.querySelector('.activity-title')!.textContent = title ? 'Subagent · ' + title : 'Subagent';
+    activity.querySelector('.activity-label')!.textContent = info.label ?? '';
     renderMarkdown(activity.querySelector<HTMLElement>('.activity-task')!, info.task);
   }
   if (info.detail !== previousInfo?.detail || info.tools !== previousInfo?.tools || info.status !== previousInfo?.status) {
@@ -373,7 +356,6 @@ function updateMessage(group: Element, message: Message, image: MarkdownImage, p
     output.textContent = tools;
     renderMarkdown(summary, result);
   }
-  if (!details) row.querySelector('.message-content')!.append(activity);
 }
 
 function renderMetadata(next: View) {
@@ -417,7 +399,7 @@ earlier.addEventListener('click', async () => {
       generated.add(message);
       const group = renderMessage(message);
       updateMessage(group, message, generated.render);
-      if (message.images) renderMessageImages(group.querySelector('.message-content')!, selected.id, message.images);
+      if (message.images) renderAttachments(group, message, selected.id);
       fragment.append(group);
     }
     // An earlier tool result can resolve an image in an already visible reply.
@@ -484,12 +466,13 @@ function renderView(next: View) {
   for (let index = first; index < next.messages.length; index++) {
     const message = next.messages[index];
     const previous = groups.get(message.id)?.shift();
-    const reuse = previous && previous.message.role === message.role && previous.message.author === message.author;
+    const reuse = previous && previous.message.role === message.role && previous.message.author === message.author &&
+      Boolean(previous.message.activity) === Boolean(message.activity);
     const group = reuse ? previous.group : renderMessage(message);
     generated.add(message);
     updateMessage(group, message, generated.render, reuse ? previous.message : undefined);
     if (!sameImages(reuse ? previous.message.images : undefined, message.images)) {
-      renderMessageImages(group.querySelector('.message-content')!, selected!.id, message.images);
+      renderAttachments(group, message, selected!.id);
     }
     if (messages.children[index] !== group) messages.insertBefore(group, messages.children[index] ?? null);
   }
@@ -515,9 +498,7 @@ function renderView(next: View) {
     queueCount.textContent = String(next.queue.length);
     queue.hidden = !next.queue.length;
   }
-  const commandsChanged = JSON.stringify(view?.skills) !== JSON.stringify(next.skills);
   view = next;
-  if (commandsChanged) refreshCommands();
   updateSend();
   if (atBottom) scroll.scrollToBottom();
   markFinishedRead();
@@ -685,7 +666,6 @@ function selectAgent(agent: Agent | undefined) {
   outbox = loadOutbox(agent);
   runs.restore(outbox.options, outbox.recipient);
   prompt.value = outbox.draft;
-  refreshCommands();
   prompt.disabled = !agent;
   renderAgent();
   updateDraftImages();
@@ -1410,7 +1390,6 @@ composer.addEventListener('submit', event => {
   outbox.pending.push(request);
   outbox.images = [];
   prompt.value = '';
-  refreshCommands();
   outbox.error = '';
   saveOutbox();
   sendSubmission(request, live);
