@@ -174,27 +174,33 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
   if (transcribing) return fail(res, 409, 'Another recording is being transcribed');
   const controller = new AbortController();
   res.once('close', () => controller.abort());
-  const started = performance.now();
+  let keepAlive: ReturnType<typeof setInterval> | undefined;
   transcribing = true;
   try {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       size += chunk.length;
-      if (size > 24 * 1024 * 1024) {
+      if (size > 64 * 1024 * 1024) {
         req.resume();
-        return fail(res, 413, 'Recording exceeds 24 MiB');
+        return fail(res, 413, 'Recording exceeds 64 MiB');
       }
       chunks.push(chunk);
     }
     if (!identify(req)) return fail(res, 401, 'Pair this device first');
-    const received = performance.now();
+    // Keep long transcriptions open without returning any partial transcript.
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    keepAlive = setInterval(() => res.write('\n'), 30_000);
     const text = await transcribe(Buffer.concat(chunks), controller.signal);
-    res.setHeader('Server-Timing', `upload;dur=${Math.round(received - started)}, transcribe;dur=${Math.round(performance.now() - received)}`);
-    json(res, 200, { text });
+    res.end(JSON.stringify({ text }));
   } catch {
-    if (!controller.signal.aborted) fail(res, 422, 'Could not transcribe this recording');
+    if (!controller.signal.aborted) {
+      if (!res.headersSent) res.statusCode = 422;
+      res.end(JSON.stringify({ error: 'Could not transcribe this recording' }));
+    }
   } finally {
+    clearInterval(keepAlive);
     transcribing = false;
   }
 }

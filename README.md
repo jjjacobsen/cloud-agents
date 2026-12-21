@@ -65,7 +65,7 @@ Never expose port 4310. It accepts trusted runner connections without authentica
 
 Install FFmpeg on the web host. In **Settings → Voice**, an administrator downloads the English Parakeet model once. Use HTTPS or localhost for microphone access. The microphone and optional keyboard shortcut apply only to this browser
 
-Select the microphone beside Send, then Stop. The web host transcribes audio in memory and does not save recordings. Each transcript goes into the draft at the cursor. Review it before sending
+Select the microphone beside Send, then Stop. Record up to an hour (64 MiB maximum). Keep the page open until the transcript arrives. The web host transcribes audio in memory after you stop and does not save recordings. Each transcript goes into the draft at the cursor. Review it before sending
 
 ## Notifications
 

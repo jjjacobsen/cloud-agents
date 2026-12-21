@@ -14,7 +14,7 @@ const modelUrl = 'https://huggingface.co/handy-computer/parakeet-unified-en-0.6b
 const modelSize = 731357568;
 const modelHash = '4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795';
 const sampleRate = 16000;
-const maxSeconds = 10 * 60;
+const maxSeconds = 60 * 60;
 let available: boolean | undefined;
 let download: Promise<void> | undefined;
 let loading: Promise<VoiceModel> | undefined;
@@ -119,22 +119,30 @@ function* splitAtPauses(pcm: Float32Array) {
   const minTail = 10 * sampleRate;
   const frame = sampleRate / 50;
   const pause = 15 * frame;
-  // Offline Parakeet uses full attention. Split only inside a quiet pause, never mid-speech at a deadline.
+  const maxChunk = 45 * sampleRate;
+  // Prefer 300 ms of quiet. For continuous speech, use the quietest short gap
+  // so Parakeet never needs full attention over a whole long recording.
   let start = 0;
-  if (pcm.length >= minChunk + minTail + pause / 2) {
-    const quietPower = Math.min(0.005 ** 2, meanSquare(pcm, 0, pcm.length) / 64);
+  while (pcm.length - start > minChunk + minTail + pause) {
+    const end = Math.min(start + maxChunk, pcm.length - minTail);
+    const quietPower = Math.min(0.005 ** 2, meanSquare(pcm, start, end) / 64);
     let quiet = 0;
-    let offset = minChunk - pause / 2;
-    while (offset + frame <= pcm.length - minTail) {
-      quiet = meanSquare(pcm, offset, offset + frame) <= quietPower ? quiet + frame : 0;
-      offset += frame;
-      if (quiet < pause) continue;
-      const cut = offset - pause / 2;
-      yield pcm.subarray(start, cut);
-      start = cut;
-      offset = start + minChunk - pause / 2;
-      quiet = 0;
+    let lowest = Infinity;
+    let cut = start + minChunk;
+    for (let offset = cut; offset + frame <= end; offset += frame) {
+      const power = meanSquare(pcm, offset, offset + frame);
+      if (power < lowest) {
+        lowest = power;
+        cut = offset + frame / 2;
+      }
+      quiet = power <= quietPower ? quiet + frame : 0;
+      if (quiet >= pause) {
+        cut = offset + frame - pause / 2;
+        break;
+      }
     }
+    yield pcm.subarray(start, cut);
+    start = cut;
   }
   yield pcm.subarray(start);
 }
@@ -149,7 +157,7 @@ function releaseLater(model: VoiceModel) {
   idle = setTimeout(() => {
     loading = undefined;
     model.dispose();
-  }, (maxSeconds + 60) * 1000).unref();
+  }, 11 * 60_000).unref();
 }
 
 export async function prepareVoice() {

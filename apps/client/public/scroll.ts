@@ -1,22 +1,55 @@
 export function setupScroll(timeline: HTMLElement) {
   const button = document.querySelector<HTMLButtonElement>('#scroll-to-bottom')!;
   let following = true;
+  let response: Element | null = null;
+  let bypassLimit = false;
+  let stoppedAt: number | undefined;
+  let releaseTimer: number | undefined;
+
+  function distanceFromBottom() {
+    return timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight;
+  }
 
   function update() {
     if (!timeline.clientHeight) return;
-    following = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
-    button.hidden = following;
+    // Do not resume following from our own scroll event, even within 80px of the bottom.
+    if (stoppedAt !== undefined && timeline.scrollTop <= stoppedAt) return;
+    stoppedAt = undefined;
+    button.hidden = following = distanceFromBottom() < 80;
   }
 
   function scrollToBottom() {
     timeline.scrollTop = timeline.scrollHeight;
+    stoppedAt = undefined;
     button.hidden = following = true;
   }
 
+  function follow() {
+    if (!following || !timeline.clientHeight) return;
+    if (response && !bypassLimit && releaseTimer === undefined) {
+      const distance = response.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 16;
+      // Stop at the response start, but do not scroll back to it if the reader is already past it.
+      if (distance >= -1 && distance <= distanceFromBottom()) {
+        timeline.scrollTop += distance;
+        stoppedAt = timeline.scrollTop;
+        button.hidden = following = false;
+        return;
+      }
+    }
+    scrollToBottom();
+  }
+
+  function followResponse(next: Element | null, initial: boolean) {
+    if (response !== next) bypassLimit = false;
+    response = next;
+    if (initial) scrollToBottom();
+    else follow();
+  }
+
   // Ignore the tail of a fling until wheel events stop or a new gesture starts.
-  let releaseTimer: number;
   function release() {
     clearTimeout(releaseTimer);
+    releaseTimer = undefined;
     timeline.style.overflowY = '';
     timeline.removeEventListener('wheel', blockMomentum);
     timeline.removeEventListener('scroll', scrollToBottom);
@@ -38,6 +71,7 @@ export function setupScroll(timeline: HTMLElement) {
   }
 
   button.addEventListener('click', () => {
+    bypassLimit = true;
     timeline.style.overflowY = 'hidden';
     scrollToBottom();
     timeline.addEventListener('wheel', blockMomentum, { passive: false });
@@ -49,11 +83,11 @@ export function setupScroll(timeline: HTMLElement) {
   timeline.addEventListener('scroll', update, { passive: true });
 
   const resize = new ResizeObserver(() => {
-    if (following) scrollToBottom();
-    else update();
+    if (following) follow();
+    else if (stoppedAt === undefined) update();
   });
   resize.observe(timeline);
   resize.observe(timeline.querySelector('.thread')!);
 
-  return { update, isAtBottom: () => following, scrollToBottom };
+  return { update, isFollowing: () => following, followResponse };
 }

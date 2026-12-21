@@ -2,8 +2,8 @@ import { enhanceSelect, refreshSelect } from './controls.ts';
 
 const shortcutKey = 'cloud-agents-voice-shortcut';
 const deviceKey = 'cloud-agents-voice-device';
-const maxBytes = 24 * 1024 * 1024;
-const maxDuration = 10 * 60 * 1000;
+const maxBytes = 64 * 1024 * 1024;
+const maxDuration = 60 * 60 * 1000;
 const formats = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
 
 const getVoiceShortcut = () => localStorage.getItem(shortcutKey) ?? '';
@@ -261,7 +261,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       const { signal } = capture.controller;
       recorder.addEventListener('dataavailable', event => {
         bytes += event.data.size;
-        if (bytes > maxBytes) fail(capture, new Error('Recording exceeds 24 MiB'));
+        if (bytes > maxBytes) fail(capture, new Error('Recording exceeds 64 MiB'));
         else if (event.data.size) chunks.push(event.data);
       }, { signal });
       recorder.addEventListener('error', () => fail(capture, new Error('Could not record audio')), { signal });

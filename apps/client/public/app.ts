@@ -434,10 +434,10 @@ function scheduleView(next: View) {
 }
 
 function renderView(next: View) {
-  const atBottom = !view || scroll.isAtBottom();
+  const following = !view || scroll.isFollowing();
   // Retain rows the reader has scrolled back to. Drop old rows in batches when following live output.
   const start = next.firstEntry;
-  if (view && next.hasEarlier && start !== undefined && (!atBottom || view.messages.length < 100 || earlier.disabled)
+  if (view && next.hasEarlier && start !== undefined && (!following || view.messages.length < 100 || earlier.disabled)
       && view.messages.some(row => row.entryId !== undefined && row.entryId >= start)) {
     const prior = view.messages.filter(row => row.entryId !== undefined && row.entryId < start);
     next = { ...next, firstEntry: view.firstEntry, hasEarlier: view.hasEarlier, messages: [...prior, ...next.messages] };
@@ -498,9 +498,16 @@ function renderView(next: View) {
     queueCount.textContent = String(next.queue.length);
     queue.hidden = !next.queue.length;
   }
+  const last = next.messages.at(-1);
+  const previous = view?.messages.at(-1);
+  // The runner appends live text without an entry ID, then commits it with the same message ID.
+  const response = last?.role === 'assistant' &&
+    (last.entryId === undefined || previous?.id === last.id && previous.entryId === undefined)
+    ? messages.lastElementChild : null;
+  const initial = !view;
   view = next;
   updateSend();
-  if (atBottom) scroll.scrollToBottom();
+  scroll.followResponse(response, initial);
   markFinishedRead();
 }
 
@@ -658,7 +665,7 @@ function selectAgent(agent: Agent | undefined) {
   frame = 0;
   view = undefined;
   earlier.hidden = true;
-  scroll.scrollToBottom();
+  scroll.followResponse(null, true);
   git.textContent = context.textContent = modelInfo.textContent = '';
   messages.replaceChildren();
   queuedPrompts.replaceChildren();
