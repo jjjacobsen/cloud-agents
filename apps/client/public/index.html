@@ -13,7 +13,7 @@
     <link rel="stylesheet" href="/voice.css">
     <link rel="stylesheet" href="/provisioning.css">
     <link rel="stylesheet" href="/github.css">
-    <link rel="stylesheet" href="/updates.css">
+    <link rel="stylesheet" href="/system.css">
     <link rel="stylesheet" href="/environment.css">
     <link rel="stylesheet" href="/skills.css">
     <link rel="stylesheet" href="/runs.css">
@@ -175,7 +175,7 @@
           <a href="/settings/automations">Automations</a>
           <a href="/settings/hosts">Hosts</a>
           <a href="/settings/backups">Backups</a>
-          <a href="/settings/updates">Updates</a>
+          <a href="/settings/system">System</a>
           <a href="/settings/voice">Voice</a>
           <a href="/settings/notifications">Notifications</a>
         </nav>
@@ -191,9 +191,13 @@
           <h2 id="backups-title">Backups</h2>
           <div id="backups"></div>
         </section>
-        <section data-section="updates" aria-labelledby="updates-title" hidden>
-          <h2 id="updates-title">Updates</h2>
-          <div id="updates"></div>
+        <section data-section="system" id="system" aria-labelledby="system-title" hidden>
+          <h2 id="system-title">System</h2>
+          <p class="save-status" role="status">Loading system status…</p>
+          <table aria-labelledby="system-title" hidden>
+            <thead><tr><th scope="col">Component</th><th scope="col">Revision</th><th scope="col">Status</th></tr></thead>
+            <tbody></tbody>
+          </table>
         </section>
         <section id="notifications" data-section="notifications" aria-labelledby="notifications-title" hidden></section>
         <section data-section="voice" aria-labelledby="voice-title" hidden>

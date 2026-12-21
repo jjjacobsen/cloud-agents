@@ -412,7 +412,7 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 #prompt:placeholder-shown { overflow: hidden; white-space: nowrap; }
 .compose-box.multiline #prompt { grid-column: 1 / -1; }
 .compose-box > .voice-control { grid-column: 2; }
-.compose-box.multiline > .voice-control { grid-row: 2; }
+.compose-box.multiline > :is(.voice-activity, .voice-control) { grid-row: 2; }
 #send { grid-column: 3; justify-content: center; width: 34px; min-height: 34px; padding: 0; border-radius: 5px; }
 .compose-box:has(.draft-images:not([hidden])) {
   & :is(#prompt, #prompt-measure) { grid-row: 2; }

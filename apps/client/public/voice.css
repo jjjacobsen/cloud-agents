@@ -32,10 +32,17 @@ button.voice-control:is([data-stage="opening"], [data-stage="transcribing"])::af
   min-width: 0;
   gap: 6px;
 }
-.multiline .voice-activity { grid-row: 2; }
-.compose-box:not(.multiline) #prompt:has(+ .voice-activity:not([hidden])) {
+.compose-box:not(.multiline):has(> .voice-activity:not([hidden])) > #prompt {
   opacity: 0;
   pointer-events: none;
+}
+button.voice-return {
+  position: fixed;
+  z-index: 4;
+  inset-block-start: max(10px, env(safe-area-inset-top));
+  inset-inline-end: 10px;
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px var(--shadow);
 }
 .voice-wave { flex: 1; min-width: 0; height: 16px; }
 .voice-wave path {
@@ -70,6 +77,8 @@ button.voice-control:is([data-stage="opening"], [data-stage="transcribing"])::af
 }
 @media (max-width: 620px) {
   #model-info { margin-inline-start: 0; }
+  button.voice-return { inset-block: auto max(10px, env(safe-area-inset-bottom)); }
+  body:has(#conversation:not([hidden])) button.voice-return { inset-block: 62px auto; }
 }
 .voice-settings { display: grid; gap: 12px; }
 .voice-settings > button { justify-self: start; }

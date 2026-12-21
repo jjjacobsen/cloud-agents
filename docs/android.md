@@ -4,7 +4,7 @@ One Mac can share one persistent headless Android emulator with one managed agen
 
 ## Enable on a registered Mac
 
-Use the Lima owner's account. The Mac needs mise, Node 24, `java@temurin-17`, `android-sdk@22.0`, platform tools, the emulator, `system-images;android-36;google_apis;arm64-v8a` and `agent-device` 0.21.36 available through mise. Reserve ports 5560, 5561 and 14310. Run from the installed host release:
+Use the Lima owner's account. The Mac needs mise, Node 24, `java@temurin-17`, `android-sdk@22.0`, platform tools, the emulator, `system-images;android-36;google_apis;arm64-v8a` and `agent-device` 0.21.36 available through mise. Reserve ports 5560, 5561 and 14310. Run from the installed host directory:
 
 ```sh
 cd ~/.local/share/cloud-agents/host/current

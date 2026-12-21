@@ -20,8 +20,11 @@ function shortcutFor(event: KeyboardEvent): string {
   return [ctrlKey && 'Ctrl', altKey && 'Alt', shiftKey && 'Shift', metaKey && 'Meta', key].filter(Boolean).join('+');
 }
 
+type VoiceDraft = { agentId: string; insert: (text: string) => void };
+
 type Capture = {
   controller: AbortController;
+  draft: VoiceDraft;
   stream?: MediaStream;
   audio?: AudioContext;
   recorder?: MediaRecorder;
@@ -77,8 +80,15 @@ function release(capture: Capture) {
   clearTimeout(capture.timer);
 }
 
-export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement, onBusy: (busy: boolean) => void): { cancel(): void } {
+export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement, options: {
+  captureDraft: () => VoiceDraft;
+  returnToAgent: (id: string) => void;
+  onBusy: (busy: boolean) => void;
+}) {
   const toggle = voiceButton();
+  const returnButton = voiceButton();
+  returnButton.classList.add('voice-return');
+  document.body.append(returnButton);
   const discard = voiceButton();
   icon(discard, 'cancel', 'Discard recording');
   const activity = document.createElement('div');
@@ -98,40 +108,55 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   send.after(status);
 
   let active: Capture | undefined;
-  let stage: Stage;
+  let stage: Stage = 'idle';
+  let visibleAgent: string | undefined;
+  let busy = false;
+  const labels = { idle: '', opening: 'Opening microphone…', recording: 'Recording…', transcribing: 'Transcribing…' };
 
   function show(stageNext: Stage) {
     stage = stageNext;
-    toggle.dataset.stage = stage;
-    if (stage === 'recording') icon(toggle, 'stop', 'Stop recording');
-    else if (stage === 'idle') icon(toggle, 'mic', 'Record voice');
-    else icon(toggle, 'cancel', stage === 'opening' ? 'Cancel microphone request' : 'Cancel transcription');
-    if (stage !== 'recording' && document.activeElement === discard) toggle.focus({ preventScroll: true });
-    activity.hidden = stage !== 'recording';
+    const here = Boolean(active && active.draft.agentId === visibleAgent);
+    const shown = here ? stage : 'idle';
+    toggle.dataset.stage = shown;
+    toggle.disabled = !visibleAgent || Boolean(active && !here);
+    if (shown === 'recording') icon(toggle, 'stop', 'Stop recording');
+    else if (shown === 'idle') icon(toggle, 'mic', 'Record voice');
+    else icon(toggle, 'cancel', shown === 'opening' ? 'Cancel microphone request' : 'Cancel transcription');
+    if (shown !== 'recording' && document.activeElement === discard) toggle.focus({ preventScroll: true });
+    activity.hidden = shown !== 'recording';
     status.removeAttribute('data-error');
-    status.textContent = { idle: '', opening: 'Opening microphone…', recording: 'Recording…', transcribing: 'Transcribing…' }[stage];
+    status.textContent = labels[shown];
+    returnButton.hidden = !active || here;
+    if (!returnButton.hidden) {
+      returnButton.dataset.stage = stage;
+      icon(returnButton, 'mic', `${labels[stage]} Return to chat`);
+    }
+    if (busy !== here) options.onBusy(busy = here);
+  }
+
+  function showAgent(id?: string) {
+    if (visibleAgent === id) return;
+    visibleAgent = id;
+    show(stage);
   }
 
   function cancel() {
     const capture = active;
     active = undefined;
+    if (capture) {
+      capture.controller.abort();
+      if (capture.recorder?.state === 'recording') capture.recorder.stop();
+      release(capture);
+    }
     show('idle');
-    if (!capture) return;
-    capture.controller.abort();
-    if (capture.recorder?.state === 'recording') capture.recorder.stop();
-    release(capture);
-    onBusy(false);
   }
 
   function fail(capture: Capture, error: unknown) {
     if (active !== capture) return;
     cancel();
+    if (capture.draft.agentId !== visibleAgent) return;
     status.setAttribute('data-error', '');
     status.textContent = (error as Error).message;
-  }
-
-  function visible() {
-    return !prompt.disabled && !!prompt.getClientRects().length;
   }
 
   function draw(capture: Capture, stream: MediaStream) {
@@ -141,12 +166,12 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     analyser.fftSize = 256;
     audio.createMediaStreamSource(stream).connect(analyser);
     const samples = new Uint8Array(analyser.fftSize);
-    const count = Math.max(1, Math.floor(wave.clientWidth / 5));
+    const count = Math.max(1, Math.floor((wave.clientWidth || 180) / 5));
     wave.setAttribute('viewBox', `0 0 ${count * 5} 16`);
     const levels = Array<number>(count).fill(1);
     let last = -Infinity;
     const tick = (now: number) => {
-      if (now - last >= 60) {
+      if (!activity.hidden && now - last >= 60) {
         last = now;
         analyser.getByteTimeDomainData(samples);
         let sum = 0;
@@ -174,15 +199,8 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       if ('error' in result) throw new Error(result.error);
       if (!response.ok) throw new Error('Could not transcribe audio');
       if (!result.text) throw new Error('No speech detected');
-      if (visible()) {
-        const cursor = prompt.selectionEnd;
-        const before = /\S/.test(prompt.value.charAt(cursor - 1)) && /\S/.test(result.text.charAt(0)) ? ' ' : '';
-        const after = /\S/.test(prompt.value.charAt(cursor)) && /\S/.test(result.text.slice(-1)) ? ' ' : '';
-        prompt.setRangeText(before + result.text + after, cursor, cursor, prompt.selectionStart === cursor ? 'end' : 'preserve');
-        prompt.dispatchEvent(new Event('input', { bubbles: true }));
-        if (matchMedia('(pointer: fine)').matches) prompt.focus({ preventScroll: true });
-      }
-      if (active === capture) cancel();
+      capture.draft.insert(result.text);
+      cancel();
     } catch (error) {
       fail(capture, error);
     }
@@ -196,11 +214,10 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   }
 
   async function start() {
-    if (!visible()) return;
-    const capture: Capture = { controller: new AbortController() };
+    if (!visibleAgent || active) return;
+    const capture: Capture = { controller: new AbortController(), draft: options.captureDraft() };
     active = capture;
     show('opening');
-    onBusy(true);
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('This browser cannot record audio');
       const device = getVoiceDevice();
@@ -246,6 +263,12 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     else cancel();
   }
 
+  function returnToOrigin() {
+    if (!active) return;
+    options.returnToAgent(active.draft.agentId);
+    toggle.focus({ preventScroll: true });
+  }
+
   show('idle');
   for (const button of [toggle, discard]) {
     button.addEventListener('pointerdown', event => {
@@ -254,18 +277,21 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   }
   toggle.addEventListener('click', activate);
   discard.addEventListener('click', cancel);
+  returnButton.addEventListener('click', returnToOrigin);
   document.addEventListener('keydown', event => {
-    if (!visible() || event.defaultPrevented) return;
+    if (!visibleAgent || event.defaultPrevented) return;
     const focus = document.activeElement;
     if (focus !== prompt && focus instanceof HTMLElement && (focus.isContentEditable || focus.matches('input, textarea, select, [role="textbox"]'))) return;
     const shortcut = shortcutFor(event);
     if (!shortcut || shortcut !== getVoiceShortcut()) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) activate();
+    if (event.repeat) return;
+    if (toggle.disabled) returnToOrigin();
+    else activate();
   }, { capture: true });
   window.addEventListener('pagehide', cancel);
-  return { cancel };
+  return { cancel, showAgent, get agentId() { return active?.draft.agentId; } };
 }
 
 const microphone = document.querySelector<HTMLSelectElement>('#voice-device')!;

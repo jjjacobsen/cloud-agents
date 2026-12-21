@@ -48,7 +48,7 @@ apps/client/        Browser UI, web server, access checks, voice input
 apps/runner/        Agent server and Pi Durable integration
 packages/protocol/  Versioned messages shared by both services
 images/base/        Linux VM build for arm64, then amd64
-ops/                Host provisioning and release updates
+ops/                Host provisioning and maintenance
 ```
 
 Keep Pi types and storage formats inside the runner. The protocol needs agent status, subscriptions, snapshots, incremental updates, history pages, prompt submission, and acknowledgments. The web host schedules prompts. The VM owns execution, run controls and usage
@@ -98,17 +98,15 @@ Keep the existing Tailscale access. Use one Cloudflare Tunnel with two separate 
 
 ## Configuration and updates
 
-Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. The web client combines the release's system instructions with global and agent instructions from its private settings database. Each runner caches its own configuration. Active work keeps the instructions and tools it started with. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
+Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. The web client combines the installed system instructions with global and agent instructions from its private settings database. Each runner caches its own configuration. Active work keeps the instructions and tools it started with. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
 
-Publish stable GitHub Releases with tags matching `packages/protocol/version.ts`, starting at `v0.1.0`. Use patch for fixes, minor for smaller features and major for large changes. Do not move published tags
+The [operator commands](../README.md#maintain-an-installation) deploy committed source over SSH from a trusted checkout. Each Mac retains its own VM administration keys. The web service exposes maintenance only through its private local socket. It uses the existing host connection to request a fixed operation on one managed VM at a time. The same busy checks protect manual and automated work
 
-In **Settings → Updates**, check the release and stop all agents before selecting **Update all**. Keep the web service and hosts connected. The updater blocks new work and VM controls, skips current versions and downloads the tagged source directly from GitHub. It briefly boots outdated VMs with their tunnels disabled, checks runner code with a temporary session and leaves the VMs stopped. It then activates and checks the host workers and web service. Start the agents manually afterward
-
-A separate systemd user job prepares web releases under `~/.local/share/cloud-agents-client/releases` and switches the `current` link without modifying the checkout. Keep the original checkout available. On failure the updater restores previous application code, not agent data. Reconnect offline hosts to finish a pending rollback. There are no automatic VM backups. Check storage compatibility before publishing a release
+The web app and hosts report their Git revision. The host records each guest revision after provisioning or refresh. A stopped guest with an older or unknown revision receives the installed runner before its tunnel starts. No release service, coordinated rollback or automatic backup is required
 
 ## Build order
 
 1. Prove the shared conversation and recovery checks locally
 2. Run one ARM64 VM with persistent data. Add device grants and agent pairing before remote access
 3. Add mobile voice input, subagents, shared instructions, and model selection. Verify isolation with a second VM
-4. Exercise an update and rollback across both VMs. Add AMD64 builds, then specialized workers and agent-to-agent messaging as needed
+4. Exercise maintenance across both VMs. Add AMD64 builds and specialized workers as needed

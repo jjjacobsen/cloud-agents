@@ -2,24 +2,17 @@
 # Run once via sudo in a fresh ARM64 Lima guest
 set -euo pipefail
 
-apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git openssh-client
-
-cd "$(mktemp -d)"
-wget -q https://github.com/jdx/mise/releases/download/v2026.12.11/mise-v2026.12.11-linux-arm64.tar.gz -O mise.tar.gz
-echo '18223fcfbae4602e8c3a79c15a35fbe45d289a5fb6a931406b95930b9715f231  mise.tar.gz' | sha256sum -c -
-tar -xzf mise.tar.gz mise/bin/mise
-install mise/bin/mise /usr/local/bin/mise
-MISE_DATA_DIR=/opt/mise mise install node@24.22.1
-for bin in node npm npx; do
-  ln -s /opt/mise/installs/node/24.22.1/bin/"$bin" /usr/local/bin/"$bin"
-done
+base=/opt/cloud-agents/images/base
+# shellcheck source=images/base/upgrade.sh
+source "$base/upgrade.sh"
+ubuntu_packages update -qq
+ubuntu_packages install -y --no-install-recommends git openssh-client unattended-upgrades
+install_runtime
 
 useradd -m -s /bin/bash agent
 useradd -m -s /bin/bash cloud-runner
-bash /opt/cloud-agents/images/base/install-gh.sh
-bash /opt/cloud-agents/images/base/install-tools.sh
-bash /opt/cloud-agents/images/base/install-browser.sh
+install_shared_tools "$base"
+configure_security_updates
 chmod 700 /home/cloud-runner
 install -d -o agent -g agent /home/agent/workspace
 install -d -o cloud-runner -g cloud-runner -m 700 /home/cloud-runner/.config/cloud-agents /home/cloud-runner/.local/state/cloud-agents

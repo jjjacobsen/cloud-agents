@@ -1,0 +1,78 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const action = process.argv[2];
+if (process.platform !== 'linux' || (action !== 'update' && action !== 'upgrade')) {
+  throw new Error('Run mise run update or mise run upgrade from the Linux operator checkout');
+}
+
+const path = join(homedir(), '.config/cloud-agents/deploy.json');
+const { web, hosts = {} }: { web?: string; hosts?: Record<string, string> } =
+  existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+
+const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+function run(host: string | undefined, script: string, args: string[], input?: Buffer) {
+  const command = ['bash', '-c', script, '--', ...args];
+  const [program, ...params] = host === undefined ? command : [
+    'ssh', '-T', '-a', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
+    '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
+    '--', host, command.map(quote).join(' '),
+  ];
+  const result = spawnSync(program, params, { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
+
+function operator(request: 'check' | 'update' | 'upgrade') {
+  run(web, `
+    set -euo pipefail
+    socket="$HOME/.local/state/cloud-agents-client/operator.sock"
+    if [[ $1 == check && ! -S $socket ]]; then exit 0; fi
+    export PATH="$HOME/.local/bin:$PATH"
+    cd -P "$HOME/.local/share/cloud-agents-client/current"
+    export MISE_TRUSTED_CONFIG_PATHS="$PWD"
+    exec "$(mise which node)" --input-type=module -e ${quote(String.raw`
+      import { createConnection } from 'node:net';
+      import { createInterface } from 'node:readline';
+      const [path, request] = process.argv.slice(1);
+      const socket = createConnection(path);
+      socket.once('connect', () => socket.write(request + '\n'));
+      let last;
+      for await (const line of createInterface({ input: socket })) {
+        console.log(line);
+        last = line;
+      }
+      if (last !== 'OK') {
+        if (!last?.startsWith('ERROR ')) console.error('Missing operator success response');
+        process.exitCode = 1;
+      }
+    `)} -- "$socket" "$1"
+  `, [request]);
+}
+
+if (action === 'update') {
+  operator('check');
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const archive = (...paths: string[]) => execFileSync('git', ['archive', revision, '--', ...paths], {
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const deployWeb = execFileSync('git', ['show', `${revision}:ops/deploy-web.sh`], { encoding: 'utf8' });
+  run(web, deployWeb, [revision], archive('apps/client', 'packages/protocol', 'ops', 'mise.toml'));
+  if (Object.keys(hosts).length) {
+    const source = archive('ops', 'apps/runner', 'images/base', 'packages/protocol');
+    for (const [id, host] of Object.entries(hosts)) {
+      run(host, `
+        set -euo pipefail
+        stage=$(mktemp -d "\${TMPDIR:-/tmp}/cloud-agents.XXXXXXXX")
+        trap 'rm -rf -- "$stage"' EXIT
+        tar -xf - -C "$stage"
+        cd "$stage"
+        printf '%s\n' "$1" > packages/protocol/REVISION
+        bash ops/enable-mac.sh --refresh-host "$2"
+      `, [revision, id], source);
+    }
+  }
+}
+operator(action);

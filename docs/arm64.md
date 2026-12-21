@@ -4,9 +4,9 @@ Use Lima 2.3 or later on Apple silicon. [Set up the Linux web host](../README.md
 
 ## Register a Mac host
 
-Sign in to macOS as the non-root Lima owner. Use Lima's default `~/.lima` directory and install `limactl` where the login service can find it, such as `/opt/homebrew/bin`. Make Node 24 available on `PATH` or through mise in the release checkout. Setup saves the Node executable path so the login service does not need shell startup files. The Mac and guest need network access to download the VM image and guest dependencies
+Sign in to macOS as the non-root Lima owner. Use Lima's default `~/.lima` directory and install `limactl` where the login service can find it, such as `/opt/homebrew/bin`. Make Node 24 available on `PATH` or through mise in the Git checkout. Setup saves the Node executable path so the login service does not need shell startup files. The Mac and guest need network access to download the VM image and guest dependencies
 
-From the Mac, configure SSH to the web host with a trusted host key and an identity that works without prompts after login. Stop any manual Cloud Agents forwards on the Mac. From the root of a trusted copy of the release, run `bash ops/enable-mac.sh WEB_HOST --host HOST_ID`:
+From the Mac, configure SSH to the web host with a trusted host key and an identity that works without prompts after login. Stop any manual Cloud Agents forwards on the Mac. From the root of a trusted Git checkout, run `bash ops/enable-mac.sh WEB_HOST --host HOST_ID`:
 
 - `WEB_HOST` is the Mac's SSH destination on Linux: an SSH alias or `user@host`, not a browser URL
 - `HOST_ID` is the Mac's label in Cloud Agents, not an SSH destination. Use a unique ID of up to 32 characters: lowercase letters, digits, and single hyphens between them
@@ -20,7 +20,7 @@ bash ops/enable-mac.sh ops@web.example.test --host build-mac
 
 The Mac opens SSH to the web host and forwards Mac loopback port 4311 to web loopback port 4310. The Mac also opens SSH to each Lima guest to forward the guest's private socket to Mac port 4311. The web host does not SSH to the Mac or guests. For browser access, use a [separate SSH tunnel or private HTTPS proxy](../README.md#pair-a-browser)
 
-The script stages the runner and VM template on the Mac and starts the provisioning worker. Rerun it to refresh the template or update the saved Node path. Append existing VM names if they also need supervised tunnels
+The script stages the runner and VM template on the Mac and starts the provisioning worker. Use [the operator commands](../README.md#maintain-an-installation) to refresh the template and maintain guests. Rerun registration to change the saved Node path. Append existing VM names if they also need supervised tunnels
 
 From an admin browser, open **Settings → Agents → New agent**, enter a name, and select the online host (`build-mac` in the example). Each request creates a new VM with its own persistent disk. Configure the model and optional Git workspace after it connects. Failed instances remain on the Mac for inspection with `limactl list`
 

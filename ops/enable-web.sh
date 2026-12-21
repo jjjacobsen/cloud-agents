@@ -1,15 +1,14 @@
 #!/bin/bash
-# Run from the checkout on the Linux web host.
+# Called by deploy-web.sh on the Linux web host.
 set -euo pipefail
-cd "$(dirname "$0")/../apps/client"
-node=$(mise which node)
+node=$1
+changed=$2
 current="$HOME/.local/share/cloud-agents-client/current"
-mkdir -p "$(dirname "$current")"
-if [[ ! -L $current ]]; then ln -s "$(cd ../.. && pwd)" "$current"; fi
 unit=cloud-agents-client.service
 unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+unit_path=$unit_dir/$unit
 mkdir -p "$unit_dir"
-cat > "$unit_dir/$unit" <<EOF
+config=$(cat <<EOF
 [Unit]
 Description=Cloud Agents web client
 
@@ -22,12 +21,22 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 EOF
+)
 
 ctl=(systemctl --user --no-ask-password)
 # A transient unit with the same name takes precedence until it stops.
 if [[ $("${ctl[@]}" show "$unit" -p Transient --value) == yes ]]; then
-  "${ctl[@]}" stop "$unit"
+  timeout 30 "${ctl[@]}" stop "$unit"
+  changed=yes
 fi
-"${ctl[@]}" daemon-reload
-"${ctl[@]}" enable "$unit"
-"${ctl[@]}" restart "$unit"
+if [[ ! -f $unit_path || $(<"$unit_path") != "$config" ]]; then
+  printf '%s\n' "$config" > "$unit_path"
+  changed=yes
+fi
+if [[ $changed == yes ]]; then "${ctl[@]}" daemon-reload; fi
+if ! "${ctl[@]}" is-enabled --quiet "$unit"; then "${ctl[@]}" enable "$unit"; fi
+if [[ $changed == yes ]]; then
+  timeout 30 "${ctl[@]}" restart "$unit"
+else
+  timeout 30 "${ctl[@]}" start "$unit"
+fi

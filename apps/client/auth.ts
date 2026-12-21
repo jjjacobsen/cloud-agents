@@ -11,7 +11,7 @@ import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.t
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { deleteBackup } from './backups.ts';
 import { automationList, manageAutomation } from './automations.ts';
-import { checkRelease, startUpdate, updateStatus } from './updates.ts';
+import { systemStatus } from './system.ts';
 import { backupStatus, createAgent, managing, provisioning, restoreBackup } from './provisioning.ts';
 import { settings, updateSettings } from './settings.ts';
 
@@ -218,9 +218,9 @@ export async function api(
   const env = path?.match(/^\/api\/environment\/([a-z0-9-]{1,32})$/)?.[1];
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
-  const method = vm || path === '/api/automations' || path === '/api/updates' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : image || history || path === '/api/me' || path === '/api/devices' ? 'GET'
-    : skills || env || target || path === '/api/backups/delete' || path === '/api/updates/check' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
+  const method = vm || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
+    : image || history || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
+    : skills || env || target || path === '/api/backups/delete' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
     res.setHeader('Allow', method);
@@ -254,7 +254,7 @@ export async function api(
   }
 
   if (path === '/api/automations' && method === 'GET') return json(res, 200, automationList());
-  if (path === '/api/updates' && method === 'GET') return json(res, 200, updateStatus(machine));
+  if (path === '/api/system') return json(res, 200, systemStatus());
   if (path === '/api/backups' && method === 'GET') return json(res, 200, await backupStatus(machine));
   if (vm && method === 'GET') {
     const result = machine(vm);
@@ -306,18 +306,6 @@ export async function api(
     }
     const result = await requestRunner(target, { type: 'workspace', request: body as WorkspaceRequest });
     return json(res, 'error' in result ? 400 : 200, result);
-  }
-  if (path === '/api/updates/check') {
-    await checkRelease();
-    return json(res, 200, updateStatus(machine));
-  }
-  if (path === '/api/updates') {
-    try {
-      startUpdate(body.version, machine);
-      return json(res, 202, { ok: true });
-    } catch (error) {
-      return fail(res, 409, (error as Error).message);
-    }
   }
   if (path === '/api/backups/delete') {
     try {

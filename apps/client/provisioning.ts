@@ -1,4 +1,3 @@
-import { updating } from './updates.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import type { Agent } from '../../packages/protocol/index.ts';
@@ -6,11 +5,11 @@ import { backupDirectory, finishTransfer, listBackups, prepareBackup, prepareRes
 import { backupMetadata, restoreAgent, machineRecord, provisionJobs, rememberMachine, retireAgent, saveProvisionJob, slugFor, settings } from './settings.ts';
 
 type Size = { cpus: number; memory: number; disk: number };
-type Vm = Size & { version: string; id: string; arch: string; status: 'running' | 'stopped' | 'unknown' };
+type Vm = Size & { revision: string; id: string; arch: string; status: 'running' | 'stopped' | 'unknown' };
 type Capacity = Size & { availableMemory: number; availableDisk: number };
 type Android = { name: string; serial: string; assigned?: string; ready: boolean };
-type Inventory = Capacity & { version: string; vms: Vm[]; android?: Android };
-type Operation = { id: string; requestId: string; action: string; restore?: BackupMetadata };
+type Inventory = Capacity & { revision: string; vms: Vm[]; android?: Android };
+type Operation = { id: string; requestId: string; action: string; done?: (error?: string, reboot?: boolean) => void; restore?: BackupMetadata };
 type Progress = { id: string; name: string; action: 'backup' | 'restore' | 'start'; done?: boolean; error?: string };
 const progress = new Map<string, Progress>();
 type Host = { socket: WebSocket; inventory?: Inventory; updated: number; operation?: Operation };
@@ -18,15 +17,15 @@ const hosts = new Map<string, Host>();
 const errors = new Map<string, string>();
 
 function busy(id: string) {
-  return updating() || Boolean(hosts.get(id)?.operation) || provisionJobs().some(job => job.host === id && (job.status === 'creating' || job.status === 'connecting'));
+  return Boolean(hosts.get(id)?.operation) || provisionJobs().some(job => job.host === id && (job.status === 'creating' || job.status === 'connecting'));
 }
 
 function live(host: Host | undefined) {
   if (host?.socket.readyState === WebSocket.OPEN && Date.now() - host.updated < 35_000) return host.inventory;
 }
 
-export function updateHosts() {
-  return new Map([...hosts].map(([id, host]) => [id, { inventory: live(host), socket: host.socket, busy: busy(id) }]));
+export function hostInventory() {
+  return new Map([...hosts].map(([id, host]) => [id, { inventory: live(host), busy: busy(id) }]));
 }
 
 function hostCapacity({ cpus, memory, availableMemory, disk, availableDisk }: Inventory): Capacity {
@@ -92,7 +91,7 @@ export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
 }
 
 export function managing(id: string) {
-  return updating() || [...hosts.values()].some(host => host.operation?.id === id);
+  return [...hosts.values()].some(host => host.operation?.id === id);
 }
 
 function run(host: Host, id: string, action: string, options?: { requestId?: string; restore?: BackupMetadata; resources?: Size }) {
@@ -102,7 +101,17 @@ function run(host: Host, id: string, action: string, options?: { requestId?: str
   host.socket.send(JSON.stringify({ type: 'manage', id, action, requestId, ...options?.resources }));
 }
 
-function complete(operation: Operation, error?: string) {
+export function maintain(owner: string, id: string, action: 'update' | 'upgrade') {
+  const host = hosts.get(owner);
+  if (!host || !live(host) || busy(owner)) throw new Error('Host offline or busy');
+  return new Promise<boolean>((resolve, reject) => {
+    run(host, id, action);
+    host.operation!.done = (error, reboot) => error ? reject(new Error(error)) : resolve(Boolean(reboot));
+  });
+}
+
+function complete(operation: Operation, error?: string, reboot?: boolean) {
+  operation.done?.(error, reboot);
   const { id, requestId, action } = operation;
   if (action === 'restore' || action === 'backup') {
     if (!finishTransfer(requestId)) error ??= 'The archive transfer did not complete';
@@ -196,7 +205,7 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
       throw new Error('Wait for an idle agent or stop the VM first');
     }
     const requestId = randomUUID();
-    prepareBackup(requestId, { ...backupMetadata(id), vmVersion: vm.version });
+    prepareBackup(requestId, backupMetadata(id));
     progress.set(id, { id, name, action: 'backup' });
     run(host, id, operation, { requestId });
     return { ok: true };
@@ -258,7 +267,7 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
       const operation = host.operation;
       if (!operation || operation.id !== message.id || operation.requestId !== message.requestId || operation.action !== message.action) return;
       host.operation = undefined;
-      if (!complete(operation, message.ok === true ? undefined : message.error || 'VM operation failed')) return;
+      if (!complete(operation, message.ok === true ? undefined : message.error || 'VM operation failed', message.rebootRequired)) return;
       if (operation.restore) {
         restoreAgent(operation.restore);
         sync();

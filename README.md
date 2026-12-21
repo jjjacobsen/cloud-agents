@@ -19,6 +19,25 @@ mise run setup
 
 Setup installs the web dependencies with the pinned Node version, enables and restarts `cloud-agents-client.service`, and enables lingering so the service can start at boot without a login. If the host requires an administrator to enable lingering, follow the command that setup prints, then rerun setup. Reruns keep the service's stored data and device grants. Check status with `systemctl --user status cloud-agents-client`
 
+## Maintain an installation
+
+Run these commands from a trusted Linux checkout. After initial setup, use the same commands for development and normal updates:
+
+```sh
+git pull
+mise run update
+```
+
+By default the web service is local. For remote installations, save SSH destinations in `~/.config/cloud-agents/deploy.json` on the operator machine, outside the checkout. Omit `web` for a local service. Map each registered host ID to its Lima owner's SSH destination. SSH must work without prompts
+
+```json
+{ "web": "web-server", "hosts": { "build-mac": "mac-worker" } }
+```
+
+**Update** deploys committed HEAD, not working tree edits. It refreshes the web service, configured host templates and idle runners without rebooting VMs. Rerun for busy agents. Stopped VMs take the new code at the next managed start. See **Settings → System** for revisions
+
+**Upgrade** with `mise run upgrade` after updating. It applies Ubuntu package updates, enables unattended security patches, refreshes Chromium and installs the shared tool versions pinned in the deployed source. It skips busy and stopped guests. Restart a VM manually if requested. Neither command upgrades host operating systems, changes repository pins or makes backups
+
 ## Connect a runner
 
 Use the [ARM64 VM guide](docs/arm64.md) for an agent with shell and file tools. For a standalone demo, open `ssh -NT -L 127.0.0.1:4311:127.0.0.1:4310 WEB_HOST` from the agent host. In a separate shell on that host, run these commands from the repository root:
@@ -32,7 +51,7 @@ mise run runner
 
 On the browser device, keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` open and visit <http://127.0.0.1:4310>. For direct browser access, use a private HTTPS reverse proxy to **`http://127.0.0.1:4312`**. Preserve the Host header and support WebSocket upgrades. Pair at the URL you will use. Browser credentials do not transfer between hosts
 
-If no admin device is paired, run `mise exec -- node apps/client/auth.ts bootstrap` from the checkout on the web host as the service user. Keep the code private. Enter it with a device name in the browser within 10 minutes. This first device is an administrator
+If no admin device is paired, run `mise exec -- node ~/.local/share/cloud-agents-client/current/apps/client/auth.ts bootstrap` from the checkout on the web host as the service user. Keep the code private. Enter it with a device name in the browser within 10 minutes. This first device is an administrator
 
 Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Select **Edit access** to change a member's agents without pairing again. Clearing every agent keeps the device paired. Administrators always have access to all agents. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
 
@@ -84,7 +103,7 @@ After cloning a GitHub repository over SSH, open **Settings → Agents → GitHu
 
 The runner keeps the app key private. It renews a short-lived token for that repository only. The agent uses `gh` as the app, not your personal account. Anyone who can prompt the agent can use its access, including changing workflows and triggering deployments. Git over SSH still uses the separate deploy key
 
-**Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub to revoke the installation. For older guests, run `sudo bash images/base/install-gh.sh` from the updated release inside the VM
+**Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub to revoke the installation. For older guests, run `sudo bash images/base/install-gh.sh` from the installed application inside the VM
 
 ## Connect a model
 

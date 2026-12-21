@@ -5,13 +5,13 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { version } from '../packages/protocol/version.ts';
+import { revision } from '../packages/protocol/revision.ts';
 import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
-import { baseline, rememberVmVersion, updateHost, UpdateError, updatePending, validVersion, vmVersions } from './update-host.ts';
-import type { Update } from './update-host.ts';
 
-if (!validVersion(version)) throw new Error('Invalid host release version');
-if (process.argv.length === 3 && process.argv[2] === '--check') process.exit(0);
+if (process.argv.length === 3 && process.argv[2] === '--check') {
+  if (revision === 'unknown') throw new Error('Missing host revision');
+  process.exit(0);
+}
 
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -22,6 +22,7 @@ if (process.argv.length !== 3 || !validName.test(host) || host.length > 32) {
 
 const home = homedir();
 const agents = join(home, 'Library', 'LaunchAgents');
+const revisionsFile = join(home, '.local/share/cloud-agents/host/vm-revisions.json');
 const limaHome = resolve(process.env.LIMA_HOME || join(home, '.lima'));
 const domain = `gui/${userInfo().uid}`;
 const linkPrefix = 'local.cloud-agents.link.';
@@ -34,9 +35,10 @@ const exec = promisify(execFile);
 const GiB = 2 ** 30;
 
 type State = { type: 'state'; id: string; status: 'creating' | 'ready' | 'failed' };
-type Vm = { id: string; version: string; arch: string; status: 'running' | 'stopped' | 'unknown'; cpus: number; memory: number; disk: number };
-type Inventory = { android?: { name: string; serial: string; assigned?: string; ready: boolean }; type: 'inventory'; version: string; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
-type Action = 'attach-android' | 'detach-android' | 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore';
+type Vm = { id: string; revision: string; arch: string; status: 'running' | 'stopped' | 'unknown'; cpus: number; memory: number; disk: number };
+type Inventory = { android?: { name: string; serial: string; assigned?: string; ready: boolean }; type: 'inventory'; revision: string; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
+type Maintenance = 'update' | 'upgrade';
+type Action = 'attach-android' | 'detach-android' | 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore' | Maintenance;
 type Resize = { action: 'resize'; cpus: unknown; memory: unknown; disk: unknown };
 type Manage = { id: string; requestId: string } & ({ action: Action } | Resize);
 class ActionError extends Error {}
@@ -44,7 +46,6 @@ class ActionError extends Error {}
 let state: State | undefined;
 let socket: WebSocket;
 let busy = false;
-let updating = false;
 let reading: Promise<Inventory> | undefined;
 
 function send(message: object) {
@@ -54,7 +55,25 @@ function send(message: object) {
 }
 
 async function run(program: string, args: string[], timeout = 5_000) {
-  return (await exec(program, args, { env, timeout })).stdout;
+  return (await exec(program, args, { env, timeout, maxBuffer: 16 * 1024 * 1024 })).stdout;
+}
+
+async function vmRevisions(): Promise<Record<string, string>> {
+  try {
+    return JSON.parse(await readFile(revisionsFile, 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return {};
+  }
+}
+
+async function rememberVmRevision(id: string, value: string) {
+  const revisions = await vmRevisions();
+  if (value === 'unknown') delete revisions[id];
+  else revisions[id] = value;
+  const temporary = `${revisionsFile}.tmp`;
+  await writeFile(temporary, JSON.stringify(revisions), { mode: 0o600 });
+  await rename(temporary, revisionsFile);
 }
 
 async function managedVms(): Promise<Vm[]> {
@@ -68,11 +87,11 @@ async function managedVms(): Promise<Vm[]> {
   const names = (await run('limactl', ['list', '--quiet'])).trim().split('\n').filter(name => registered.has(name));
   if (!names.length) return [];
   const output = await run('limactl', ['list', '--json', ...names]);
-  const versionOf = vmVersions();
+  const revisions = await vmRevisions();
   return output.trim().split('\n').filter(Boolean).map(line => {
     const { name, arch, status, cpus, memory, disk } = JSON.parse(line);
     return {
-      id: name, version: versionOf(name), arch: arch === 'aarch64' ? 'ARM64' : arch, status: status === 'Running' ? 'running' : status === 'Stopped' ? 'stopped' : 'unknown',
+      id: name, revision: Object.hasOwn(revisions, name) ? revisions[name] : 'unknown', arch: arch === 'aarch64' ? 'ARM64' : arch, status: status === 'Running' ? 'running' : status === 'Stopped' ? 'stopped' : 'unknown',
       cpus: cpus ?? 0, memory: (memory ?? 0) / GiB, disk: (disk ?? 0) / GiB,
     };
   });
@@ -116,14 +135,14 @@ async function collectInventory(): Promise<Inventory> {
   const free = Number(pressure.match(/^System-wide memory free percentage: (\d+)%$/m)?.[1]);
   if (!(cpus > 0 && memory > 0 && free >= 0 && free <= 100)) throw new Error('Could not read host resources');
   return {
-    type: 'inventory', android: await androidInventory(), version, cpus, memory, availableMemory: memory * free / 100,
+    type: 'inventory', android: await androidInventory(), revision, cpus, memory, availableMemory: memory * free / 100,
     disk: storage.blocks * storage.bsize / GiB, availableDisk: storage.bavail * storage.bsize / GiB, vms,
   };
 }
 
 function refreshInventory() {
   return reading ??= collectInventory().then(inventory => {
-    if (send(inventory) && process.connected) process.send!('ready');
+    send(inventory);
     return inventory;
   }).finally(() => { reading = undefined; });
 }
@@ -145,7 +164,7 @@ function integer(value: unknown, min: number, max: number): value is number {
 async function create(id: string, cpus: unknown, memory: unknown, disk: unknown, source?: string) {
   if (state?.id === id && (!source || state.status !== 'failed')) return send(state);
   if (state?.status === 'creating') return;
-  if (busy || updatePending()) {
+  if (busy) {
     state = { type: 'state', id, status: 'failed' };
     send(state);
     return;
@@ -162,12 +181,15 @@ async function create(id: string, cpus: unknown, memory: unknown, disk: unknown,
       } else {
         const capacity = await freshInventory();
         if (cpus <= capacity.cpus && memory <= capacity.availableMemory && disk <= capacity.availableDisk && !capacity.vms.some(vm => vm.id === id)) {
-          rememberVmVersion(id, version);
-          ready = await new Promise(resolve => {
+          const created = await new Promise(resolve => {
             const child = spawn('/bin/bash', [createScript, id, String(cpus), String(memory), String(disk)], { stdio: 'ignore' });
             child.once('error', () => {}); // close also fires after a spawn error.
             child.once('close', code => resolve(code === 0));
           });
+          if (created) {
+            await rememberVmRevision(id, revision);
+            ready = true;
+          }
         }
       }
     }
@@ -227,10 +249,25 @@ async function stop(id: string) {
   await disableLink(id);
 }
 
+async function maintainGuest(id: string, action: Maintenance) {
+  const minutes = action === 'update' ? 12 : 48;
+  const output = await run('/bin/bash', [updateScript, id, action], minutes * 60_000)
+    .catch(() => { throw new ActionError(`Could not ${action} the VM`); });
+  if (action === 'update') await rememberVmRevision(id, revision);
+  return output.split(/\r?\n/).includes('reboot-required');
+}
+
 async function start(id: string) {
-  await step('Could not enable VM automatic startup', 'limactl', 'autostart', 'enable', '--tty=false', id);
+  await disableLink(id);
   await step('Could not start the VM', 'limactl', 'start', '--tty=false', '--timeout=2m', id);
-  await unload(linkService(id));
+  try {
+    const revisions = await vmRevisions();
+    if (revision === 'unknown' || !Object.hasOwn(revisions, id) || revisions[id] !== revision) await maintainGuest(id, 'update');
+  } catch (error) {
+    await step('Could not stop the VM after its update failed', 'limactl', 'stop', '--tty=false', id);
+    throw error;
+  }
+  await step('Could not enable VM automatic startup', 'limactl', 'autostart', 'enable', '--tty=false', id);
   await step('Could not enable the VM tunnel', '/bin/launchctl', 'enable', linkService(id));
   await step('Could not start the VM tunnel', '/bin/launchctl', 'bootstrap', domain, linkPlist(id));
 }
@@ -294,7 +331,7 @@ async function duplicate(id: string, source: string, cpus: number, memory: numbe
     }
     // Lima copies the disk and generates a fresh VZ machine identity on boot.
     await step('Could not clone the VM', 'limactl', 'clone', '--tty=false', '--start=false', '--ssh-port=0', source, id);
-    rememberVmVersion(id, vm.version);
+    await rememberVmRevision(id, vm.revision);
     await writeFile(pending, receipt, { mode: 0o600 });
   }
   if (!plist) {
@@ -326,7 +363,7 @@ async function restore(id: string, requestId: string) {
   let saved = false, installed = false, registered = false, keepStage = false;
   try {
     await mkdir(staged, { mode: 0o700 });
-    const archivedVersion = await extractArchive(requestId, staged, id, host).catch(() => { throw new ActionError('Could not extract the VM backup for this host'); });
+    await extractArchive(requestId, staged, id, host).catch(() => { throw new ActionError('Could not extract the VM backup for this host'); });
     const { instance, plist } = await restoreTarget(id, target);
     if (instance) await disableAutostart(id);
     else {
@@ -345,7 +382,7 @@ async function restore(id: string, requestId: string) {
       registered = true;
     }
     if (await vmStatus(id) !== 'stopped') throw new ActionError('Restored VM is not stopped');
-    rememberVmVersion(id, validVersion(archivedVersion) ? archivedVersion : baseline);
+    await rememberVmRevision(id, 'unknown');
     await freshInventory().catch(logInventoryError);
   } catch (error) {
     try {
@@ -398,7 +435,7 @@ async function applyAction({ id, action, requestId }: Exclude<Manage, Resize>) {
     await disableAutostart(id);
     await unload(linkService(id));
     await step('Could not delete the VM', 'limactl', 'delete', '--tty=false', id);
-    rememberVmVersion(id);
+    await rememberVmRevision(id, 'unknown');
     await unlink(linkPlist(id)).catch(() => console.error('Deleted VM but could not remove its link registration'));
     return undefined;
   }
@@ -410,8 +447,9 @@ async function applyAction({ id, action, requestId }: Exclude<Manage, Resize>) {
 async function manage(request: Manage) {
   const { id, action, requestId } = request;
   let error: string | undefined;
-  if (busy || updatePending()) {
-    if (!updating) await refreshInventory().catch(logInventoryError);
+  let rebootRequired: boolean | undefined;
+  if (busy) {
+    await refreshInventory().catch(logInventoryError);
     error = 'Host is busy';
   } else {
     busy = true;
@@ -427,7 +465,12 @@ async function manage(request: Manage) {
         await freshInventory();
       } else if (action === 'restore') await restore(id, requestId);
       else {
-        const expected = action === 'resize' ? await resize(request) : await applyAction(request);
+        let expected: Vm['status'] | undefined;
+        if (action === 'update' || action === 'upgrade') {
+          if (await vmStatus(id) !== 'running') throw new ActionError('Start the managed VM before maintenance');
+          rebootRequired = await maintainGuest(id, action);
+          expected = 'running';
+        } else expected = action === 'resize' ? await resize(request) : await applyAction(request);
         const { vms } = await freshInventory().catch(() => { throw new ActionError('Could not refresh host inventory'); });
         const vm = vms.find(vm => vm.id === id);
         if (vm?.status !== expected) throw new ActionError('VM did not reach the requested state');
@@ -441,45 +484,7 @@ async function manage(request: Manage) {
     }
     busy = false;
   }
-  send({ type: 'managed', id, requestId, action, ok: !error, error });
-}
-
-async function maintainGuest(id: string, action: 'stage' | 'rollback', key: string, source: string) {
-  if (await vmStatus(id) !== 'stopped') throw new UpdateError(`Stop ${id} before updating`);
-  await disableAutostart(id);
-  await disableLink(id);
-  try {
-    await step(`Could not boot ${id} for maintenance`, 'limactl', 'start', '--tty=false', '--timeout=2m', id);
-    await step(`Could not ${action === 'stage' ? 'install or check' : 'roll back'} the runner on ${id}`, '/bin/bash', updateScript, id, action, key, source);
-  } finally {
-    if (await vmStatus(id).catch(logInventoryError) !== 'stopped') {
-      await step(`Could not stop ${id} after maintenance`, 'limactl', 'stop', '--tty=false', id);
-      if (await vmStatus(id) !== 'stopped') throw new UpdateError(`${id} did not stop after maintenance`);
-    }
-  }
-}
-
-async function update(request: Update) {
-  const { requestId } = request;
-  if (busy) return send({ type: 'updated', requestId, ok: false, error: 'Host is busy' });
-  busy = updating = true;
-  await reading?.catch(logInventoryError);
-  let restart = false;
-  let error: string | undefined;
-  try {
-    restart = await updateHost(request, { inventory: managedVms, guest: maintainGuest });
-  } catch (cause) {
-    error = cause instanceof UpdateError || cause instanceof ActionError ? cause.message : 'Could not update the host';
-  }
-  await freshInventory().catch(logInventoryError);
-  if (send({ type: 'updated', requestId, ok: !error, error }) && restart) {
-    // The WebSocket close handshake flushes the reply before launchd restarts us.
-    socket.onclose = () => process.exit(0);
-    socket.close();
-    setTimeout(() => process.exit(0), 5_000);
-    return;
-  }
-  busy = updating = false;
+  send({ type: 'managed', id, requestId, action, ok: !error, error, rebootRequired });
 }
 
 function validId(value: unknown): value is string {
@@ -487,25 +492,14 @@ function validId(value: unknown): value is string {
 }
 
 function receive(data: unknown) {
-  if (typeof data !== 'string' || data.length > 65_536) return;
+  if (typeof data !== 'string' || data.length > 1024) return;
   let message;
   try {
     message = JSON.parse(data);
   } catch {
     return;
   }
-  if (message?.type === 'update') {
-    const { action, requestId, version, ids, jobId } = message;
-    if (typeof requestId !== 'string' || !uuid.test(requestId)) return;
-    if (Object.keys(message).length !== 6 || typeof jobId !== 'string' || !uuid.test(jobId) || (action !== 'stage' && action !== 'commit' && action !== 'rollback') ||
-        !validVersion(version) || !Array.isArray(ids) ||
-        !ids.every(validId) || new Set(ids).size !== ids.length) {
-      return send({ type: 'updated', requestId, ok: false, error: 'Invalid update request' });
-    }
-    void update({ action, requestId, version, ids, jobId });
-    return;
-  }
-  if (data.length > 1024 || !validId(message?.id)) return;
+  if (!validId(message?.id)) return;
   const { type, id, cpus, memory, disk, source, action, requestId } = message;
   const fields = Object.keys(message).length;
   if (type === 'create' && /^ca-[a-f0-9]{12}$/.test(id) &&
@@ -514,7 +508,7 @@ function receive(data: unknown) {
   } else if (type === 'manage' && typeof requestId === 'string' && uuid.test(requestId)) {
     if (action === 'resize' && fields === 7) void manage({ id, action, requestId, cpus, memory, disk });
     else if (fields === 4 &&
-        (action === 'attach-android' || action === 'detach-android' || action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore')) {
+        (action === 'attach-android' || action === 'detach-android' || action === 'start' || action === 'stop' || action === 'restart' || action === 'delete' || action === 'backup' || action === 'restore' || action === 'update' || action === 'upgrade')) {
       void manage({ id, action, requestId });
     }
   }
@@ -524,7 +518,7 @@ function connect() {
   socket = new WebSocket(`ws://127.0.0.1:4311/host/${host}`);
   socket.onopen = () => {
     if (state) send(state);
-    if (!updating) void refreshInventory().catch(logInventoryError);
+    void refreshInventory().catch(logInventoryError);
   };
   socket.onclose = () => setTimeout(connect, 1500);
   socket.onmessage = ({ data }) => receive(data);
@@ -532,5 +526,5 @@ function connect() {
 
 connect();
 setInterval(() => {
-  if (!updating && socket.readyState === WebSocket.OPEN) void refreshInventory().catch(logInventoryError);
+  if (socket.readyState === WebSocket.OPEN) void refreshInventory().catch(logInventoryError);
 }, 10_000);

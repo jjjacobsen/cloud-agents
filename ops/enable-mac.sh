@@ -37,6 +37,10 @@ pack() {
 }
 
 pack_runner() {
+  if [[ ! -s packages/protocol/REVISION ]]; then
+    echo 'The host template has no revision.' >&2
+    return 1
+  fi
   pack apps/runner/*.ts apps/runner/package*.json packages/protocol images/base
 }
 
@@ -46,25 +50,40 @@ guest() {
 }
 
 stage_host() (
-  local release
-  mkdir -p "$dir/releases"
-  release=$(mktemp -d "$dir/releases/install-XXXXXXXX")
-  pack ops/android-policy.json ops/{android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive,update-host,launch-host}.ts \
+  set -e
+  local stage current="$dir/current" diff_status=0
+  stage=$(mktemp -d "$dir/.template-XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  mkdir "$stage/source"
+  pack ops/android-policy.json ops/{android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive}.ts \
     images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
-    (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$release")
-  "$1" "$release/ops/host.ts" --check
-  "$1" -e '
-    const { renameSync, symlinkSync } = require("node:fs");
-    const [release, link] = process.argv.slice(1);
-    const { randomUUID } = require("node:crypto");
-    const temporary = link + "." + randomUUID();
-    symlinkSync("releases/" + require("node:path").basename(release), temporary);
-    renameSync(temporary, link);
-  ' -- "$release" "$dir/current"
+    (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$stage/source")
+  if [[ ! -f $stage/source/packages/protocol/REVISION ]]; then
+    git rev-parse HEAD > "$stage/source/packages/protocol/REVISION"
+  fi
+  chmod 644 "$stage/source/packages/protocol/REVISION"
+  "$1" "$stage/source/ops/host.ts" --check
+
+  if [[ -d $current ]]; then
+    diff -qr "$stage/source" "$current" >/dev/null || diff_status=$?
+    (( diff_status < 2 ))
+    if (( diff_status == 0 )) && [[ ! -L $current ]]; then
+      printf 'unchanged\n'
+      return
+    fi
+  fi
+  # Replace only the managed source tree. Leave old symlink targets and host state alone.
+  if [[ -L $current ]]; then
+    unlink "$current"
+  elif [[ -d $current ]]; then
+    mv "$current" "$stage/previous"
+  fi
+  mv "$stage/source" "$current"
+  printf 'changed\n'
 )
 
 tunnel_script() {
-  if [[ -L $dir/current ]]; then
+  if [[ -f $dir/current/ops/tunnel.sh ]]; then
     printf '%s\n' "$dir/current/ops/tunnel.sh"
   else
     printf '%s\n' "$dir/ops/tunnel.sh"
@@ -111,8 +130,42 @@ enable_link() {
   supervise "link.$1" /bin/bash "$(tunnel_script)" link "$1"
 }
 
+refresh_host() {
+  local host=$1 label=local.cloud-agents.host
+  local plist="$agents/$label.plist" target="$domain/$label" worker="$dir/current/ops/host.ts"
+  if [[ ! -f packages/protocol/REVISION ]]; then
+    echo 'The refresh source must contain packages/protocol/REVISION.' >&2
+    return 1
+  fi
+  if [[ ! -f $plist || $(plutil -extract ProgramArguments.2 raw "$plist") != "$host" ]]; then
+    echo 'No matching host worker registration.' >&2
+    return 1
+  fi
+  local node changed
+  node=$(plutil -extract ProgramArguments.0 raw "$plist")
+  changed=$(stage_host "$node")
+  if [[ $(plutil -extract ProgramArguments.1 raw "$plist") != "$worker" ]]; then
+    supervise host "$node" "$worker" "$host"
+  elif [[ $changed == changed ]]; then
+    if launchctl print "$target" >/dev/null 2>&1; then
+      launchctl kickstart -k "$target"
+    else
+      launchctl bootstrap "$domain" "$plist"
+    fi
+  fi
+  local i info
+  for ((i=0; i<10; i++)); do
+    sleep 1
+    if info=$(launchctl print "$target") && [[ $info == *'state = running'* ]]; then
+      return
+    fi
+  done
+  echo 'The host worker is not running.' >&2
+  return 1
+}
+
 usage() {
-  printf 'Usage: %s WEB_HOST {VM [VM ...] | --host HOST_ID [VM ...]}\n' "$0" >&2
+  printf 'Usage: %s WEB_HOST {VM [VM ...] | --host HOST_ID [VM ...]}\n       %s --refresh-host HOST_ID\n' "$0" "$0" >&2
   exit 1
 }
 
@@ -137,8 +190,8 @@ main() {
   fi
   mac_setup
   if [[ -n $host ]]; then
-    stage_host "$node"
-  elif [[ ! -L $dir/current ]]; then
+    stage_host "$node" >/dev/null
+  elif [[ ! -f $dir/current/ops/tunnel.sh ]]; then
     mkdir -p "$dir/ops"
     install -m 755 ops/tunnel.sh "$dir/ops/tunnel.sh"
   fi
@@ -148,8 +201,7 @@ main() {
     enable_link "$vm"
   done
   if [[ -n $host ]]; then
-    install -m 600 ops/launch-host.ts "$dir/launch-host.ts"
-    supervise host "$node" "$dir/launch-host.ts" "$host"
+    supervise host "$node" "$dir/current/ops/host.ts" "$host"
   fi
 }
 
@@ -159,6 +211,12 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     valid_name "$2" || usage
     mac_setup
     register_link "$2"
+  elif [[ ${1:-} == --refresh-host ]]; then
+    [[ $# == 2 ]] || usage
+    valid_name "$2" || usage
+    cd "$(dirname "$0")/.."
+    mac_setup
+    refresh_host "$2"
   else
     main "$@"
   fi

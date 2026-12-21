@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
-import { version } from '../../packages/protocol/version.ts';
+import { revision } from '../../packages/protocol/revision.ts';
 import { validateOptions } from '../../packages/protocol/runs.ts';
 import { automationReply, startAutomations, webhook } from './automations.ts';
-import { resumeUpdate, updating } from './updates.ts';
+import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
@@ -43,8 +43,8 @@ const files = new Map([
   ['/environment.ts', ['text/javascript', stripTypeScriptTypes(asset('environment.ts'))]],
   ['/images.css', ['text/css', asset('images.css')]],
   ['/images.ts', ['text/javascript', stripTypeScriptTypes(asset('images.ts'))]],
-  ['/updates.css', ['text/css', asset('updates.css')]],
-  ['/updates.ts', ['text/javascript', stripTypeScriptTypes(asset('updates.ts'))]],
+  ['/system.css', ['text/css', asset('system.css')]],
+  ['/system.ts', ['text/javascript', stripTypeScriptTypes(asset('system.ts'))]],
   ['/sidebar.ts', ['text/javascript', stripTypeScriptTypes(asset('sidebar.ts'))]],
   ['/backups.ts', ['text/javascript', stripTypeScriptTypes(asset('backups.ts'))]],
   ['/github.ts', ['text/javascript', stripTypeScriptTypes(asset('github.ts'))]],
@@ -240,7 +240,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     void webhook(req, res, hook[1]).catch(() => res.writeHead(500).end());
     return;
   }
-  if (req.url === '/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version }));
+  if (req.url === '/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ revision }));
   if (req.url?.startsWith('/api/')) {
     if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
     if (req.url.split('?', 1)[0] === '/api/notifications') {
@@ -257,18 +257,18 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   }
   const path = req.url!.split('?', 1)[0];
   if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|automations|hosts|backups|updates|voice|notifications))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|automations|hosts|backups|system|voice|notifications))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
   res.end(file[1]);
 }
 
-resumeUpdate();
+listenOperator(id => machineRequest(id)?.runner);
 
 startHandoffs(id => agents.get(id)?.info.name, (agent, job) => {
   const entry = agents.get(agent);
-  if (entry?.runner?.readyState !== WebSocket.OPEN || entry.latest === offline || entry.modelRequired || managing(agent) || updating()) return false;
+  if (entry?.runner?.readyState !== WebSocket.OPEN || entry.latest === offline || entry.modelRequired || managing(agent)) return false;
   entry.submitting.add(job.id);
   entry.runner.send(JSON.stringify({ type: 'submit', ...job }));
   return true;
@@ -277,7 +277,7 @@ startHandoffs(id => agents.get(id)?.info.name, (agent, job) => {
 startAutomations((agent, job) => {
   const entry = agents.get(agent);
   if (!entry || entry.runner?.readyState !== WebSocket.OPEN || !['idle', 'finished'].includes(entry.info.status)
-      || entry.queued || entry.submitting.size || managing(agent) || updating() || entry.modelRequired) return false;
+      || entry.queued || entry.submitting.size || managing(agent) || entry.modelRequired) return false;
   entry.submitting.add(job.id);
   entry.runner.send(JSON.stringify({ type: 'submit', ...job }));
   return true;
@@ -298,7 +298,7 @@ for (const port of [4310, 4312]) {
     sockets.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
       if (host) return registerHost(peer, id, removeMachine, syncSettings);
-      if (runner) return updating() || machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
+      if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
       if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);

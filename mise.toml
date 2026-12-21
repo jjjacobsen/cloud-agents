@@ -5,6 +5,14 @@ node = "24.22.1"
 description = "Set up the Cloud Agents web service on Linux"
 run = "bash ops/setup-web.sh"
 
+[tasks.update]
+description = "Deploy the current Git revision and refresh idle runners"
+run = "node ops/deploy.ts update"
+
+[tasks.upgrade]
+description = "Upgrade packages and shared tools in running idle VMs"
+run = "node ops/deploy.ts upgrade"
+
 [tasks.client]
 run = "node apps/client/server.ts"
 

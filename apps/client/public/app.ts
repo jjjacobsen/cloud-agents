@@ -5,7 +5,7 @@ import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { setupBackups } from './backups.ts';
 import { setupRuns, renderRun } from './runs.ts';
 import { setupAutomations } from './automations.ts';
-import { setupUpdates } from './updates.ts';
+import { setupSystem } from './system.ts';
 import { setupSidebar } from './sidebar.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
@@ -118,9 +118,13 @@ const renderDraftImages = setupDraftImages(draftImages, id => {
   if (focused) prompt.focus({ preventScroll: true });
 });
 let voiceBusy = false;
-const voice = setupVoice(prompt, send, busy => {
-  voiceBusy = busy;
-  updateSend();
+const voice = setupVoice(prompt, send, {
+  captureDraft: captureVoiceDraft,
+  returnToAgent: id => navigate(agentPath(agents.find(agent => agent.id === id)!)),
+  onBusy(busy) {
+    voiceBusy = busy;
+    updateSend();
+  },
 });
 
 const attach = setupAttachments(composer, prompt, attachFiles);
@@ -155,6 +159,40 @@ function saveOutbox(agent = selected!, state = outbox) {
   const key = outboxKey(agent);
   if (state.recipient || state.options || state.draft || state.images.length || state.pending.length || state.error) sessionStorage.setItem(key, JSON.stringify(state));
   else sessionStorage.removeItem(key);
+}
+
+function captureVoiceDraft() {
+  const agent = selected!;
+  const state = outbox;
+  const device = currentDevice;
+  const cursor = prompt.selectionEnd;
+  const prefix = prompt.value.slice(0, cursor);
+  const suffix = prompt.value.slice(cursor);
+  return {
+    agentId: agent.id,
+    insert(text: string) {
+      if (currentDevice !== device || !agents.some(item => item.id === agent.id)) return;
+      const loaded = outbox === state;
+      const draft = loaded ? prompt.value : state.draft;
+      // Keep the cursor anchored if either side still matches. Otherwise append without replacing edits.
+      const index = draft.startsWith(prefix) ? cursor : draft.endsWith(suffix) ? draft.length - suffix.length : draft.length;
+      const before = /\S/.test(draft.charAt(index - 1)) && /\S/.test(text.charAt(0)) ? ' ' : '';
+      const after = /\S/.test(draft.charAt(index)) && /\S/.test(text.slice(-1)) ? ' ' : '';
+      const insertion = before + text + after;
+      if (loaded) {
+        const atCursor = prompt.selectionStart === index && prompt.selectionEnd === index;
+        prompt.setRangeText(insertion, index, index, atCursor ? 'end' : 'preserve');
+        resizePrompt();
+        refreshCommands();
+        updateSend();
+        if (!conversation.hidden && matchMedia('(pointer: fine)').matches &&
+            (document.activeElement === document.body || document.activeElement?.matches('.voice-control'))) prompt.focus({ preventScroll: true });
+      } else {
+        state.draft = draft.slice(0, index) + insertion + draft.slice(index);
+      }
+      saveOutbox(agent, state);
+    },
+  };
 }
 
 function renderAgent() {
@@ -611,7 +649,6 @@ function selectAgent(agent: Agent | undefined) {
     return;
   }
 
-  voice.cancel();
   closeImagePreview();
   stopTyping();
   typing.textContent = '';
@@ -655,12 +692,14 @@ function selectAgent(agent: Agent | undefined) {
 }
 
 function syncAgents(navigate = false) {
+  if (voice.agentId && !agents.some(agent => agent.id === voice.agentId)) voice.cancel();
   const current = agents.find(agent => agent.id === selected?.id);
   const requested = agents.find(agent => agentPath(agent) === location.pathname);
   const next = settingsSection ? current : navigate ? requested : current ?? requested;
   home.hidden = Boolean(settingsSection || next);
   conversation.hidden = Boolean(settingsSection || !next);
   selectAgent(next);
+  voice.showAgent(settingsSection ? undefined : next?.id);
   if (!settingsSection && !listState) {
     const path = next ? agentPath(next) : '/';
     if (location.pathname !== path) history.replaceState(null, '', path);
@@ -676,10 +715,7 @@ function syncRoute() {
   closeImagePreview();
   const previous = settingsSection;
   settingsSection = (currentDevice?.admin || section === 'voice' || section === 'notifications') ? section : undefined;
-  if (settingsSection) {
-    voice.cancel();
-    stopTyping();
-  }
+  if (settingsSection) stopTyping();
   sidebar.hidden = conversation.hidden = Boolean(settingsSection);
   settingsPage.hidden = !settingsSection;
   syncAgents(true);
@@ -707,7 +743,7 @@ function syncRoute() {
   }
   if (settingsSection === 'automations') setupAutomations();
   else if (settingsSection === 'backups') setupBackups();
-  else if (settingsSection === 'updates') setupUpdates();
+  else if (settingsSection === 'system') setupSystem();
   else if (settingsSection === 'hosts') setupHosts();
   else if (settingsSection === 'notifications') setupNotifications();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
@@ -734,6 +770,8 @@ function readPairLink() {
 }
 
 function showPairing(error = '') {
+  voice.cancel();
+  voice.showAgent();
   stopDirectory?.();
   stopDirectory = undefined;
   currentDevice = undefined;

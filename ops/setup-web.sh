@@ -6,7 +6,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 [[ $OSTYPE == linux* ]] || fail 'Web setup requires Linux with systemd.'
 (( EUID != 0 )) || fail 'Run setup as the non-root account that will own the web service.'
-for tool in mise systemctl loginctl; do
+for tool in git mise systemctl loginctl; do
   command -v "$tool" >/dev/null || fail "Web setup requires $tool."
 done
 systemctl --user --no-ask-password show-environment >/dev/null ||
@@ -19,8 +19,9 @@ if [[ $linger != yes ]]; then
     fail "Ask the host administrator to run 'loginctl enable-linger $user', then rerun setup."
 fi
 
-mise exec -- npm ci --prefix apps/client </dev/null
-bash ops/enable-web.sh
+revision=$(git rev-parse HEAD)
+git archive "$revision" -- apps/client packages/protocol ops mise.toml |
+  bash ops/deploy-web.sh "$revision"
 
 printf '\n%s\n' \
   'Browser access through SSH: ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST' \
@@ -41,6 +42,6 @@ admin=$(mise exec -- node --input-type=module -e '
 if [[ $admin == no ]]; then
   printf '\n%s\n' \
     'No admin device is paired. To create a one-time code, run as this user from the checkout:' \
-    '  mise exec -- node apps/client/auth.ts bootstrap' \
+    '  mise exec -- node ~/.local/share/cloud-agents-client/current/apps/client/auth.ts bootstrap' \
     'Keep the code private and enter it with a device name within 10 minutes.'
 fi
