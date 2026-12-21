@@ -101,6 +101,12 @@ For mobile projects, see [Optional Android testing on a Mac worker](docs/android
 
 To clone a repository into `/home/agent/workspace`, open **Settings → Agents → Workspace** for the connected agent. Save the Git name and email. Select **Generate key**. On GitHub, add the public key under the repository’s **Settings → Deploy keys**, not your account settings. Allow write access only if the agent needs to push. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**
 
+## Sign in to a CLI
+
+As an administrator, open **Settings → Agents → Virtual machine → Terminal** on a running VM. The shell runs as `agent` in the workspace. For Google Cloud, run `gcloud auth login --no-launch-browser`, open the link in a new tab, then paste the verification code into the terminal and press Enter
+
+Select **Close** to end the shell. Terminal output does not enter the conversation. CLI credentials stay in the VM and are available to anyone who can prompt the agent
+
 ## Connect GitHub CLI
 
 After cloning a GitHub repository over SSH, open **Settings → Agents → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**

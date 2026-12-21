@@ -1,0 +1,57 @@
+.machine-heading, .terminal header, .terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.machine-heading h3, .terminal h3, .terminal-bar span { flex: 1; min-width: 0; }
+.terminal {
+  width: min(54rem, 96vw);
+  height: min(36rem, 88dvh);
+  max-width: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+}
+.terminal[open] { display: flex; flex-direction: column; }
+.terminal::backdrop { background: #0008; }
+.terminal header, .terminal-bar { padding: 8px 12px; }
+.terminal h3 { font-size: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.terminal-bar { font-size: 13px; color: var(--muted); }
+.terminal button, .machine-heading button { min-width: 68px; justify-content: center; border: 1px solid transparent; }
+.terminal-screen {
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--canvas);
+  border-block: 1px solid var(--line);
+  font: 14px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  user-select: text;
+}
+.terminal-screen > div { min-height: 1lh; }
+.terminal-screen a { color: var(--accent); text-decoration: underline; }
+.terminal[data-connected]:has(textarea:focus) .terminal-screen > :last-child::after {
+  content: '';
+  display: inline-block;
+  width: .6em;
+  height: 1em;
+  vertical-align: text-bottom;
+  background: var(--muted);
+}
+.terminal textarea {
+  position: absolute;
+  bottom: 4rem;
+  left: 12px;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+}

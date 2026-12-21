@@ -73,7 +73,20 @@ export type Settings = {
 export type RunnerConfig = Choices & { name: string; instructions: string };
 export type Handoff = { name: string; reply: boolean };
 export type RunAction = 'finish' | 'stop' | 'cancel';
+export type TerminalRequest =
+  | { type: 'terminalOpen'; id: string }
+  | { type: 'terminalInput'; id: string; data: string }
+  | { type: 'terminalClose'; id: string };
+export type TerminalResponse =
+  | { type: 'terminalReady'; id: string }
+  | { type: 'terminalOutput'; id: string; data: string }
+  | { type: 'terminalExit'; id: string; error?: string };
+export type TerminalEvent =
+  | { type: 'ready' }
+  | { type: 'output'; data: string }
+  | { type: 'exit'; error?: string };
 export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
+  | TerminalRequest
   | { type: 'control'; id: string; action: RunAction }
   | { type: 'handoffResult'; id: string; error?: string }
   | { type: 'history'; id: string; before: number }
@@ -87,7 +100,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
   | { type: 'configure'; config: RunnerConfig };
 
 export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
-export type ServerMessage =
+export type ServerMessage = TerminalResponse
   | { type: 'controlError'; id: string; message: string }
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }

@@ -2,6 +2,7 @@
 
 This repository is public. Use synthetic examples only. Never include private data, credentials, deployment details, personal configuration, recordings, or session history in source, docs, fixtures, issues, or logs
 
+- Keep the UI stable during updates. Preserve scroll position, focus and in-progress edits. Avoid flicker, layout shifts and controls that change size
 - Inspect the full diff and untracked files before a commit. Do not rely on ignore rules to protect secrets
 - Keep installation settings and agent data outside this checkout. Never put credentials in VM images
 - Read [the architecture](docs/architecture.md) before changing session ownership, access, or updates

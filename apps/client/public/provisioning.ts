@@ -1,5 +1,6 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
 import { setupCopy } from './copy.ts';
+import { openTerminal } from './terminal.ts';
 
 type Sizes = { cpus: number; memory: number; disk: number };
 type Capacity = Sizes & { availableMemory: number; availableDisk: number };
@@ -429,7 +430,10 @@ export function setupMachine(section: HTMLElement, id: string) {
 function mountMachine(section: HTMLElement) {
   section.setAttribute('aria-labelledby', 'machine-title');
   section.innerHTML = `
-    <h3 id="machine-title">Virtual machine</h3>
+    <div class="machine-heading">
+      <h3 id="machine-title">Virtual machine</h3>
+      <button type="button" class="secondary" aria-haspopup="dialog" disabled>Terminal</button>
+    </div>
     <dl class="machine-details">
       <div><dt>Host</dt><dd data-host></dd></div>
       <div><dt>VM</dt><dd data-vm aria-live="polite"></dd></div>
@@ -495,6 +499,7 @@ function mountMachine(section: HTMLElement) {
   const runner = section.querySelector<HTMLElement>('[data-runner]')!;
   const resources = section.querySelector<HTMLElement>('.provisioning-resources')!;
   const status = section.querySelector<HTMLElement>('.machine-status')!;
+  const terminalButton = section.querySelector<HTMLButtonElement>('.machine-heading button')!;
   const buttons = section.querySelectorAll<HTMLButtonElement>('.machine-actions button, .machine-android button');
   const androidRow = section.querySelector<HTMLElement>('.machine-android')!;
   const androidStatus = androidRow.querySelector('p')!;
@@ -575,7 +580,17 @@ function mountMachine(section: HTMLElement) {
     save.disabled = !available || !fits || resizeFields.every((field, index) => field.valueAsNumber === current[sizing[index].name]);
   }
 
+  let terminal: HTMLDialogElement | undefined;
+  terminalButton.onclick = () => {
+    terminal = openTerminal(id, machine!.name);
+    terminal.addEventListener('close', () => {
+      terminal = undefined;
+      void refresh();
+    }, { once: true });
+  };
+
   function closeDialogs() {
+    terminal?.close();
     dialog.close();
     resizeDialog.close();
     duplicateDialog.close();
@@ -583,6 +598,7 @@ function mountMachine(section: HTMLElement) {
 
   function updateControls() {
     const action = commands.get(id)?.action ?? machine?.action;
+    terminalButton.disabled = !machine || machine.status !== 'running' || machine.runner === 'offline' || Boolean(action || loadError);
     const transition = action === 'start' ? 'Starting…' : action === 'stop' ? 'Stopping…'
       : action === 'restart' ? 'Restarting…' : action === 'resize' ? 'Resizing…' : '';
     text(vm, transition || (machine ? label(machine.status === 'host-offline' ? 'unknown' : machine.status) : '—'));

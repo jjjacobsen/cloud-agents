@@ -9,6 +9,7 @@ import { pictureError } from '../../packages/protocol/media.ts';
 import { environment } from './environment.ts';
 import { readPicture } from './images.ts';
 import { startGitHub } from './github.ts';
+import { guestTerminals } from './terminal.ts';
 import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
 
@@ -82,12 +83,28 @@ function connect() {
     send(connection, { type: 'view', view });
   };
   const logins = new Map<string, { controller: AbortController; replies: Map<string, (answer: string) => void> }>();
+  const terminals = guestTerminals(message => send(connection, message));
+  connection.once('close', terminals.closeAll);
   connection.onclose = () => {
     for (const { controller } of logins.values()) controller.abort();
     setTimeout(connect, 1500);
   };
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
+    if (message.type === 'terminalOpen' || message.type === 'terminalInput' || message.type === 'terminalClose') {
+      const { id } = message;
+      if (typeof id !== 'string') return;
+      if (!guest) {
+        if (message.type === 'terminalOpen') {
+          send(connection, { type: 'terminalExit', id, error: 'Authentication terminal requires an agent VM' });
+        }
+        return;
+      }
+      if (message.type === 'terminalOpen') return terminals.open(id);
+      if (message.type === 'terminalClose') return terminals.close(id);
+      if (typeof message.data === 'string') terminals.input(id, message.data);
+      return;
+    }
     if (message.type === 'handoffResult') {
       const request = handoffs.get(message.id);
       if (request?.connection === connection) request.resolve(message.error);

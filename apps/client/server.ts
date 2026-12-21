@@ -10,7 +10,7 @@ import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
-import type { Agent, HistoryPage, RunnerConfig, ServerMessage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { Agent, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
@@ -32,6 +32,8 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/terminal.ts', ['text/javascript', stripTypeScriptTypes(asset('terminal.ts'))]],
+  ['/terminal.css', ['text/css', asset('terminal.css')]],
   ['/automations.ts', ['text/javascript', stripTypeScriptTypes(asset('automations.ts'))]],
   ['/automations.css', ['text/css', asset('automations.css')]],
   ['/runs.ts', ['text/javascript', stripTypeScriptTypes(asset('runs.ts'))]],
@@ -60,6 +62,7 @@ const files = new Map([
 ]);
 
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
+const terminalSockets = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload: 64 * 1024 });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
 type Registration = { completed?: string; modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
@@ -121,6 +124,39 @@ function authorize(peer: WebSocket, runner: WebSocket | undefined) {
   });
 }
 
+const terminals = new Map<string, { peer: WebSocket; runner: WebSocket; agent: string; device: string }>();
+
+function closeTerminal(id: string, code?: number) {
+  const terminal = terminals.get(id);
+  if (!terminal) return;
+  terminals.delete(id);
+  if (terminal.runner.readyState === WebSocket.OPEN) {
+    terminal.runner.send(JSON.stringify({ type: 'terminalClose', id } satisfies TerminalRequest));
+  }
+  if (code !== undefined) terminal.peer.close(code);
+}
+
+function openTerminal(peer: WebSocket, agent: string, device: Device) {
+  if (!device.admin) return peer.close(4003);
+  const record = machineRecord(agent);
+  if (!record || record.retired) return peer.close(4003, 'Managed VM required');
+  if (managing(agent) || provisionJobs().some(job => job.id === agent && ['creating', 'connecting'].includes(job.status))) {
+    return peer.close(4003, 'VM operation in progress');
+  }
+  const runner = agents.get(agent)?.runner;
+  if (runner?.readyState !== WebSocket.OPEN) return peer.close(4004, 'Agent offline');
+  const id = randomUUID();
+  terminals.set(id, { peer, runner, agent, device: device.id });
+  peer.on('close', () => closeTerminal(id));
+  peer.on('message', (data, isBinary) => {
+    if (isBinary) return closeTerminal(id, 1003);
+    if (terminals.has(id) && peer.readyState === WebSocket.OPEN && runner.readyState === WebSocket.OPEN) {
+      runner.send(JSON.stringify({ type: 'terminalInput', id, data: data.toString() } satisfies TerminalRequest));
+    }
+  });
+  runner.send(JSON.stringify({ type: 'terminalOpen', id } satisfies TerminalRequest));
+}
+
 function sendDirectory(peer: WebSocket, device: Device, completed?: string) {
   const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id));
   peer.send(JSON.stringify({ type: 'agents', completed: entries.find(agent => agent.id === completed)?.name, agents: entries.sort((a, b) => a.id.localeCompare(b.id)) }));
@@ -159,6 +195,11 @@ function syncSettings() {
 syncSettings();
 
 function revoke(id: string, grants?: string[]) {
+  if (grants === undefined) {
+    for (const [key, terminal] of terminals) {
+      if (terminal.device === id) closeTerminal(key, 4001);
+    }
+  }
   for (const [peer, client] of clients) {
     if (client.device.id !== id) continue;
     if (grants !== undefined) {
@@ -190,7 +231,8 @@ function machineRequest(id: string, command?: Record<string, unknown>) {
   if (!entry) return;
   const working = entry.queued || entry.submitting.size > 0 || (entry.runner !== undefined && (
     [...requests.values()].some(item => item.write && item.runner === entry.runner) ||
-    [...authorizations.values()].some(item => item.runner === entry.runner)
+    [...authorizations.values()].some(item => item.runner === entry.runner) ||
+    [...terminals.values()].some(item => item.runner === entry.runner)
   ));
   return machine(entry.info, working, command);
 }
@@ -198,6 +240,9 @@ function machineRequest(id: string, command?: Record<string, unknown>) {
 function removeMachine(id: string) {
   agents.delete(id);
   removeAgentAccess(id);
+  for (const [key, terminal] of terminals) {
+    if (terminal.agent === id) closeTerminal(key, 4003);
+  }
   for (const [socket, client] of clients) {
     client.device.agents = client.device.agents.filter(agent => agent !== id);
     if (client.agent === id) socket.close(4003);
@@ -290,18 +335,20 @@ for (const port of [4310, 4312]) {
   if (port === 4310) http.requestTimeout = 24 * 60 * 60_000;
   http.on('upgrade', (req, socket, head) => {
     const list = req.url === '/agents';
-    const [, route, id] = req.url?.match(/^\/(runner|host|live|authorize)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
-    const browser = (list || route === 'live' || route === 'authorize') && sameOrigin(req);
+    const [, route, id] = req.url?.match(/^\/(runner|host|live|authorize|terminal)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
+    const browser = (list || route === 'live' || route === 'authorize' || route === 'terminal') && sameOrigin(req);
     const runner = port === 4310 && route === 'runner' && !req.headers.origin && !agents.get(id)?.runner;
     const host = port === 4310 && route === 'host' && !req.headers.origin;
     if (!browser && !runner && !host) return socket.destroy();
 
-    sockets.handleUpgrade(req, socket, head, peer => {
+    const upgrades = route === 'terminal' ? terminalSockets : sockets;
+    upgrades.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
       if (host) return registerHost(peer, id, removeMachine, syncSettings);
       if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
+      if (route === 'terminal') return openTerminal(peer, id, device);
       if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);
       if (!list && !allowed(device, id)) return peer.close(4003);
       clients.set(peer, { device, agent: route === 'authorize' ? '/authorize' : id });
@@ -408,6 +455,19 @@ function register(peer: WebSocket, id: string) {
       if (pending.peer.readyState === WebSocket.OPEN) pending.peer.send(JSON.stringify(parsed.event));
       return;
     }
+    if (parsed.type === 'terminalReady' || parsed.type === 'terminalOutput' || parsed.type === 'terminalExit') {
+      const terminal = terminals.get(parsed.id);
+      if (terminal?.runner !== peer) return;
+      const event: TerminalEvent = parsed.type === 'terminalReady' ? { type: 'ready' }
+        : parsed.type === 'terminalOutput' ? { type: 'output', data: parsed.data }
+        : { type: 'exit', error: parsed.error };
+      if (terminal.peer.readyState === WebSocket.OPEN) terminal.peer.send(JSON.stringify(event));
+      if (parsed.type === 'terminalExit') {
+        terminals.delete(parsed.id);
+        terminal.peer.close();
+      }
+      return;
+    }
     if (parsed.type === 'catalog') {
       catalogs.set(id, parsed.catalog);
       return;
@@ -447,6 +507,9 @@ function register(peer: WebSocket, id: string) {
     }
     for (const pending of authorizations.values()) {
       if (pending.runner === peer) pending.peer.close(4004);
+    }
+    for (const [key, terminal] of terminals) {
+      if (terminal.runner === peer) closeTerminal(key, 4004);
     }
     catalogs.delete(id);
     entry.queued = false;

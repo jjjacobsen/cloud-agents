@@ -61,7 +61,7 @@ Keep Pi types and storage formats inside the runner. The protocol needs agent st
 - Use automatic background compaction. It summarizes older context without deleting history. Keep durable instructions and domain knowledge outside summaries. Show compaction failures rather than leaving a stalled agent marked as running
 - Reopen the store and call `resume()` after restart. Only mark tools safe to replay if repeating them is safe. If an external action such as sending mail was interrupted, check its outcome before trying again. A durable prompt does not guarantee exactly one external action
 - Scheduled and webhook prompts enter the same conversation as manual prompts. The web host keeps pending work until the runner acknowledges durable acceptance. The runner admits one queued prompt at a time so cancellation does not withdraw later prompts. Pi Durable stores the active target and usage baseline, including worker usage, independently of chat compaction
-- A future terminal client can use the same runner API through an authenticated connection. Never open a second writer. A separate maintenance shell in the same VM is not a privacy boundary
+- A future terminal client can use the same runner API through an authenticated connection. Never open a second writer. The admin-only maintenance terminal uses a separate WebSocket and a temporary Pi Env shell as `agent`. Its input and output never enter the shared chat. Closing the socket ends the shell. A separate shell in the same VM is not a privacy boundary
 
 ## Access without accounts
 
