@@ -8,7 +8,9 @@
 .provisioning-capacity { min-height: 2.6em; }
 .provisioning-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); gap: 8px; }
 .provisioning-dialog details .provisioning-sizes { margin-top: 8px; }
-.machine-resize-dialog .provisioning-host-status { min-height: 1.5em; }
+.machine-resize-dialog :is(.provisioning-resources, .provisioning-host-status) { min-block-size: 2lh; }
+.machine-resize-dialog .provisioning-host-status[data-error] { color: var(--error); }
+#resize-machine-title:focus-visible { background: none; }
 .provisioning-dialog summary { cursor: pointer; }
 .provisioning-progress { display: grid; justify-items: start; gap: 12px; }
 [data-section="agents"]:has(> #provisioning[data-focused]) > :is(#no-settings-agents, #editor-switcher, #machine, #agent-editors),
@@ -29,6 +31,7 @@
 .provisioning-warning { padding: 8px; border-radius: 6px; background: var(--error-wash); color: var(--error); }
 .provisioning-actions, .machine-actions, .backup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .provisioning-actions { justify-content: flex-end; }
+#settings-content:has(> [data-section="agents"]:not([hidden])) { overflow-anchor: none; }
 #machine { display: grid; gap: 8px; margin-top: 18px; }
 .machine-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: 6px 12px; margin: 0; }
 .machine-details dt { color: var(--muted); font-size: 13px; }
@@ -38,7 +41,11 @@
 .machine-ssh { display: grid; gap: 6px; min-width: 0; }
 .machine-ssh h4 { margin: 0; font-size: 14px; }
 .machine-ssh code { font-family: var(--mono); overflow-wrap: anywhere; }
-.machine-status.save-status { display: block; min-height: 1.5em; }
+.machine-status.save-status { display: block; min-block-size: 1lh; }
+.machine-actions button, .machine-resize-dialog button { min-height: 44px; justify-content: center; border: 1px solid transparent; }
+@media (max-width: 540px) {
+  .machine-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }
+}
 :is(.machine-delete, .backup-delete).secondary:not(:disabled) { color: var(--error); }
 :is(.machine-delete, .backup-delete).secondary:is(:hover, :focus-visible):not(:disabled) { background: var(--error-wash); }
 #machine dialog strong { overflow-wrap: anywhere; }

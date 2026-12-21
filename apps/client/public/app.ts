@@ -900,6 +900,18 @@ function setSettingsInstructions(form: HTMLFormElement, value: string) {
   instructions.defaultValue = instructions.value;
 }
 
+// Model and workspace fields can appear above the VM when a stopped runner reconnects.
+let editorHeight = 0;
+new ResizeObserver(([entry]) => {
+  const height = entry.contentRect.height;
+  const growth = height - editorHeight;
+  if (editorHeight && growth > 0 && settingsContent.scrollTop > 0 &&
+      machine.getBoundingClientRect().top - growth < settingsContent.getBoundingClientRect().bottom) {
+    settingsContent.scrollTop += growth;
+  }
+  editorHeight = height;
+}).observe(agentEditors);
+
 function showEditor(fromRoute = false) {
   const url = new URL(location.href);
   const requested = url.searchParams.get('agent');
@@ -911,6 +923,10 @@ function showEditor(fromRoute = false) {
   if (id !== requested) {
     url.searchParams.set('agent', id);
     history.replaceState(null, '', url);
+  }
+  if (agentEditors.getAttribute('data-agent') !== id) {
+    agentEditors.setAttribute('data-agent', id);
+    editorHeight = 0;
   }
   setupMachine(machine, id);
   let existing = false;
@@ -1028,7 +1044,7 @@ function showPreview(form: HTMLFormElement) {
 async function loadSettings(device: Device) {
   loadingSettings = true;
   settingsStatus.removeAttribute('data-error');
-  settingsStatus.textContent = 'Loading settings…';
+  if (!settings) settingsStatus.textContent = 'Loading settings…';
   try {
     const next = await api<Settings>('/api/settings');
     if (currentDevice !== device) return;
@@ -1039,11 +1055,14 @@ async function loadSettings(device: Device) {
       globalForm.querySelector('.save-status')!.textContent = '';
       globalForm.hidden = false;
     }
+    if (!settings || settings.agents.length !== next.agents.length || next.agents.some(({ id, name }, i) =>
+      id !== settings!.agents[i].id || name !== settings!.agents[i].name)) {
+      editorSelect.replaceChildren(...next.agents.map(agent => new Option(agent.name, agent.id, false, agent.id === requested)));
+      editorSwitcher.hidden = !next.agents.length;
+      noSettingsAgents.hidden = Boolean(next.agents.length);
+      refreshSelect(editorSelect);
+    }
     settings = next;
-    editorSelect.replaceChildren(...next.agents.map(agent => new Option(agent.name, agent.id, false, agent.id === requested)));
-    editorSwitcher.hidden = !next.agents.length;
-    noSettingsAgents.hidden = Boolean(next.agents.length);
-    refreshSelect(editorSelect);
     if (settingsSection === 'agents' && next.agents.length) showEditor();
     settingsStatus.textContent = '';
   } catch (error) {

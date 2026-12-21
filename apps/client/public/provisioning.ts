@@ -391,6 +391,21 @@ function mountProvisioning() {
 }
 
 type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'resize' | 'duplicate' | 'delete' | 'attach-android' | 'detach-android';
+type MachineCommand = {
+  action: Exclude<MachineAction, 'duplicate'>;
+  phase: 'sending' | 'accepted' | 'checking';
+  sizes?: Sizes;
+};
+const machineProgress: Record<string, string> = {
+  backup: 'Backing up…', delete: 'Deleting VM…', update: 'Updating VM…', upgrade: 'Upgrading VM…', restore: 'Restoring VM…',
+  'attach-android': 'Attaching Android device…', 'detach-android': 'Detaching Android device…',
+};
+const machineResult: Partial<Record<MachineAction, { status: Machine['status']; label: string }>> = {
+  start: { status: 'running', label: 'VM started' },
+  stop: { status: 'stopped', label: 'VM stopped' },
+  restart: { status: 'running', label: 'VM restarted' },
+  resize: { status: 'stopped', label: 'Resources saved' },
+};
 type Machine = Sizes & {
   host: string;
   arch?: string;
@@ -417,7 +432,7 @@ function mountMachine(section: HTMLElement) {
     <h3 id="machine-title">Virtual machine</h3>
     <dl class="machine-details">
       <div><dt>Host</dt><dd data-host></dd></div>
-      <div><dt>VM</dt><dd data-vm></dd></div>
+      <div><dt>VM</dt><dd data-vm aria-live="polite"></dd></div>
       <div><dt>Runner</dt><dd data-runner></dd></div>
     </dl>
     <p class="provisioning-resources"></p>
@@ -426,11 +441,11 @@ function mountMachine(section: HTMLElement) {
       <button type="button" class="secondary" value="stop">Stop</button>
       <button type="button" class="secondary" value="restart">Restart</button>
       <button type="button" class="secondary" value="backup" aria-describedby="backup-machine-note">Back up</button>
-      <button type="button" class="secondary" value="resize" aria-haspopup="dialog">Edit resources</button>
+      <button type="button" class="secondary" value="resize" aria-haspopup="dialog">Resize</button>
       <button type="button" class="secondary" value="duplicate" aria-haspopup="dialog">Duplicate</button>
       <button type="button" class="secondary machine-delete" value="delete">Delete</button>
     </div>
-    <p class="provisioning-resources"><span id="backup-machine-note" hidden>A running VM stops and restarts automatically during backup. </span><a href="/settings/backups">View backups</a></p>
+    <p class="provisioning-resources"><span id="backup-machine-note">Backup stops and restarts a running VM. </span><a href="/settings/backups">View backups</a></p>
     <p class="machine-status save-status" role="status"></p>
     <div class="machine-android" hidden>
       <p id="machine-android-status" class="provisioning-resources" role="status"></p>
@@ -443,12 +458,12 @@ function mountMachine(section: HTMLElement) {
     </section>
     <dialog class="provisioning-dialog machine-resize-dialog" aria-labelledby="resize-machine-title">
       <form class="settings-card">
-        <h3 id="resize-machine-title">Edit resources</h3>
+        <h3 id="resize-machine-title" tabindex="-1" autofocus>Resize VM</h3>
         <p class="provisioning-resources"></p>
         ${sizeInputs}
         <p class="provisioning-host-status" role="status"></p>
         <div class="provisioning-actions">
-          <button type="button" class="secondary">Cancel</button>
+          <button type="button" class="secondary">Close</button>
           <button type="submit" disabled>Save</button>
         </div>
       </form>
@@ -487,7 +502,6 @@ function mountMachine(section: HTMLElement) {
   const ssh = section.querySelector<HTMLElement>('.machine-ssh')!;
   const command = ssh.querySelector('code')!;
   setupCopy(ssh.querySelector('button')!, () => command.textContent);
-  const backupNote = section.querySelector<HTMLElement>('#backup-machine-note')!;
   const resizeDialog = section.querySelector<HTMLDialogElement>('.machine-resize-dialog')!;
   const resizeForm = resizeDialog.querySelector('form')!;
   const resizeFields = [...resizeForm.querySelectorAll<HTMLInputElement>('input')];
@@ -504,13 +518,14 @@ function mountMachine(section: HTMLElement) {
   const confirmation = form.querySelector('input')!;
   const cancel = form.querySelector<HTMLButtonElement>('button[type="button"]')!;
   const remove = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  const posting = new Map<string, MachineAction>();
+  const commands = new Map<string, MachineCommand>();
   let id = '';
   let machine: Machine | undefined;
   let request: AbortController | undefined;
   let timer: number | undefined;
   let loadError = '';
   let commandError = '';
+  let completed = '';
 
   const path = () => '/api/machine/' + encodeURIComponent(id);
   const visible = () => Boolean(id) && location.pathname === '/settings/agents' && !section.closest('[hidden]') && !history.state?.provisioning;
@@ -518,37 +533,46 @@ function mountMachine(section: HTMLElement) {
   const label = (value: string) => value[0].toUpperCase() + value.slice(1);
 
   function can(action: MachineAction) {
-    if (!machine || machine.action || posting.has(id) || working()) return false;
+    if (!machine || loadError || machine.action || commands.has(id) || working()) return false;
     const android = machine.android;
     if (action === 'attach-android') return Boolean(android && !android.assigned) && machine.status === 'running' &&
       (machine.runner === 'idle' || machine.runner === 'finished');
     if (action === 'detach-android') return android?.assigned === id;
-    if (action === 'delete' && android?.assigned === id) return false;
-    if (action === 'backup') return machine.status === 'stopped' ||
+    const stopped = machine.status === 'stopped' && machine.runner === 'offline';
+    if (action === 'delete') return stopped && android?.assigned !== id;
+    if (action === 'start') return stopped;
+    if (action === 'backup') return stopped ||
       (machine.status === 'running' && (machine.runner === 'idle' || machine.runner === 'finished'));
-    if (action === 'resize' || action === 'duplicate') return machine.status === 'stopped' && machine.runner === 'offline' && Boolean(machine.capacity);
-    return machine.status === (action === 'start' || action === 'delete' ? 'stopped' : 'running');
+    if (action === 'resize' || action === 'duplicate') return stopped && Boolean(machine.capacity);
+    return machine.status === 'running';
   }
 
   function updateResize() {
     if (!resizeDialog.open) return;
-    if (!can('resize')) {
-      resizeDialog.close();
-      return;
-    }
     const current = machine!;
-    const capacity = current.capacity!;
-    const limits = [capacity.cpus, capacity.availableMemory, current.disk + capacity.availableDisk];
-    resizeFields.forEach((field, index) => {
-      const { name, max } = sizing[index];
-      field.max = String(Math.min(max, Math.floor(Math.max(current[name], limits[index]))));
-    });
-    const disk = resizeFields[2];
-    disk.min = String(Math.max(sizing[2].min, current.disk));
+    const capacity = current.capacity;
+    if (capacity) {
+      const limits = [capacity.cpus, capacity.availableMemory, current.disk + capacity.availableDisk];
+      resizeFields.forEach((field, index) => {
+        const { name, max } = sizing[index];
+        field.max = String(Math.min(max, Math.floor(Math.max(current[name], limits[index]))));
+      });
+      resizeFields[2].min = String(Math.max(sizing[2].min, current.disk));
+      text(resizeResources, hostResources(capacity));
+    }
+    const pending = commands.get(id);
+    const available = can('resize');
+    for (const field of resizeFields) field.readOnly = Boolean(pending);
     const fits = resizeFields.every(field => field.validity.valid);
-    text(resizeResources, hostResources(capacity));
-    text(resizeGuide, disk.validity.rangeUnderflow ? 'Disk size cannot decrease' : !fits ? 'Check the CPU, RAM and disk sizes' : '');
-    save.disabled = !fits || resizeFields.every((field, index) => field.valueAsNumber === current[sizing[index].name]);
+    const error = loadError || (!pending && commandError);
+    text(resizeGuide, error || (pending ? pending.phase === 'checking' ? 'Checking resize status…' : 'Resizing VM…'
+      : current.status === 'host-offline' ? 'Host offline' : current.busy ? 'Host is busy'
+      : current.status !== 'stopped' ? 'Stop the VM before resizing'
+      : current.runner !== 'offline' ? 'Waiting for runner to disconnect…'
+      : !available ? 'Resize unavailable' : resizeFields[2].validity.rangeUnderflow ? 'Disk size cannot decrease'
+      : !fits ? 'Check the CPU, RAM and disk sizes' : ''));
+    resizeGuide.toggleAttribute('data-error', Boolean(error));
+    save.disabled = !available || !fits || resizeFields.every((field, index) => field.valueAsNumber === current[sizing[index].name]);
   }
 
   function closeDialogs() {
@@ -558,16 +582,17 @@ function mountMachine(section: HTMLElement) {
   }
 
   function updateControls() {
-    const pending = posting.get(id);
-    const action = pending ?? machine?.action;
-    const error = !pending && (loadError || commandError || machine?.error);
-    text(status, error || (action === 'backup' ? 'Backing up…' : action === 'resize' ? 'Resizing VM…'
-      : action === 'attach-android' ? 'Attaching Android device…' : action === 'detach-android' ? 'Detaching Android device…'
-      : action ? `In progress: ${action}` : !machine ? 'Checking machine…' : machine.busy ? 'Host is busy' : working() ? 'Agent is working'
-      : machine.status === 'running' && machine.runner === 'offline' ? 'Runner offline. Work may still be in progress'
-      : machine.backupComplete ? 'Backup complete' : ''));
+    const action = commands.get(id)?.action ?? machine?.action;
+    const transition = action === 'start' ? 'Starting…' : action === 'stop' ? 'Stopping…'
+      : action === 'restart' ? 'Restarting…' : action === 'resize' ? 'Resizing…' : '';
+    text(vm, transition || (machine ? label(machine.status === 'host-offline' ? 'unknown' : machine.status) : '—'));
+    const error = loadError || (!action && (commandError || machine?.error));
+    text(status, error || (transition ? '' : action ? machineProgress[action] ?? 'VM action in progress…'
+      : !machine ? 'Checking VM status…' : machine.busy ? 'Host is busy' : working() ? 'Agent is working'
+      : machine.status === 'running' && machine.runner === 'offline' ? 'Waiting for runner…'
+      : machine.status === 'stopped' && machine.runner !== 'offline' ? 'Waiting for runner to disconnect…'
+      : completed || (machine.backupComplete ? 'Backup complete' : '')));
     status.toggleAttribute('data-error', Boolean(error));
-    if (machine && action !== 'backup') backupNote.hidden = machine.status !== 'running';
     const android = machine?.android;
     const assigned = android?.assigned === id;
     const assignment = assigned ? 'Assigned to this agent' : android?.assigned ? 'Assigned to another agent' : 'Not assigned';
@@ -594,8 +619,8 @@ function mountMachine(section: HTMLElement) {
     ssh.hidden = !info?.host;
     text(ssh.querySelector('strong')!, info?.host ?? '');
     text(host, info?.status === 'host-offline' ? `${info.host} (offline)` : info?.host || '—');
-    text(vm, info ? label(info.status === 'host-offline' ? 'unknown' : info.status) : '—');
-    text(runner, info?.runner === 'running' ? 'Working' : info ? label(info.runner) : '—');
+    text(runner, !info ? '—' : info.runner === 'running' ? 'Working'
+      : info.runner === 'finished' ? 'Idle' : label(info.runner));
     text(resources, info?.cpus ? `${info.arch ? info.arch + ' · ' : ''}CPU: ${info.cpus} · RAM: ${size.format(info.memory)} GiB · Disk: ${size.format(info.disk)} GiB` : '—');
   }
 
@@ -612,7 +637,7 @@ function mountMachine(section: HTMLElement) {
       return;
     }
     window.clearTimeout(timer);
-    if (request || posting.has(id)) return;
+    if (request || commands.get(id)?.phase === 'sending') return;
     const controller = request = new AbortController();
     const { signal } = controller;
     try {
@@ -626,18 +651,40 @@ function mountMachine(section: HTMLElement) {
       const info: Machine = await response.json();
       if (signal.aborted || !visible()) return;
       loadError = '';
+      if (info.action || info.status !== machine?.status) completed = '';
+      const pending = commands.get(id);
+      let resized = false;
+      if (pending) {
+        if (info.action === pending.action) pending.phase = 'accepted';
+        else {
+          commands.delete(id);
+          // The host publishes verified inventory before reporting success.
+          const { action, sizes } = pending;
+          const result = machineResult[action];
+          if (pending.phase === 'checking') commandError = 'Could not confirm the request. Check VM status before trying again';
+          else if (info.error) commandError = info.error;
+          else if (result && !info.action) {
+            if (info.status !== result.status || (sizes && sizing.some(({ name }) => info[name] !== sizes[name]))) {
+              commandError = 'Could not confirm the VM change';
+            } else {
+              completed = result.label;
+              resized = action === 'resize';
+            }
+          }
+        }
+      }
       machine = info;
       showMachine(info);
       updateControls();
+      if (resized) resizeDialog.close();
     } catch {
       if (signal.aborted || !visible()) return;
-      loadError = 'Could not load machine status';
-      machine = undefined;
+      loadError = 'Could not load VM status';
       updateControls();
     } finally {
       if (request === controller) {
         request = undefined;
-        if (visible()) timer = window.setTimeout(refresh, 2_000);
+        if (visible()) timer = window.setTimeout(refresh, commands.has(id) || machine?.action ? 750 : 2_000);
       }
     }
   }
@@ -649,13 +696,14 @@ function mountMachine(section: HTMLElement) {
     if (action === 'attach-android' && !confirm('Attach the Android device? This installs the matching agent-device CLI via mise in the VM. Anyone who uses this agent can access the emulator, including its existing app data.')) return;
     if (action === 'detach-android' && !confirm('Detach the Android device? This does not erase emulator data.')) return;
     const target = id;
+    const sizes = action === 'resize' ? readSizes(resizeFields) : undefined;
     const body = action === 'delete' ? { action, confirmation: confirmation.value }
-      : action === 'resize' ? { action, ...readSizes(resizeFields) }
-      : action === 'attach-android' ? { action, confirmation: true } : { action };
-    posting.set(target, action);
-    loadError = commandError = '';
+      : action === 'attach-android' ? { action, confirmation: true } : { action, ...sizes };
+    const pending: MachineCommand = { action, phase: 'sending', sizes };
+    commands.set(target, pending);
+    commandError = completed = '';
     stopRefresh();
-    closeDialogs();
+    if (action !== 'resize') closeDialogs();
     updateControls();
     let error = '';
     try {
@@ -665,16 +713,17 @@ function mountMachine(section: HTMLElement) {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeout),
       });
-      if (response.status !== 202) error = (await response.json()).error;
+      if (response.status === 202) pending.phase = 'accepted';
+      else {
+        error = (await response.json()).error;
+        commands.delete(target);
+      }
     } catch {
-      error = action === 'resize' ? 'Could not resize VM'
-        : action === 'attach-android' ? 'Could not attach Android device' : action === 'detach-android' ? 'Could not detach Android device'
-        : `Could not ${action === 'backup' ? 'back up' : action} agent`;
+      // The server may have accepted the request before the connection failed.
+      pending.phase = 'checking';
     }
-    posting.delete(target);
     if (target !== id) return;
     commandError = error;
-    machine = undefined;
     updateControls();
     void refresh();
   }
@@ -683,6 +732,7 @@ function mountMachine(section: HTMLElement) {
     const action = button.value as MachineAction;
     if (!visible() || !can(action)) return;
     if (action === 'resize') {
+      commandError = '';
       resizeFields.forEach((field, index) => { field.value = String(machine![sizing[index].name]); });
       resizeDialog.showModal();
       updateResize();
@@ -696,7 +746,10 @@ function mountMachine(section: HTMLElement) {
       updateControls();
     } else void send(action);
   });
-  resizeForm.addEventListener('input', updateResize);
+  resizeForm.addEventListener('input', () => {
+    commandError = '';
+    updateControls();
+  });
   resizeForm.querySelector('button[type="button"]')!.addEventListener('click', () => resizeDialog.close());
   resizeForm.addEventListener('submit', event => {
     event.preventDefault();
@@ -728,7 +781,7 @@ function mountMachine(section: HTMLElement) {
       command.textContent = `ssh -o ClearAllForwardings=yes -F "\${LIMA_HOME:-$HOME/.lima}/${id}/ssh.config" lima-${id}`;
       section.hidden = !id;
       machine = undefined;
-      loadError = commandError = '';
+      loadError = commandError = completed = '';
       showMachine();
       updateControls();
     }
