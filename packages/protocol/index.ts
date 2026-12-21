@@ -64,7 +64,7 @@ export type WorkspaceInfo = {
   github: GitHubInfo;
   directory: string; name: string; email: string; publicKey: string; remote: string; occupied: boolean;
 };
-export type Agent = { id: string; slug: string; name: string; status: View['status'] | 'offline' };
+export type Agent = { id: string; slug: string; name: string; status: View['status'] | 'offline'; finishedRunId?: string };
 
 export type Settings = {
   system: string;

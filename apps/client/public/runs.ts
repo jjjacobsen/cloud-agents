@@ -72,7 +72,8 @@ export function renderRun(group: Element, run?: RunStats): void {
   }
   const elapsed = duration(Math.max(0, run.ended - run.started));
   const tokens = number(run.input + run.output + run.cacheRead + run.cacheWrite);
-  const summary = `Run ${run.status} · ${elapsed} · ${tokens} total tokens`;
+  const status = run.status[0].toUpperCase() + run.status.slice(1);
+  const summary = `${status} · ${elapsed} · ${tokens} tokens`;
   if (!receipt) {
     receipt = document.createElement('article');
     receipt.className = 'message tool run-result';

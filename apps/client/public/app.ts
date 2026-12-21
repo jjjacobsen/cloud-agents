@@ -520,6 +520,7 @@ function renderView(next: View) {
   if (commandsChanged) refreshCommands();
   updateSend();
   if (atBottom) scroll.scrollToBottom();
+  markFinishedRead();
 }
 
 function connect(path: string, receive: (data: string, socket: WebSocket) => void, disconnected: (code: number) => void) {
@@ -705,6 +706,30 @@ function selectAgent(agent: Agent | undefined) {
   }
 }
 
+function readRunPrefix() {
+  return `cloud-agents-read-run:${currentDevice!.id}:`;
+}
+
+function renderSidebar() {
+  const entries = !currentDevice || listState ? agents : agents.map<Agent>(agent =>
+    agent.status === 'finished' && (!agent.finishedRunId || localStorage.getItem(readRunPrefix() + agent.id) === agent.finishedRunId)
+      ? { ...agent, status: 'idle' } : agent);
+  agentSidebar.render(currentDevice?.id, entries, selected?.id, listState);
+}
+
+function markFinishedRead() {
+  if (!currentDevice || !selected?.finishedRunId || conversation.hidden || document.visibilityState !== 'visible' ||
+      !document.hasFocus() || live?.readyState !== WebSocket.OPEN) return;
+  const { id, finishedRunId } = selected;
+  const key = readRunPrefix() + id;
+  // The directory and conversation use separate sockets. Wait until the receipt is rendered.
+  if (localStorage.getItem(key) === finishedRunId ||
+      !view?.messages.some(row => row.run?.id === finishedRunId && row.run.status === 'finished')) return;
+  localStorage.setItem(key, finishedRunId);
+  renderSidebar();
+  return true;
+}
+
 function syncAgents(navigate = false) {
   if (voice.agentId && !agents.some(agent => agent.id === voice.agentId)) voice.cancel();
   const current = agents.find(agent => agent.id === selected?.id);
@@ -719,7 +744,7 @@ function syncAgents(navigate = false) {
     if (location.pathname !== path) history.replaceState(null, '', path);
   }
   settingsBack.href = next ? agentPath(next) : '/';
-  agentSidebar.render(currentDevice?.id, agents, selected?.id, listState);
+  if (!markFinishedRead()) renderSidebar();
 }
 
 function syncRoute() {
@@ -1287,6 +1312,11 @@ setupCopy(copyInvite, () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopTyping();
+  else markFinishedRead();
+});
+window.addEventListener('focus', markFinishedRead);
+window.addEventListener('storage', event => {
+  if (currentDevice && event.storageArea === localStorage && (event.key === null || event.key.startsWith(readRunPrefix()))) renderSidebar();
 });
 prompt.addEventListener('input', () => {
   updateTyping();

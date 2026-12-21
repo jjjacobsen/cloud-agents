@@ -377,9 +377,9 @@ function register(peer: WebSocket, id: string) {
       if (target.agent === id && client.readyState === WebSocket.OPEN) client.send(message);
     }
   }
-  function setStatus(status: Agent['status'], completed?: string) {
-    if (!completed && entry.info.status === status) return;
-    entry.info.status = status;
+  function setStatus(status: Agent['status'], completed?: string, finishedRunId?: string) {
+    if (!completed && entry.info.status === status && entry.info.finishedRunId === finishedRunId) return;
+    Object.assign(entry.info, { status, finishedRunId });
     publishAgents(completed);
   }
   peer.on('message', data => {
@@ -436,7 +436,7 @@ function register(peer: WebSocket, id: string) {
         entry.completed = receipt.id;
       }
       entry.latest = message;
-      setStatus(parsed.view.status, completed);
+      setStatus(parsed.view.status, completed, parsed.view.status === 'finished' && receipt?.status === 'finished' ? receipt.id : undefined);
     }
     broadcast(message);
   });
