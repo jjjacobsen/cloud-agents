@@ -20,4 +20,6 @@ guest sudo -n mkdir -p /opt/cloud-agents
 pack_runner |
   guest sudo -n tar --no-same-owner -xf - -C /opt/cloud-agents
 guest sudo -n bash /opt/cloud-agents/images/base/provision.sh
-enable_link "$vm"
+register_link "$vm"
+limactl autostart enable "$vm"
+bash ops/allow-sudo.sh "$vm"

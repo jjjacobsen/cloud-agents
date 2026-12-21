@@ -19,6 +19,8 @@ let available: boolean | undefined;
 let download: Promise<void> | undefined;
 let loading: Promise<VoiceModel> | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
+let busy = false;
+const waiting = new Set<() => void>();
 
 function hasVoiceTools() {
   try {
@@ -178,34 +180,71 @@ export async function prepareVoice() {
   }
 }
 
-export async function transcribe(audio: Buffer, signal: AbortSignal, rate?: number): Promise<string> {
+async function voiceTurn<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
-  if (voiceState() !== 'ready') throw new Error('Voice is not ready');
-  if (!audio.length) throw new Error('Audio is empty');
-  if (rate && (audio.length % 4 || audio.length > 46 * rate * 4)) throw new Error('Invalid voice clip');
-  const pcm = await decode(audio, signal, rate);
+  if (busy) {
+    await new Promise<void>((resolve, reject) => {
+      const next = () => {
+        signal.removeEventListener('abort', cancel);
+        resolve();
+      };
+      const cancel = () => {
+        waiting.delete(next);
+        reject(signal.reason);
+      };
+      waiting.add(next);
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+  } else {
+    busy = true;
+  }
+  try {
+    signal.throwIfAborted();
+    return await run();
+  } finally {
+    const next = waiting.values().next().value;
+    if (next) {
+      waiting.delete(next);
+      next();
+    } else {
+      busy = false;
+    }
+  }
+}
+
+async function transcribeChunk(chunk: Float32Array, signal: AbortSignal) {
   signal.throwIfAborted();
   const model = await prepareVoice();
   clearTimeout(idle);
   idle = undefined;
   try {
     signal.throwIfAborted();
-    using session = model.createSession();
-    const parts: string[] = [];
-    for (const chunk of rate ? [pcm] : splitAtPauses(pcm)) {
+    const result = await model.transcribe(chunk, { language: 'en', timestamps: 'none', signal }).catch(() => {
+      // Native errors can include a partial transcript.
       signal.throwIfAborted();
-      const result = await session.run(chunk, { language: 'en', timestamps: 'none', signal }).catch(() => {
-        // Native errors can include a partial transcript.
-        signal.throwIfAborted();
-        throw new Error('Voice transcription failed');
-      });
-      signal.throwIfAborted();
-      if (result.aborted || result.truncated) throw new Error('Voice transcription did not finish');
-      const text = result.text.trim();
-      if (text) parts.push(text);
-    }
-    return parts.join(' ');
+      throw new Error('Voice transcription failed');
+    });
+    signal.throwIfAborted();
+    if (result.aborted || result.truncated) throw new Error('Voice transcription did not finish');
+    return result.text.trim();
   } finally {
     releaseLater(model);
   }
+}
+
+export async function transcribe(audio: Buffer, signal: AbortSignal, rate?: number): Promise<string> {
+  signal.throwIfAborted();
+  if (voiceState() !== 'ready') throw new Error('Voice is not ready');
+  if (!audio.length) throw new Error('Audio is empty');
+  if (rate && (audio.length % 4 || audio.length > 46 * rate * 4)) throw new Error('Invalid voice clip');
+  if (rate) return voiceTurn(signal, async () => transcribeChunk(await decode(audio, signal, rate), signal));
+
+  const pcm = await voiceTurn(signal, () => decode(audio, signal));
+  const parts: string[] = [];
+  // Give already queued requests a turn between chunks of a long recording.
+  for (const chunk of splitAtPauses(pcm)) {
+    const text = await voiceTurn(signal, () => transcribeChunk(chunk, signal));
+    if (text) parts.push(text);
+  }
+  return parts.join(' ');
 }

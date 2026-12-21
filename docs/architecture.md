@@ -26,7 +26,7 @@ Mac host
             └── Workspace, shell, Git and file tools
 ```
 
-Code Mode runs JavaScript in QuickJS under the tool account. Main agents and temporary workers share the tool account's permissions. By default it cannot access the runner account. Enabling passwordless sudo makes the entire VM, including runner credentials, available to every agent user and worker. Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. Lima manages the guest on macOS. The runner uses Linux services, not a macOS API
+Code Mode runs JavaScript in QuickJS under the tool account. Main agents and temporary workers share the tool account's permissions. Managed VMs grant passwordless sudo by default. Every agent user and worker can access the entire VM, including runner credentials. Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. Lima manages the guest on macOS. The runner uses Linux services, not a macOS API
 
 ## First milestone
 
@@ -75,7 +75,7 @@ Each installation has its own trust records. No central login, organization dire
 2. Pair a browser by QR code or link. Exchange the invitation for a revocable device credential. Grant access to specific agents, not the whole installation. Keep administration separate from chat. Revocation must close active subscriptions too
 3. Check grants on every history request, subscription, and command. Keep provider keys and tool credentials inside the VM. Never send raw credentials to browsers. Treat prompts, replies, tool output, and audio as sensitive. Keep them out of application logs
 
-For GitHub CLI, the admin browser returns a one-time app registration code through the web client. The runner exchanges it with GitHub and keeps the app key private. Only the short-lived installation token for the bound repository is available to the tool account. The VM does not need an inbound webhook or a public callback address
+For GitHub CLI, the admin browser returns a one-time app registration code through the web client. The runner exchanges it with GitHub and keeps the app key private. The CLI uses a short-lived installation token for the bound repository. VM administrators can also read the app key. The VM does not need an inbound webhook or a public callback address
 
 **Sharing an agent shares its history and the authority of its tools.** A VM separates agents, not people using the same agent. Give a shared agent only the permissions every participant should have
 

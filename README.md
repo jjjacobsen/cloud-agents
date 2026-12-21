@@ -57,6 +57,8 @@ On the browser device, keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` 
 
 If no admin device is paired, run `mise exec -- node ~/.local/share/cloud-agents-client/current/apps/client/auth.ts bootstrap` from the checkout on the web host as the service user. Keep the code private. Enter it with a device name in the browser within 10 minutes. This first device is an administrator
 
+**Grant access only to people you trust with the entire VM.** Managed agents have passwordless sudo and can read all credentials in their VM
+
 Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Select **Edit access** to change a member's agents without pairing again. Clearing every agent keeps the device paired. Administrators always have access to all agents. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
 
 Never expose port 4310. It accepts trusted runner connections without authentication. Keep the web host and runner tunnels private
@@ -65,7 +67,7 @@ Never expose port 4310. It accepts trusted runner connections without authentica
 
 Install FFmpeg on the web host. In **Settings → Voice**, an administrator downloads the English Parakeet model once. Use HTTPS or localhost for microphone access. The microphone and optional keyboard shortcut apply only to this browser
 
-Select the microphone to record for up to an hour (64 MiB maximum). The browser sends audio to the web host for in-memory transcription while you record. If background processing is unavailable it sends the recording after you stop. Keep the page open. **Stop recording** inserts the complete transcript at the cursor. **Send** during recording transcribes and sends the whole draft to the original agent. **Discard** cancels both actions. The web host does not save recordings
+Select the microphone to record for up to an hour (64 MiB maximum). The browser sends audio to the web host for in-memory transcription while you record. Multiple devices can record at once. Their clips take turns on the same model. If background processing is unavailable it sends the recording after you stop. Keep the page open. **Stop recording** inserts the complete transcript at the cursor. **Send** during recording transcribes and sends the whole draft to the original agent. **Discard** cancels both actions. The web host does not save recordings
 
 ## Notifications
 

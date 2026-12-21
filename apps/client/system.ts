@@ -9,7 +9,8 @@ import { machineRecord, provisionJobs, settings } from './settings.ts';
 
 export function systemStatus() {
   const current = hostInventory();
-  const names = new Map(settings().agents.map(agent => [agent.id, agent.name]));
+  const { agents: configuredAgents, system } = settings();
+  const names = new Map(configuredAgents.map(agent => [agent.id, agent.name]));
   const owners = new Map([...names.keys()].map(id => [id, machineRecord(id)?.host]));
   const ids = new Set(current.keys());
   for (const host of owners.values()) if (host) ids.add(host);
@@ -23,7 +24,7 @@ export function systemStatus() {
     });
     return { id, online: Boolean(inventory), revision: inventory?.revision ?? 'unknown', agents };
   });
-  return { web: revision, hosts };
+  return { web: revision, hosts, system };
 }
 
 type Runner = (id: string) => string | undefined;

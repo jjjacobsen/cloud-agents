@@ -1,6 +1,6 @@
 type Agent = { id: string; name: string; revision: string; status: string };
 type Host = { id: string; revision: string; online: boolean; agents: Agent[] };
-type SystemStatus = { web: string; hosts: Host[] };
+type SystemStatus = { web: string; hosts: Host[]; system: string };
 
 let refreshSystem: (() => Promise<void>) | undefined;
 
@@ -32,6 +32,8 @@ function mountSystem() {
   const table = panel.querySelector('table')!;
   const rows = table.tBodies[0];
   const message = panel.querySelector('[role="status"]')!;
+  const instructions = panel.querySelector<HTMLElement>('#system-instructions')!;
+  const text = instructions.querySelector('p')!;
   const visible = () => !panel.closest('[hidden]') && !document.hidden;
   let timer: number | undefined;
   let refreshing = false;
@@ -44,27 +46,31 @@ function mountSystem() {
     try {
       const response = await fetch('/api/system', { signal: AbortSignal.timeout(10_000) });
       if (!response.ok) throw new Error();
-      const data: SystemStatus = await response.json();
+      const { web, hosts, system }: SystemStatus = await response.json();
       if (!visible()) return;
-      const key = JSON.stringify(data);
+      const key = JSON.stringify([web, hosts]);
       if (key !== previous) {
         const status = (state: string, revision: string) => {
           const label = state[0].toUpperCase() + state.slice(1);
-          if (revision === 'unknown' || data.web === 'unknown' || revision === data.web) return label;
+          if (revision === 'unknown' || web === 'unknown' || revision === web) return label;
           return `${label} · ${state === 'stopped' ? 'Update pending' : 'Revision mismatch'}`;
         };
-        rows.replaceChildren(componentRow('Web app', data.web, 'Online'), ...data.hosts.flatMap(host => [
+        rows.replaceChildren(componentRow('Web app', web, 'Online'), ...hosts.flatMap(host => [
           componentRow(`Host: ${host.id}`, host.revision, status(host.online ? 'online' : 'offline', host.revision)),
           ...host.agents.map(agent => componentRow(agent.name, agent.revision, status(agent.status, agent.revision), true)),
         ]));
         previous = key;
       }
-      message.removeAttribute('data-error');
-      message.textContent = '';
-      table.hidden = false;
+      if (text.textContent !== system) text.textContent = system;
+      if (instructions.hidden) instructions.hidden = false;
+      if (table.hidden) {
+        message.removeAttribute('data-error');
+        message.textContent = '';
+        table.hidden = false;
+      }
     } catch {
       if (!visible()) return;
-      table.hidden = true;
+      if (!table.hidden) table.hidden = true;
       if (!message.hasAttribute('data-error')) {
         message.setAttribute('data-error', '');
         message.textContent = 'Could not load system status';

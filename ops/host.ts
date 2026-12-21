@@ -29,6 +29,7 @@ const linkPrefix = 'local.cloud-agents.link.';
 const createScript = fileURLToPath(new URL('./create-vm.sh', import.meta.url));
 const duplicateScript = fileURLToPath(new URL('./duplicate-vm.sh', import.meta.url));
 const enableScript = fileURLToPath(new URL('./enable-mac.sh', import.meta.url));
+const sudoScript = fileURLToPath(new URL('./allow-sudo.sh', import.meta.url));
 const updateScript = fileURLToPath(new URL('./update-vm.sh', import.meta.url));
 const env = { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH}` };
 const exec = promisify(execFile);
@@ -269,7 +270,8 @@ async function start(id: string) {
   }
   await step('Could not enable VM automatic startup', 'limactl', 'autostart', 'enable', '--tty=false', id);
   await step('Could not enable the VM tunnel', '/bin/launchctl', 'enable', linkService(id));
-  await step('Could not start the VM tunnel', '/bin/launchctl', 'bootstrap', domain, linkPlist(id));
+  // Always replace legacy tunnels before granting access, including on restored disks.
+  await step('Could not start the scoped VM tunnel and enable sudo', '/bin/bash', sudoScript, id);
 }
 
 async function backup(id: string, requestId: string, status: 'running' | 'stopped') {

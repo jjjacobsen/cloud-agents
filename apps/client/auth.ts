@@ -148,8 +148,6 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
 
 const slug = /^(?=[a-z0-9-]{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-let transcribing = false;
-
 async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: Device | undefined) {
   if (!device) return fail(res, 401, 'Pair this device first');
   if (req.url === '/api/voice' && req.method === 'GET') return json(res, 200, { state: voiceState() });
@@ -176,11 +174,11 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
     return fail(res, 415, 'Unsupported audio format');
   }
   if (voiceState() !== 'ready') return fail(res, 503, 'Set up the model in Settings → Voice');
-  if (transcribing) return fail(res, 409, 'Another recording is being transcribed');
   const controller = new AbortController();
-  res.once('close', () => controller.abort());
+  const { signal } = controller;
+  const disconnect = () => controller.abort();
+  res.once('close', disconnect);
   let keepAlive: ReturnType<typeof setInterval> | undefined;
-  transcribing = true;
   try {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -192,21 +190,25 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
       }
       chunks.push(chunk);
     }
+    signal.throwIfAborted();
     if (!identify(req)) return fail(res, 401, 'Pair this device first');
-    // Keep long transcriptions open without returning any partial transcript.
+    const audio = Buffer.concat(chunks, size);
+    chunks.length = 0;
+    // Keep queued and active transcriptions open without returning partial text.
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     keepAlive = setInterval(() => res.write('\n'), 30_000);
-    const text = await transcribe(Buffer.concat(chunks), controller.signal, rate);
+    const text = await transcribe(audio, signal, rate);
+    signal.throwIfAborted();
     res.end(JSON.stringify({ text }));
   } catch {
-    if (!controller.signal.aborted) {
+    if (!signal.aborted) {
       if (!res.headersSent) res.statusCode = 422;
       res.end(JSON.stringify({ error: 'Could not transcribe this recording' }));
     }
   } finally {
     clearInterval(keepAlive);
-    transcribing = false;
+    res.off('close', disconnect);
   }
 }
 

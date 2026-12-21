@@ -10,3 +10,9 @@
 #system th[scope="row"] { font-weight: 500; }
 #system .system-agent { padding-inline-start: 20px; }
 #system code { font-family: var(--mono); white-space: nowrap; }
+#system-instructions { margin-block-start: 20px; }
+#system-instructions p {
+  margin-block-start: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

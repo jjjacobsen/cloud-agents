@@ -34,7 +34,7 @@ The browser profile persists in the VM. All users and workers with access to the
 
 ## Manage a VM
 
-To grant a trusted agent passwordless root access inside its VM, run `bash ~/.local/share/cloud-agents/host/current/ops/allow-sudo.sh VM` as the Mac owner while the VM is running and idle. This refreshes its tunnel and changes only that VM. **Everyone who can prompt it can access all its credentials and modify its services.** Backups and duplicates retain the grant. Do not use this for agents shared with untrusted users
+Managed VMs grant `agent` passwordless sudo at creation and on each managed start, including after restore. **Everyone who can prompt the agent can access its credentials and modify its services.** For a running VM from an earlier installation, run `bash ~/.local/share/cloud-agents/host/current/ops/allow-sudo.sh VM` as the Mac owner while the agent is idle to refresh the tunnel and enable sudo without rebooting
 
 In **Settings → Agents → New agent → Advanced**, set CPUs, memory and disk. The defaults are 2 CPUs, 3 GiB of memory and 24 GiB of disk. The host reports logical CPUs, estimated available memory and free storage on the Lima volume. These are live estimates, not reservations
 
