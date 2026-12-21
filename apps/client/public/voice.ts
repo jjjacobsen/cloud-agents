@@ -20,7 +20,7 @@ function shortcutFor(event: KeyboardEvent): string {
   return [ctrlKey && 'Ctrl', altKey && 'Alt', shiftKey && 'Shift', metaKey && 'Meta', key].filter(Boolean).join('+');
 }
 
-type VoiceDraft = { agentId: string; insert: (text: string) => void };
+type VoiceDraft = { agentId: string; insert: (text: string, send: boolean) => void };
 
 type Capture = {
   controller: AbortController;
@@ -28,6 +28,9 @@ type Capture = {
   stream?: MediaStream;
   audio?: AudioContext;
   recorder?: MediaRecorder;
+  background?: ReturnType<typeof backgroundTranscription>;
+  transcript?: Promise<string>;
+  send?: boolean;
   frame?: number;
   timer?: number;
   clock?: { started: number; interval: number };
@@ -64,6 +67,106 @@ async function checkModel(signal: AbortSignal) {
   throw new Error('Voice transcription is unavailable');
 }
 
+async function requestTranscript(signal: AbortSignal, mime: string, body: Blob | Float32Array<ArrayBuffer>) {
+  const response = await fetch('/api/voice/transcribe', {
+    method: 'POST', credentials: 'same-origin', signal,
+    headers: { 'Content-Type': mime }, body,
+  });
+  const result: { text: string } | { error: string } = await response.json();
+  if ('error' in result) throw new Error(result.error);
+  if (!response.ok) throw new Error('Could not transcribe audio');
+  return result.text.trim();
+}
+
+function withDeadline(work: Promise<boolean>, ms: number) {
+  let timer: number;
+  const timeout = new Promise<false>(resolve => { timer = window.setTimeout(() => resolve(false), ms); });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+function loadProcessor(audio?: AudioContext) {
+  if (!audio?.audioWorklet || typeof AudioWorkletNode === 'undefined') return false;
+  return withDeadline(audio.audioWorklet.addModule('/voice-processor.js').then(() => true, () => false), 2000);
+}
+
+function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSourceNode, signal: AbortSignal) {
+  const node = new AudioWorkletNode(audio, 'voice-capture', { channelCount: 1, channelCountMode: 'explicit' });
+  // Pull the worklet from the output graph. It outputs silence, not the microphone input.
+  node.connect(audio.destination);
+  source.connect(node);
+  const mime = `audio/f32le;rate=${audio.sampleRate}`;
+  const queue: Float32Array<ArrayBuffer>[] = [];
+  const parts: string[] = [];
+  let draining: Promise<void> | undefined;
+  let failed = false;
+  let done = false;
+  let frames = 0;
+  let resolveFlush!: (ok: boolean) => void;
+  const flushed = new Promise<boolean>(resolve => { resolveFlush = resolve; });
+
+  function disconnect() {
+    source.disconnect(node);
+    node.disconnect();
+    node.port.close();
+  }
+
+  function invalidate() {
+    if (failed) return;
+    failed = true;
+    queue.length = 0;
+    parts.length = 0;
+    if (!done) disconnect();
+    resolveFlush(false);
+  }
+
+  async function drain() {
+    try {
+      while (queue.length) {
+        const text = await requestTranscript(signal, mime, queue.shift()!);
+        if (text && !failed) parts.push(text);
+      }
+    } catch {
+      invalidate();
+    } finally {
+      draining = undefined;
+    }
+  }
+
+  node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | 'done' | 'gap'>) => {
+    if (failed) return;
+    if (data === 'done') {
+      done = true;
+      disconnect();
+      resolveFlush(true);
+    } else if (data === 'gap' || queue.length >= 6) {
+      // Bound queued PCM if transcription cannot keep up. The recorder still has all the audio.
+      invalidate();
+    } else {
+      frames += data.length;
+      queue.push(data);
+      draining ??= drain();
+    }
+  };
+  node.addEventListener('processorerror', invalidate, { signal });
+  audio.addEventListener('statechange', () => {
+    if (!done && audio.state !== 'running') invalidate();
+  }, { signal });
+  signal.addEventListener('abort', invalidate, { once: true });
+
+  return {
+    async flush(duration: number) {
+      if (failed) return;
+      node.port.postMessage('flush');
+      if (!(await withDeadline(flushed, 1000)) || frames / audio.sampleRate + 1 < duration / 1000) invalidate();
+    },
+    async result() {
+      // Let the in-flight request finish before starting the full-recording fallback.
+      await draining;
+      return parts.join(' ');
+    },
+  };
+}
+
 function stopTracks(stream: MediaStream) {
   for (const track of stream.getTracks()) track.stop();
 }
@@ -77,6 +180,9 @@ function release(capture: Capture) {
     void capture.audio.close();
     capture.audio = undefined;
   }
+}
+
+function stopActivity(capture: Capture) {
   if (capture.frame !== undefined) cancelAnimationFrame(capture.frame);
   clearTimeout(capture.timer);
   clearInterval(capture.clock?.interval);
@@ -116,6 +222,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   let stage: Stage = 'idle';
   let visibleAgent: string | undefined;
   let busy = false;
+  let recordingHere = false;
   const labels = { idle: '', opening: 'Opening microphone…', recording: 'Recording…', transcribing: 'Transcribing…' };
 
   function show(stageNext: Stage) {
@@ -139,7 +246,12 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       returnButton.dataset.stage = stage;
       icon(returnButton, 'mic', `${labels[stage]} Return to chat`);
     }
-    if (busy !== here) options.onBusy(busy = here);
+    const recording = shown === 'recording';
+    if (busy !== here || recordingHere !== recording) {
+      busy = here;
+      recordingHere = recording;
+      options.onBusy(busy);
+    }
   }
 
   function showAgent(id?: string) {
@@ -154,6 +266,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     if (capture) {
       capture.controller.abort();
       if (capture.recorder?.state === 'recording') capture.recorder.stop();
+      stopActivity(capture);
       release(capture);
     }
     show('idle');
@@ -167,12 +280,8 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     status.textContent = (error as Error).message;
   }
 
-  function draw(capture: Capture, stream: MediaStream) {
-    const audio = capture.audio;
-    if (!audio) return;
-    const analyser = audio.createAnalyser();
+  function draw(capture: Capture, analyser: AnalyserNode) {
     analyser.fftSize = 256;
-    audio.createMediaStreamSource(stream).connect(analyser);
     const samples = new Uint8Array(analyser.fftSize);
     const count = Math.max(1, Math.floor((wave.clientWidth || 180) / 5));
     wave.setAttribute('viewBox', `0 0 ${count * 5} 16`);
@@ -200,34 +309,43 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
 
   function finishRecording(capture: Capture) {
     if (stage !== 'recording') return;
-    showElapsed(performance.now() - capture.clock!.started);
-    release(capture);
+    const duration = performance.now() - capture.clock!.started;
+    showElapsed(duration);
+    stopActivity(capture);
+    const background = capture.background;
+    if (background) {
+      capture.transcript = background.flush(duration).then(() => {
+        release(capture);
+        return background.result();
+      });
+    } else release(capture);
     show('transcribing');
   }
 
   async function transcribe(capture: Capture, chunks: Blob[], mime: string) {
     finishRecording(capture);
+    let text: string;
     try {
-      if (!chunks.length) throw new Error('No audio was recorded');
-      const response = await fetch('/api/voice/transcribe', {
-        method: 'POST', credentials: 'same-origin', signal: capture.controller.signal,
-        headers: { 'Content-Type': mime }, body: new Blob(chunks, { type: mime }),
-      });
-      const result: { text: string } | { error: string } = await response.json();
+      text = await capture.transcript ?? '';
       if (active !== capture) return;
-      if ('error' in result) throw new Error(result.error);
-      if (!response.ok) throw new Error('Could not transcribe audio');
-      if (!result.text) throw new Error('No speech detected');
-      capture.draft.insert(result.text);
-      cancel();
+      if (!text) {
+        if (!chunks.length) throw new Error('No audio was recorded');
+        text = await requestTranscript(capture.controller.signal, mime, new Blob(chunks, { type: mime }));
+      }
+      if (!text) throw new Error('No speech detected');
     } catch (error) {
       fail(capture, error);
+      return;
     }
+    if (active !== capture) return;
+    cancel();
+    capture.draft.insert(text, capture.send === true);
   }
 
-  function stop() {
-    if (active?.recorder?.state !== 'recording') return;
-    active.recorder.stop();
+  function stop(send = false) {
+    if (!active || stage !== 'recording') return;
+    active.send = send;
+    if (active.recorder?.state === 'recording') active.recorder.stop();
     finishRecording(active);
   }
 
@@ -239,7 +357,11 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('This browser cannot record audio');
       const device = getVoiceDevice();
-      if (typeof AudioContext !== 'undefined') capture.audio = new AudioContext();
+      try {
+        if (typeof AudioContext !== 'undefined') capture.audio = new AudioContext();
+      } catch {
+        // MediaRecorder does not need a working audio context.
+      }
       // Start the microphone request in the gesture, but wait for the model before recording.
       const media = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, deviceId: device ? { exact: device } : undefined } }).then(stream => {
         if (active === capture) capture.stream = stream;
@@ -251,8 +373,8 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
         throw new Error('Could not open the microphone');
       });
       // A suspended analyser must not block audio recording.
-      if (capture.audio?.state === 'suspended') void capture.audio.resume();
-      const [stream] = await Promise.all([media, checkModel(capture.controller.signal)]);
+      if (capture.audio?.state === 'suspended') void capture.audio.resume().catch(() => {});
+      const [stream, , processorReady] = await Promise.all([media, checkModel(capture.controller.signal), loadProcessor(capture.audio)]);
       if (active !== capture) return;
       const format = formats.find(type => MediaRecorder.isTypeSupported(type));
       const recorder = capture.recorder = new MediaRecorder(stream, { mimeType: format ?? '', audioBitsPerSecond: 48000 });
@@ -266,13 +388,25 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       }, { signal });
       recorder.addEventListener('error', () => fail(capture, new Error('Could not record audio')), { signal });
       recorder.addEventListener('stop', () => void transcribe(capture, chunks, chunks[0]?.type || recorder.mimeType), { signal, once: true });
+      const audio = capture.audio;
+      let analyser: AnalyserNode | undefined;
+      if (audio) {
+        try {
+          const source = audio.createMediaStreamSource(stream);
+          analyser = audio.createAnalyser();
+          source.connect(analyser);
+          if (processorReady && audio.state === 'running') capture.background = backgroundTranscription(audio, source, signal);
+        } catch {
+          // Keep the MediaRecorder path if this browser cannot start the audio graph.
+        }
+      }
       recorder.start(1000);
       const started = performance.now();
       showElapsed(0);
       capture.clock = { started, interval: window.setInterval(() => showElapsed(performance.now() - started), 1000) };
-      capture.timer = window.setTimeout(stop, maxDuration);
+      capture.timer = window.setTimeout(() => stop(), maxDuration);
       show('recording');
-      draw(capture, stream);
+      if (analyser) draw(capture, analyser);
     } catch (error) {
       fail(capture, error);
     }
@@ -312,7 +446,13 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     else activate();
   }, { capture: true });
   window.addEventListener('pagehide', cancel);
-  return { cancel, showAgent, get agentId() { return active?.draft.agentId; } };
+  return {
+    cancel,
+    showAgent,
+    send() { if (recordingHere) stop(true); },
+    get recording() { return recordingHere; },
+    get agentId() { return active?.draft.agentId; },
+  };
 }
 
 const microphone = document.querySelector<HTMLSelectElement>('#voice-device')!;

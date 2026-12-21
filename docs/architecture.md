@@ -26,7 +26,7 @@ Mac host
             └── Workspace, shell, Git and file tools
 ```
 
-Code Mode runs JavaScript in QuickJS under the tool account. Main agents and temporary workers can combine their existing tools without gaining access to the runner account. Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. Lima manages the guest on macOS. The runner uses Linux services, not a macOS API
+Code Mode runs JavaScript in QuickJS under the tool account. Main agents and temporary workers share the tool account's permissions. By default it cannot access the runner account. Enabling passwordless sudo makes the entire VM, including runner credentials, available to every agent user and worker. Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. Lima manages the guest on macOS. The runner uses Linux services, not a macOS API
 
 ## First milestone
 
@@ -67,7 +67,7 @@ Keep Pi types and storage formats inside the runner. The protocol needs agent st
 
 Networking determines which devices can reach the host. HTTPS authenticates the host and encrypts traffic. Pairing authorizes a browser profile, not the whole physical device. The [web client](../README.md#pair-a-browser) stores credential hashes and grants in its own SQLite database. Only the browser listener goes behind the HTTPS proxy. Runner links still depend on trusted SSH tunnels
 
-A Mac provisioning worker connects through the same private tunnel as the runners. The host controller and its locally staged template stay outside the guest VMs. Only an administrator can request creation. The worker accepts a generated VM ID and resource sizes for creation, not shell commands, paths or an image URL. It reports capacity and manages only VMs registered with a Cloud Agents tunnel. An administrator can delete only a stopped VM after confirming its name. The web host retires the ID after the worker reports success. The web process has no VM host SSH keys
+The Mac forwards only the WebSocket upgrade for each VM's own runner ID through its guest socket. A Mac provisioning worker uses the private tunnel directly. The host controller and its locally staged template stay outside the guest VMs. Only an administrator can request creation. The worker accepts a generated VM ID and resource sizes for creation, not shell commands, paths or an image URL. It reports capacity and manages only VMs registered with a Cloud Agents tunnel. An administrator can delete only a stopped VM after confirming its name. The web host retires the ID after the worker reports success. The web process has no VM host SSH keys
 
 Each installation has its own trust records. No central login, organization directory, or private network required. Before internet access:
 
@@ -91,7 +91,7 @@ Keep the existing Tailscale access. Use one Cloudflare Tunnel with two separate 
 ## Interaction and tools
 
 - Show agents and their states in a sidebar: offline, idle, running, waiting for input, or finished. Open directly into the conversation. Render recent messages first and load older history on demand. Measure streaming and scrolling on mobile before considering WebAssembly
-- Make voice input part of the first usable release. Tap to record, stop, transcribe on the web server, then edit and send. Do not post partial transcripts or retain recordings. Measure transcription latency on low-power ARM hardware before selecting the model
+- Make voice input part of the first usable release. Transcribe clips on the web server during recording. Stop inserts the final draft. Send during recording also submits it. Do not post partial transcripts or retain recordings. Measure transcription latency on low-power ARM hardware before selecting the model
 - Start with one minimal ARM64 Linux image on Apple silicon. Build AMD64 from the same recipe. Use mise for Pi, runtimes, and supported CLI tools. Install OS dependencies in the image. Provision credentials, MCP connections, and tool access separately per VM
 - Keep local Pi independent. Do not import a personal configuration repo as a submodule. Port the subagent behavior through a small runner tool: delegate independent work in parallel by default, start with fresh context, return a concise result, and propagate cancellation. Subagents share the VM, not the parent context. Extract shared code only after both integrations need it
 - Run the browser inside the VM. An administrator can attach a dedicated [Android emulator](android.md) on the Mac to one VM through a restricted proxy. Keep iOS Simulator separate. The web host binds one handoff to a specific manual run, recipient and paired device. Check both agent grants at submission, enqueue and delivery. The recipient run may send one reply, which cannot trigger another handoff. Retry pending messages with a stable request ID until the receiving runner acknowledges them

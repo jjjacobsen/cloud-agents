@@ -171,5 +171,5 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
     changed(next, recipient);
   });
 
-  return { options: () => options, reset: () => restore(), restore };
+  return { reset: () => restore(), restore };
 }

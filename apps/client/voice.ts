@@ -72,16 +72,19 @@ export function downloadVoice(): Promise<void> {
   return download;
 }
 
-function decode(audio: Buffer, signal: AbortSignal) {
-  const pcm = new Float32Array(maxSeconds * sampleRate);
+function decode(audio: Buffer, signal: AbortSignal, rate?: number) {
+  const seconds = rate ? 46 : maxSeconds;
+  const pcm = new Float32Array(seconds * sampleRate);
   const bytes = new Uint8Array(pcm.buffer);
   const decodeSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   return new Promise<Float32Array>((resolve, reject) => {
     const child = spawn('ffmpeg', [
       '-nostdin', '-max_alloc', '67108864', '-filter_threads', '1',
-      '-protocol_whitelist', 'pipe', '-format_whitelist', 'matroska,webm,ogg,mov,mp4,m4a,3gp,3g2,mj2',
+      '-protocol_whitelist', 'pipe',
+      ...(rate ? ['-f', 'f32le', '-ar', String(rate), '-ac', '1']
+        : ['-format_whitelist', 'matroska,webm,ogg,mov,mp4,m4a,3gp,3g2,mj2']),
       '-max_streams', '8', '-threads', '1', '-i', 'pipe:0', '-map', '0:a:0',
-      '-t', String(maxSeconds), '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1',
+      '-t', String(seconds), '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1',
     ], { signal: decodeSignal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] });
     let size = 0;
     let failed = false;
@@ -175,11 +178,12 @@ export async function prepareVoice() {
   }
 }
 
-export async function transcribe(audio: Buffer, signal: AbortSignal): Promise<string> {
+export async function transcribe(audio: Buffer, signal: AbortSignal, rate?: number): Promise<string> {
   signal.throwIfAborted();
   if (voiceState() !== 'ready') throw new Error('Voice is not ready');
   if (!audio.length) throw new Error('Audio is empty');
-  const pcm = await decode(audio, signal);
+  if (rate && (audio.length % 4 || audio.length > 46 * rate * 4)) throw new Error('Invalid voice clip');
+  const pcm = await decode(audio, signal, rate);
   signal.throwIfAborted();
   const model = await prepareVoice();
   clearTimeout(idle);
@@ -188,7 +192,7 @@ export async function transcribe(audio: Buffer, signal: AbortSignal): Promise<st
     signal.throwIfAborted();
     using session = model.createSession();
     const parts: string[] = [];
-    for (const chunk of splitAtPauses(pcm)) {
+    for (const chunk of rate ? [pcm] : splitAtPauses(pcm)) {
       signal.throwIfAborted();
       const result = await session.run(chunk, { language: 'en', timestamps: 'none', signal }).catch(() => {
         // Native errors can include a partial transcript.

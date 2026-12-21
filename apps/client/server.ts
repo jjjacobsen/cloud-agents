@@ -52,6 +52,7 @@ const files = new Map([
   ['/copy.ts', ['text/javascript', stripTypeScriptTypes(asset('copy.ts'))]],
   ['/provisioning.css', ['text/css', asset('provisioning.css')]],
   ['/provisioning.ts', ['text/javascript', stripTypeScriptTypes(asset('provisioning.ts'))]],
+  ['/voice-processor.js', ['text/javascript', asset('voice-processor.js')]],
   ['/voice.css', ['text/css', asset('voice.css')]],
   ['/voice.ts', ['text/javascript', stripTypeScriptTypes(asset('voice.ts'))]],
   ['/style.css', ['text/css', asset('style.css')]],

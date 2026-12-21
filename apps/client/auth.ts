@@ -169,7 +169,12 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
     }
   }
   if (req.url !== '/api/voice/transcribe') return fail(res, 404, 'Not found');
-  if (!/^audio\/(webm|mp4|ogg)(;|$)/i.test(req.headers['content-type'] ?? '')) return fail(res, 415, 'Unsupported audio format');
+  const mime = req.headers['content-type'] ?? '';
+  const pcm = /^audio\/f32le;rate=(\d+)$/.exec(mime);
+  const rate = pcm ? Number(pcm[1]) : undefined;
+  if (rate !== undefined ? rate < 8000 || rate > 192000 : !/^audio\/(webm|mp4|ogg)(;|$)/i.test(mime)) {
+    return fail(res, 415, 'Unsupported audio format');
+  }
   if (voiceState() !== 'ready') return fail(res, 503, 'Set up the model in Settings → Voice');
   if (transcribing) return fail(res, 409, 'Another recording is being transcribed');
   const controller = new AbortController();
@@ -192,7 +197,7 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     keepAlive = setInterval(() => res.write('\n'), 30_000);
-    const text = await transcribe(Buffer.concat(chunks), controller.signal);
+    const text = await transcribe(Buffer.concat(chunks), controller.signal, rate);
     res.end(JSON.stringify({ text }));
   } catch {
     if (!controller.signal.aborted) {

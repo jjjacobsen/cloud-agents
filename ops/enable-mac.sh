@@ -55,7 +55,7 @@ stage_host() (
   stage=$(mktemp -d "$dir/.template-XXXXXXXX")
   trap 'rm -rf "$stage"' EXIT
   mkdir "$stage/source"
-  pack ops/android-policy.json ops/{android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive}.ts \
+  pack ops/android-policy.json ops/{allow-sudo,android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive,runner-link}.ts \
     images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
     (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$stage/source")
   if [[ ! -f $stage/source/packages/protocol/REVISION ]]; then
@@ -185,17 +185,17 @@ main() {
 
   cd "$(dirname "$0")/.."
   local node
-  if [[ -n $host ]]; then
-    node=$(node24)
-  fi
+  node=$(node24)
   mac_setup
   if [[ -n $host ]]; then
     stage_host "$node" >/dev/null
   elif [[ ! -f $dir/current/ops/tunnel.sh ]]; then
     mkdir -p "$dir/ops"
     install -m 755 ops/tunnel.sh "$dir/ops/tunnel.sh"
+    install -m 644 ops/runner-link.ts "$dir/ops/runner-link.ts"
   fi
 
+  printf '%s\n' "$node" > "$dir/node"
   supervise web /bin/bash "$(tunnel_script)" web "$web"
   for vm in "$@"; do
     enable_link "$vm"

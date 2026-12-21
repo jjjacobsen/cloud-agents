@@ -78,7 +78,9 @@ for ((i=0; i<120; i++)); do
 done
 [[ $i -lt 120 && $(adb -s "$serial" emu avd name | tr -d '\r') == "$name"$'\n'OK ]]
 kill -0 "$emulator"
-"$cli" proxy --host 127.0.0.1 --port 14310 --state-dir "$root/daemon" > proxy.out &
+# Keep the proxy's upstream daemon alive until bridge cleanup.
+AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS=0 \
+  "$cli" proxy --host 127.0.0.1 --port 14310 --state-dir "$root/daemon" > proxy.out &
 proxy=$!
 sleep 1
 for ((i=0; i<60; i++)); do

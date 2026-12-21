@@ -167,7 +167,7 @@ function captureVoiceDraft() {
   const suffix = prompt.value.slice(cursor);
   return {
     agentId: agent.id,
-    insert(text: string) {
+    insert(text: string, sendNow: boolean) {
       if (currentDevice !== device || !agents.some(item => item.id === agent.id)) return;
       const loaded = outbox === state;
       const draft = loaded ? prompt.value : state.draft;
@@ -187,6 +187,7 @@ function captureVoiceDraft() {
         state.draft = draft.slice(0, index) + insertion + draft.slice(index);
       }
       saveOutbox(agent, state);
+      if (sendNow) submitDraft(agent, state);
     },
   };
 }
@@ -227,7 +228,7 @@ function activeRun() {
 function updateSend() {
   const connected = live?.readyState === WebSocket.OPEN;
   const draft = Boolean(prompt.value.trim() || outbox.images.length);
-  const stop = connected && !draft && Boolean(activeRun());
+  const stop = connected && !voiceBusy && !draft && Boolean(activeRun());
   const type = stop ? 'button' : 'submit';
   if (send.type !== type) {
     send.type = type;
@@ -236,7 +237,7 @@ function updateSend() {
   }
   attach.disabled = prompt.disabled || voiceBusy || pasting.has(outbox);
   send.disabled = !connected || !stop &&
-    (!draft || view?.modelRequired || voiceBusy || pasting.has(outbox) || Boolean(imageLimit(outbox.images)));
+    ((!voice.recording && (!draft || voiceBusy)) || view?.modelRequired || pasting.has(outbox) || Boolean(imageLimit(outbox.images)));
 }
 
 function renderFeedback() {
@@ -568,31 +569,29 @@ function updateTyping() {
   typingTimeout = window.setTimeout(stopTyping, 4000);
 }
 
-function completeSubmission(id: string, error?: string) {
-  const index = outbox.pending.findIndex(request => request.id === id);
+function completeSubmission(id: string, error?: string, agent = selected!, state = outbox) {
+  const index = state.pending.findIndex(request => request.id === id);
   if (index < 0) return;
-  const [request] = outbox.pending.splice(index, 1);
+  const [request] = state.pending.splice(index, 1);
   if (error !== undefined) {
-    if (!prompt.value) {
-      prompt.value = request.text;
-      outbox.options = request.options;
-      outbox.recipient = request.recipient;
-      runs.restore(outbox.options, outbox.recipient);
+    if (!state.draft) {
+      state.draft = request.text;
+      state.options = request.options;
+      state.recipient = request.recipient;
+      if (state === outbox) {
+        prompt.value = state.draft;
+        runs.restore(state.options, state.recipient);
+      }
     }
-    outbox.images.unshift(...request.images ?? []);
-    outbox.error = error;
-  }
-  saveOutbox();
-  if (error !== undefined) updateDraftImages();
-  else {
-    void deleteImages(request.images ?? []);
-    renderFeedback();
-  }
+    state.images.unshift(...request.images ?? []);
+    state.error = error;
+  } else void deleteImages(request.images ?? []);
+  saveOutbox(agent, state);
+  if (state === outbox) updateDraftImages();
 }
 
-function sendSubmission(request: Submission, socket: WebSocket) {
-  const state = outbox;
-  const ready = () => live === socket && outbox === state && socket.readyState === WebSocket.OPEN && state.pending.includes(request);
+function sendSubmission(request: Submission, socket: WebSocket, agent = selected!, state = outbox) {
+  const ready = () => outboxes.get(agent.id) === state && socket.readyState === WebSocket.OPEN && state.pending.includes(request);
   sending = sending.then(async () => {
     if (!ready()) return;
     const { images, ...submission } = request;
@@ -600,7 +599,7 @@ function sendSubmission(request: Submission, socket: WebSocket) {
     try {
       pictures = images?.length ? await encodeImages(images) : undefined;
     } catch {
-      if (ready()) completeSubmission(request.id, 'Could not read attachments');
+      if (ready()) completeSubmission(request.id, 'Could not read attachments', agent, state);
       return;
     }
     if (ready()) socket.send(JSON.stringify({ ...submission, images: pictures }));
@@ -1377,7 +1376,7 @@ async function attachFiles(files: File[]) {
 prompt.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || matchMedia('(pointer: coarse)').matches) return;
   event.preventDefault();
-  if (!send.disabled && send.type === 'submit') composer.requestSubmit();
+  if (!voiceBusy && !send.disabled && send.type === 'submit') composer.requestSubmit();
 });
 send.addEventListener('click', () => {
   if (send.type !== 'button' || live?.readyState !== WebSocket.OPEN) return;
@@ -1386,22 +1385,45 @@ send.addEventListener('click', () => {
 });
 composer.addEventListener('submit', event => {
   event.preventDefault();
-  const text = prompt.value.trim();
-  if ((!text && !outbox.images.length) || send.disabled || live?.readyState !== WebSocket.OPEN) return;
-  const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: runs.options(), recipient: outbox.recipient };
-  runs.reset();
-  outbox.recipient = undefined;
-  outbox.options = undefined;
-  if (outbox.images.length) request.images = outbox.images;
-  stopTyping();
-  outbox.pending.push(request);
-  outbox.images = [];
-  prompt.value = '';
-  outbox.error = '';
+  if (send.disabled || live?.readyState !== WebSocket.OPEN) return;
+  if (voice.recording) return voice.send();
   saveOutbox();
-  sendSubmission(request, live);
-  updateDraftImages();
+  submitDraft(selected!, outbox);
 });
+
+function submitDraft(agent: Agent, state: Outbox) {
+  const text = state.draft.trim();
+  if (!text && !state.images.length) return;
+  const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: state.options, recipient: state.recipient };
+  state.recipient = undefined;
+  state.options = undefined;
+  if (state.images.length) request.images = state.images;
+  state.pending.push(request);
+  state.images = [];
+  state.draft = state.error = '';
+  if (state === outbox) {
+    runs.reset();
+    stopTyping();
+    prompt.value = '';
+    updateDraftImages();
+  }
+  saveOutbox(agent, state);
+  if (state === outbox && live) return sendSubmission(request, live);
+
+  // Send was pressed before switching chats. Only the original agent can receive this draft.
+  let sent = false;
+  const close = connect(`/live/${encodeURIComponent(agent.id)}`, (data, socket) => {
+    const message: ServerMessage = JSON.parse(data);
+    if (outboxes.get(agent.id) !== state || !state.pending.includes(request)) return close();
+    if (message.type === 'view' && !sent) {
+      sent = true;
+      sendSubmission(request, socket, agent, state);
+    } else if ((message.type === 'ack' || message.type === 'error') && message.id === request.id) {
+      completeSubmission(request.id, message.type === 'error' ? message.message : undefined, agent, state);
+      close();
+    } else if (message.type === 'offline') close();
+  }, () => close());
+}
 
 function navigate(path: string) {
   if (path !== location.pathname + location.search) history.pushState(null, '', path);

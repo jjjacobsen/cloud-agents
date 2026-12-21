@@ -18,7 +18,7 @@ ssh -S none -o BatchMode=yes ops@web.example.test true
 bash ops/enable-mac.sh ops@web.example.test --host build-mac
 ```
 
-The Mac opens SSH to the web host and forwards Mac loopback port 4311 to web loopback port 4310. The Mac also opens SSH to each Lima guest to forward the guest's private socket to Mac port 4311. The web host does not SSH to the Mac or guests. For browser access, use a [separate SSH tunnel or private HTTPS proxy](../README.md#pair-a-browser)
+The Mac opens SSH to the web host and forwards Mac loopback port 4311 to web loopback port 4310. The Mac also opens SSH to each Lima guest to connect the guest's private socket to a local relay. The relay only upgrades WebSockets for that VM's runner ID. It does not forward host registration or web requests. The web host does not SSH to the Mac or guests. For browser access, use a [separate SSH tunnel or private HTTPS proxy](../README.md#pair-a-browser)
 
 The script stages the runner and VM template on the Mac and starts the provisioning worker. Use [the operator commands](../README.md#maintain-an-installation) to refresh the template and maintain guests. Rerun registration to change the saved Node path. Append existing VM names if they also need supervised tunnels
 
@@ -33,6 +33,8 @@ Obsidian is not connected by default. To use [Obsidian Sync](https://obsidian.md
 The browser profile persists in the VM. All users and workers with access to the agent can use its signed-in sessions. Backups include those sessions. Use one browser worker at a time
 
 ## Manage a VM
+
+To grant a trusted agent passwordless root access inside its VM, run `bash ~/.local/share/cloud-agents/host/current/ops/allow-sudo.sh VM` as the Mac owner while the VM is running and idle. This refreshes its tunnel and changes only that VM. **Everyone who can prompt it can access all its credentials and modify its services.** Backups and duplicates retain the grant. Do not use this for agents shared with untrusted users
 
 In **Settings → Agents → New agent → Advanced**, set CPUs, memory and disk. The defaults are 2 CPUs, 3 GiB of memory and 24 GiB of disk. The host reports logical CPUs, estimated available memory and free storage on the Lima volume. These are live estimates, not reservations
 
@@ -76,7 +78,7 @@ For API keys use the [same configuration files](../README.md#connect-a-model) un
 
 ## Startup and recovery
 
-For existing VMs, run `bash ops/enable-mac.sh WEB_HOST VM [VM ...]` on the Mac to enable Lima autostart and the tunnels without registering a host. The provisioning worker enables the same autostart and tunnel for each VM it creates
+For existing VMs, use Node 24 and run `bash ops/enable-mac.sh WEB_HOST VM [VM ...]` on the Mac to enable Lima autostart and the tunnels without registering a host. The provisioning worker enables the same autostart and tunnel for each VM it creates
 
 - **Linux web host:** With lingering enabled by web setup, systemd starts the web client at boot without login and restarts it if it exits
 - **Mac:** At graphical login, Lima starts registered VMs. LaunchAgents start the provisioning worker and SSH tunnels and restart those processes when they exit. FileVault still requires an unlock after a cold boot

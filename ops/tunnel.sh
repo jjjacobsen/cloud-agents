@@ -20,5 +20,10 @@ ssh "${options[@]}" "lima-$vm" '
     [ -z "$listening" ] || exit 1
     unlink "$socket"
   fi'
-exec ssh "${options[@]}" -R "$socket:127.0.0.1:4311" "lima-$vm" \
-  "chmod 660 $socket && exec sleep infinity"
+host="$HOME/Library/LaunchAgents/local.cloud-agents.host.plist"
+if [[ -f $host ]]; then
+  node=$(plutil -extract ProgramArguments.0 raw "$host")
+else
+  node=$(<"$HOME/.local/share/cloud-agents/host/node")
+fi
+exec "$node" "$(dirname "$0")/runner-link.ts" "$vm" "$socket" "${options[@]}"
