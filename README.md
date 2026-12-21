@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="apps/client/public/icon.png" alt="Cloud Agents icon" width="120" />
+</p>
+
 # Cloud Agents
 
 A self-hosted web app for working with Pi agents from a phone or computer. Each agent runs in its own virtual machine and keeps one conversation. People with access can join at any time, send prompts, and follow tool calls and replies together
