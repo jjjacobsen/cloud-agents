@@ -7,7 +7,7 @@ import { setupRuns, renderRun } from './runs.ts';
 import { setupAutomations } from './automations.ts';
 import { setupSystem } from './system.ts';
 import { setupSidebar } from './sidebar.ts';
-import { setupGitHub } from './github.ts';
+import { githubRepository, setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupScroll } from './scroll.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
@@ -959,77 +959,210 @@ function showEditor(fromRoute = false) {
   setupWorkspace(editor, id);
 }
 
+type RepositoryTarget = 'primary' | 'replace' | 'additional';
+const repositoryUrl = /^(?:git@[\w.-]+:[\w][\w.-]*\/[\w][\w.-]*\.git|https:\/\/[\w.-]+\/[\w][\w.-]*\/[\w][\w.-]*)$/;
+
 function setupWorkspace(editor: HTMLElement, agentId: string) {
   const section = editor.querySelector<HTMLElement>('.workspace-settings')!;
-  const sendRequest = (body: WorkspaceRequest) => api<WorkspaceInfo>('/api/workspace/' + encodeURIComponent(agentId), body);
-  const updateGitHub = setupGitHub(editor.querySelector<HTMLElement>('.github-settings')!, sendRequest, agentId);
   const fields = section.querySelector('fieldset')!;
   const directory = section.querySelector('.workspace-path')!;
+  const remote = section.querySelector('.workspace-remote')!;
+  const change = section.querySelector<HTMLButtonElement>('.workspace-change')!;
+  const add = section.querySelector<HTMLButtonElement>('.workspace-add')!;
+  const list = section.querySelector<HTMLUListElement>('.workspace-repositories')!;
+  const rowTemplate = section.querySelector<HTMLTemplateElement>('.workspace-repository-row')!;
   const identity = section.querySelector<HTMLFormElement>('.workspace-identity')!;
   const name = identity.querySelector<HTMLInputElement>('[name="name"]')!;
   const email = identity.querySelector<HTMLInputElement>('[name="email"]')!;
-  const publicKey = section.querySelector<HTMLElement>('.workspace-key code')!;
+  const publicKey = section.querySelector('.workspace-key code')!;
   const generate = section.querySelector<HTMLButtonElement>('.generate-key')!;
-  const copy = section.querySelector<HTMLButtonElement>('.copy-key')!;
-  const remote = section.querySelector<HTMLElement>('.workspace-remote')!;
-  const occupied = section.querySelector<HTMLElement>('.workspace-occupied')!;
+  const copy = section.querySelector<HTMLButtonElement>('.workspace-key .copy-key')!;
   const repository = section.querySelector<HTMLFormElement>('.workspace-repository')!;
   const url = repository.querySelector('input')!;
+  const urlLabel = repository.querySelector('label span')!;
+  const clone = repository.querySelector<HTMLButtonElement>('.workspace-clone')!;
+  const cancel = repository.querySelector<HTMLButtonElement>('.workspace-cancel')!;
+  const deploy = repository.querySelector<HTMLElement>('.workspace-deploy-key')!;
+  const generateDeploy = deploy.querySelector('button')!;
+  const deployValue = deploy.querySelector<HTMLElement>('.workspace-deploy-value')!;
+  const deployKey = deployValue.querySelector('code')!;
+  const copyDeploy = deploy.querySelector<HTMLButtonElement>('.copy-key')!;
   const status = section.querySelector('.save-status')!;
   const retry = section.querySelector<HTMLButtonElement>('.workspace-retry')!;
+  const rows = new Map<string, HTMLElement>();
+  const keys = new Map<string, string>();
+  const drafts: Partial<Record<RepositoryTarget, string>> = {};
+  let current: WorkspaceInfo;
+  let target: RepositoryTarget | undefined;
+  let busy = false;
+  const github = setupGitHub(editor.querySelector<HTMLElement>('.github-settings')!, async body => {
+    update(await send(body), body);
+  }, agentId);
 
   function setStatus(message: string, error = false) {
     status.toggleAttribute('data-error', error);
     status.textContent = message;
   }
 
-  async function request(body: WorkspaceRequest, progress: string, success = '') {
-    fields.disabled = true;
-    retry.hidden = true;
-    setStatus(progress);
+  function setBusy(value: boolean) {
+    busy = name.readOnly = email.readOnly = url.readOnly = value;
+    for (const button of section.querySelectorAll('button:not(.copy-key)')) button.ariaDisabled = String(value);
+    github.setBusy(value);
+  }
+
+  async function send(body: WorkspaceRequest) {
+    setBusy(true);
     try {
-      const info = await sendRequest(body);
-      updateGitHub(info);
-      if (body.action === 'status' || body.action === 'identity') {
-        name.value = info.name;
-        email.value = info.email;
-      }
-      directory.textContent = info.directory;
-      publicKey.textContent = info.publicKey;
-      publicKey.parentElement!.hidden = !info.publicKey;
-      generate.hidden = Boolean(info.publicKey);
-      remote.querySelector('code')!.textContent = info.remote;
-      remote.hidden = !info.remote;
-      occupied.hidden = !info.occupied || Boolean(info.remote);
-      repository.hidden = info.occupied || Boolean(info.remote);
-      fields.hidden = false;
-      setStatus(success);
-    } catch (error) {
-      retry.hidden = !fields.hidden;
-      setStatus((error as Error).message, true);
+      return await api<WorkspaceInfo>('/api/workspace/' + encodeURIComponent(agentId), body);
     } finally {
-      fields.disabled = false;
+      setBusy(false);
     }
   }
 
-  const load = () => void request({ action: 'status' }, 'Loading workspace…');
-  retry.addEventListener('click', load);
+  function renderDraft() {
+    repository.hidden = !target;
+    cancel.hidden = target === 'primary';
+    const label = target === 'replace' ? 'New primary repository URL' : target === 'additional' ? 'Additional repository URL' : 'Primary repository URL';
+    if (urlLabel.textContent !== label) urlLabel.textContent = label;
+    const action = target === 'replace' ? 'Replace primary repository' : 'Clone repository';
+    if (clone.textContent !== action) clone.textContent = action;
+    const typedUrl = url.value.trim();
+    deploy.hidden = !target || target === 'primary' || typedUrl.startsWith('https://');
+    generateDeploy.disabled = !typedUrl.startsWith('git@') || !repositoryUrl.test(typedUrl);
+    const key = keys.get(typedUrl) ?? '';
+    if (deployKey.textContent !== key) deployKey.textContent = key;
+    deployValue.hidden = !key;
+    github.update(current, target !== 'additional' && repositoryUrl.test(typedUrl) ? typedUrl : '');
+  }
+
+  function stage(next?: RepositoryTarget) {
+    if (target) drafts[target] = url.value;
+    target = next;
+    url.value = target ? drafts[target] ?? '' : '';
+    renderDraft();
+  }
+
+  function update(info: WorkspaceInfo, body: WorkspaceRequest) {
+    const initial = fields.hidden;
+    const occupied = info.occupied || Boolean(info.remote);
+    current = info;
+    const focused = document.activeElement;
+    if (body.action === 'status' || body.action === 'identity') {
+      name.value = info.name;
+      email.value = info.email;
+    }
+    directory.textContent = info.directory;
+    remote.textContent = info.remote || (occupied ? 'Workspace is not empty' : 'Not configured');
+    change.hidden = !occupied;
+    publicKey.textContent = info.publicKey;
+    publicKey.parentElement!.hidden = !info.publicKey;
+    generate.hidden = Boolean(info.publicKey);
+    for (const [repoName, row] of rows) {
+      if (!info.repositories.some(entry => entry.name === repoName)) {
+        row.remove();
+        rows.delete(repoName);
+      }
+    }
+    for (const entry of info.repositories) {
+      if (rows.has(entry.name)) continue;
+      const row = rowTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
+      const path = `/home/agent/repositories/${entry.name}`;
+      row.querySelector('strong')!.textContent = entry.name;
+      row.title = entry.remote;
+      row.querySelector('code')!.textContent = path;
+      const archive = row.querySelector('button')!;
+      archive.setAttribute('aria-label', `Archive ${entry.name}`);
+      archive.addEventListener('click', () => {
+        if (!busy && confirm(`Archive ${entry.name}? This moves ${path} aside without deleting it.`)) {
+          void request({ action: 'archive', name: entry.name }, 'Archiving repository…', 'Repository archived');
+        }
+      });
+      rows.set(entry.name, row);
+      list.append(row);
+    }
+    list.hidden = !rows.size;
+    if (body.action === 'generate' && body.url && info.generatedKey) keys.set(body.url, info.generatedKey);
+    if (body.action === 'clone') {
+      if (target) delete drafts[target];
+      target = occupied ? undefined : 'primary';
+      url.value = target ? drafts[target] ?? '' : '';
+    } else if (initial && (!occupied || github.pendingUrl)) {
+      target = occupied ? 'replace' : 'primary';
+      url.value = github.pendingUrl ?? '';
+    }
+    fields.hidden = false;
+    retry.hidden = true;
+    renderDraft();
+    if (focused === generate && generate.hidden) copy.focus({ preventScroll: true });
+    if (body.action === 'clone' && repository.contains(focused)) {
+      (body.target === 'additional' ? add : change).focus({ preventScroll: true });
+    }
+    if (body.action === 'archive' && focused && !focused.isConnected) add.focus({ preventScroll: true });
+    if (initial && focused === retry) (occupied ? change : url).focus({ preventScroll: true });
+  }
+
+  async function request(body: WorkspaceRequest, progress: string, success = '') {
+    if (busy) return;
+    setStatus(progress);
+    try {
+      const info = await send(body);
+      update(info, body);
+      setStatus(info.archived ? `${body.action === 'clone' ? 'Repository cloned. Previous workspace archived at' : 'Repository archived at'} ${info.archived}` : success);
+    } catch (error) {
+      retry.hidden = !fields.hidden;
+      setStatus((error as Error).message, true);
+    }
+  }
+
+  retry.addEventListener('click', () => void request({ action: 'status' }, 'Loading workspace…'));
   identity.addEventListener('submit', event => {
     event.preventDefault();
     void request({ action: 'identity', name: name.value.trim(), email: email.value.trim() }, 'Saving Git identity…', 'Git identity saved');
   });
   generate.addEventListener('click', () => void request({ action: 'generate' }, 'Generating SSH key…', 'SSH key generated'));
+  generateDeploy.addEventListener('click', () => {
+    void request({ action: 'generate', url: url.value.trim() }, 'Generating deploy key…', 'Deploy key ready');
+  });
   setupCopy(copy, () => publicKey.textContent!);
+  setupCopy(copyDeploy, () => deployKey.textContent!);
+  change.addEventListener('click', () => {
+    if (busy) return;
+    stage('replace');
+    url.focus();
+  });
+  add.addEventListener('click', () => {
+    if (busy) return;
+    stage('additional');
+    url.focus();
+  });
+  cancel.addEventListener('click', () => {
+    if (busy) return;
+    const action = target === 'additional' ? add : change;
+    url.value = '';
+    stage(current.occupied || current.remote ? undefined : 'primary');
+    action.focus({ preventScroll: true });
+  });
+  url.addEventListener('input', renderDraft);
   repository.addEventListener('submit', event => {
     event.preventDefault();
-    const remoteUrl = url.value.trim();
-    if (event.submitter?.getAttribute('value') === 'clone') {
-      void request({ action: 'clone', url: remoteUrl }, 'Cloning repository…', 'Repository cloned');
-    } else {
-      void request({ action: 'test', url: remoteUrl }, 'Testing connection…', 'Connection works');
+    if (busy || !target) return;
+    const typedUrl = url.value.trim();
+    if (!repositoryUrl.test(typedUrl)) {
+      setStatus('Enter git@host:org/repo.git or https://host/org/repo without credentials', true);
+      url.focus({ preventScroll: true });
+      return;
     }
+    const cloning = event.submitter === clone;
+    if (target !== 'additional' && current.github &&
+      githubRepository(typedUrl).toLowerCase() !== current.github.repository.toLowerCase()) {
+      setStatus(`Disconnect the GitHub App for ${current.github.repository} before changing the primary repository`, true);
+      return;
+    }
+    if (cloning && target === 'replace' && !confirm('Replace the primary repository? This moves the existing workspace and its files to an archive without deleting them.')) return;
+    if (cloning) void request({ action: 'clone', url: typedUrl, target }, 'Cloning repository…', 'Repository cloned');
+    else void request({ action: 'test', url: typedUrl, target }, 'Testing connection…', 'Connection works');
   });
-  load();
+  void request({ action: 'status' }, 'Loading workspace…');
 }
 
 function showPreview(form: HTMLFormElement) {

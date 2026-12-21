@@ -181,12 +181,17 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const runs = makeRuns(sendHandoff);
   const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
   let skills = 'skills' in installed ? installed.skills : [];
+  let repositories: string[] = [];
   const library = defineExtension({
     name: 'cloud-skills',
     sections: [{ key: 'cloud-skills', tag: false, render: () => skills.length
       ? 'When a request matches a skill, read its SKILL.md before acting. Resolve relative paths from its folder. Available skills:\n' +
         skills.map(({ name, description, path }) => `${name}: ${description} (${path})`).join('\n')
-      : '' }],
+      : '' }, {
+      key: 'cloud-repositories', tag: false, render: () => repositories.length
+        ? 'Additional repositories:\n' + repositories.map(name => '/home/agent/repositories/' + name).join('\n')
+        : '',
+    }],
   });
   const registry = createRegistry();
   const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
@@ -264,11 +269,12 @@ export async function openSession(path: string, publish: (view: View) => void, m
         }),
       });
     }
-    async function refreshGit() {
+    async function refreshGit(names?: string[]) {
+      if (names) repositories = names;
       gitStatus = await workspace?.gitStatus();
       publishView();
     }
-    await refreshGit();
+    await refreshGit(await workspace?.repositoryNames());
     watch.start(async call => {
       if (call.kind !== 'value') return;
       const nextRun = (call.value.docs[LiveDoc.definition.kind] as LiveState).run;

@@ -553,9 +553,20 @@ form.settings-card { display: grid; gap: 12px; }
 #agent-editors:has(+ #machine:not([hidden])) { border-bottom: 1px solid var(--line); }
 .agent-editor > form { border: 0; padding: 0; background: transparent; gap: 18px; }
 .agent-editor > form > label:first-child { max-width: 24rem; }
-.workspace-settings, .workspace-fields, .workspace-fields form, .workspace-key { display: grid; gap: 10px; }
+.workspace-settings, .workspace-fields, .workspace-fields form, .workspace-key, .workspace-deploy-key, .workspace-additional, .workspace-repositories { display: grid; gap: 10px; }
 .workspace-fields { gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.workspace-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.workspace-row > div { min-width: 0; overflow-wrap: anywhere; }
+.workspace-row p { color: var(--muted); font-size: 13px; }
+.workspace-repositories { margin: 0; padding: 0; list-style: none; }
+.workspace-repositories li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.workspace-repository { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
+.workspace-fields summary { cursor: pointer; }
+.workspace-fields details > :not(summary) { margin-top: 8px; }
 .workspace-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.workspace-settings .save-status { block-size: 3em; overflow: auto; overflow-wrap: anywhere; }
+.workspace-settings button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.workspace-settings .secondary:disabled { border: 1px solid transparent; }
 .key-value { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-radius: 6px; background: var(--subtle); }
 .key-value code { flex: 1; min-width: 0; user-select: all; }
 .copy-key { display: inline-flex; align-items: center; gap: 6px; }
@@ -571,7 +582,7 @@ form.settings-card { display: grid; gap: 12px; }
 }
 .secondary[data-copy="✕"]::after { color: var(--error); }
 .git-hint { color: var(--muted); font-size: 13px; }
-.workspace-retry { justify-self: start; }
+.workspace-key > button, .workspace-deploy-key > button, .workspace-retry { justify-self: start; }
 .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .preview-button { margin-left: auto; }
 .save-status { color: var(--muted); font-size: 13px; }

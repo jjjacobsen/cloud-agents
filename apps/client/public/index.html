@@ -306,42 +306,71 @@
               <section class="settings-card workspace-settings">
                 <h3>Workspace</h3>
                 <fieldset class="workspace-fields" hidden>
-                  <div>
-                    <p>Directory: <code class="workspace-path"></code></p>
-                    <p class="workspace-remote" hidden>Remote: <code></code></p>
+                  <div class="workspace-row">
+                    <div>
+                      <strong>Primary repository</strong>
+                      <p><code class="workspace-path"></code></p>
+                      <p class="workspace-remote"></p>
+                    </div>
+                    <button class="secondary workspace-change" type="button" hidden>Change repository</button>
                   </div>
-                  <form class="workspace-identity" method="post">
-                    <div class="model-fields">
-                      <label>Git name<input name="name" required autocomplete="off"></label>
-                      <label>Git email<input name="email" type="email" required autocomplete="off"></label>
+                  <div class="workspace-additional">
+                    <div class="workspace-row">
+                      <strong>Additional repositories</strong>
+                      <button class="secondary workspace-add" type="button">Add repository</button>
                     </div>
-                    <p class="git-hint">For GitHub contribution credit, use an email linked to your account or your <a href="https://github.com/settings/emails" target="_blank" rel="noreferrer">GitHub noreply address</a></p>
-                    <div class="save-actions"><button class="secondary" type="submit">Save Git identity</button></div>
-                  </form>
-                  <div class="workspace-key">
-                    <div class="save-actions">
-                      <span>SSH public key</span>
-                      <button class="secondary generate-key" type="button">Generate key</button>
-                    </div>
-                    <div class="key-value" hidden>
-                      <code></code>
-                      <button class="secondary copy-key" type="button" aria-label="Copy public key" title="Copy public key">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                          <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/>
-                        </svg>
-                        Copy
-                      </button>
-                    </div>
-                    <p class="git-hint">On GitHub, open the repository’s <a href="https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys" target="_blank" rel="noreferrer">Settings → Deploy keys</a>. Allow write access to push. Issues and pull requests need separate API access</p>
+                    <ul class="workspace-repositories" hidden></ul>
+                    <template class="workspace-repository-row">
+                      <li class="workspace-row">
+                        <div><strong></strong><p><code></code></p></div>
+                        <button class="secondary" type="button">Archive</button>
+                      </li>
+                    </template>
                   </div>
-                  <p class="workspace-occupied" hidden>Workspace is not empty</p>
                   <form class="workspace-repository" method="post" hidden>
-                    <label>Repository SSH URL<input name="url" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+                    <label><span></span><input name="url" required placeholder="git@host:org/repo.git" maxlength="512" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+                    <div class="workspace-deploy-key" hidden>
+                      <button class="secondary" type="button" disabled>Generate deploy key</button>
+                      <div class="workspace-deploy-value" hidden>
+                        <div class="key-value">
+                          <code></code>
+                          <button class="secondary copy-key" type="button" aria-label="Copy deploy key">Copy</button>
+                        </div>
+                        <p class="git-hint">Add this key to the repository’s deploy keys before testing or cloning</p>
+                      </div>
+                    </div>
                     <div class="save-actions">
                       <button class="secondary" type="submit" value="test">Test connection</button>
-                      <button class="secondary" type="submit" value="clone">Clone repository</button>
+                      <button class="secondary workspace-clone" type="submit" value="clone">Clone repository</button>
+                      <button class="secondary workspace-cancel" type="button">Cancel</button>
                     </div>
                   </form>
+                  <details class="workspace-ssh">
+                    <summary>Default SSH key</summary>
+                    <div class="workspace-key">
+                      <button class="secondary generate-key" type="button">Generate key</button>
+                      <div class="key-value" hidden>
+                        <code></code>
+                        <button class="secondary copy-key" type="button" aria-label="Copy public key" title="Copy public key">
+                          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/>
+                          </svg>
+                          Copy
+                        </button>
+                      </div>
+                      <p class="git-hint">On GitHub, open the repository’s <a href="https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys" target="_blank" rel="noreferrer">Settings → Deploy keys</a>. Allow write access to push. Issues and pull requests need separate API access</p>
+                    </div>
+                  </details>
+                  <details>
+                    <summary>Git identity</summary>
+                    <form class="workspace-identity" method="post">
+                      <div class="model-fields">
+                        <label>Git name<input name="name" required autocomplete="off"></label>
+                        <label>Git email<input name="email" type="email" required autocomplete="off"></label>
+                      </div>
+                      <div class="save-actions"><button class="secondary" type="submit">Save Git identity</button></div>
+                    </form>
+                  </details>
                 </fieldset>
                 <p class="save-status" role="status"></p>
                 <button class="secondary workspace-retry" type="button" hidden>Retry</button>

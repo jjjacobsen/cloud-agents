@@ -125,8 +125,8 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
     options = next;
     const target = next?.minutes !== undefined ? `${number(next.minutes)} min` : next?.tokens !== undefined ? `${number(next.tokens)} tokens` : next?.finalPrompt ? 'Final prompt' : '';
     const name = recipients().find(agent => agent.id === to)?.name;
-    badge.textContent = to ? 'Handoff to ' + (name ?? 'unavailable agent') : '';
-    const label = [target, name && 'Handoff to ' + name].filter(Boolean).join(' · ') || 'Run target and handoff for next message';
+    badge.textContent = to ? 'Hand off to ' + (name ?? 'unavailable agent') : '';
+    const label = [target, name && 'Hand off to ' + name].filter(Boolean).join(' · ') || 'Run target and handoff for next message';
     toggle.toggleAttribute('data-configured', Boolean(target || to));
     toggle.title = label;
     toggle.setAttribute('aria-label', label);
@@ -145,7 +145,7 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
     if (choices.length || recipient) {
       const section = document.createElement('div');
       section.className = 'run-fields';
-      section.innerHTML = '<label>Allow one handoff to<select><option value="">No handoff</option></select></label><p class="save-status" hidden>Anyone with access to either chat can see the request and reply</p>';
+      section.innerHTML = '<label>Hand off to agent<select><option value="">No handoff</option></select></label><p class="save-status" hidden>Anyone with access to either chat can see the exchanged messages</p>';
       picker = section.querySelector('select')!;
       for (const agent of choices) picker.add(new Option(agent.name, agent.id));
       picker.value = recipient ?? '';

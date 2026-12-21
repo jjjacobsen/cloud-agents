@@ -398,7 +398,7 @@ for (const port of [4310, 4312]) {
             if (!recipient || !authorizeHandoff(id, request.id, recipient.info.id, device.id)) {
               return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Handoff access denied' }));
             }
-            handoff = { name: recipient.info.name, reply: false };
+            handoff = { name: recipient.info.name, step: 0 };
           }
           entry.submitting.add(request.id);
           target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options, handoff }));
@@ -434,13 +434,13 @@ function register(peer: WebSocket, id: string) {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
     if (parsed.type === 'handoff') {
-      let error;
       try {
-        error = enqueueHandoff(id, parsed.runId, parsed.text);
+        const error = enqueueHandoff(id, parsed.runId, parsed.text);
+        peer.send(JSON.stringify({ type: 'handoffResult', id: parsed.id, error }));
       } catch {
-        error = 'Could not queue handoff';
+        // No result: the runner retries the same send after a timeout.
+        console.error('Could not confirm handoff enqueue');
       }
-      peer.send(JSON.stringify({ type: 'handoffResult', id: parsed.id, error }));
       return;
     }
     if (parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {

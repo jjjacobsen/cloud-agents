@@ -36,6 +36,16 @@ export function makeGuestTools() {
     connection,
     extension,
     env,
+    async repositoryNames() {
+      let output = '';
+      const result = await env().exec(['sh', '-c', 'cd /home/agent && { [ ! -d repositories ] || find repositories -mindepth 2 -maxdepth 2 -name .git -printf "%P\\0"; }'], {
+        cwd, timeout: 5,
+        onOutput(text, _ctx, { stream }) { if (stream === 'stdout') output += text; },
+      }, context);
+      if (!result.ok || result.value.exitCode !== 0) throw new Error('Could not list additional repositories');
+      return output.split('\0').map(path => path.slice(0, -'/.git'.length))
+        .filter(name => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(name)).sort();
+    },
     async gitStatus() {
       const output = await git('--no-optional-locks', 'status', '--porcelain=v1', '--branch');
       if (output === undefined) return;

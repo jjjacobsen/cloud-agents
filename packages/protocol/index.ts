@@ -52,15 +52,19 @@ export type GitHubInfo = {
   repository: string; slug: string; status: 'install' | 'connected' | 'error'; message?: string;
 } | null;
 export type GitHubRequest =
-  | { action: 'github-register'; code: string; repository: string }
+  | { action: 'github-register'; code: string; repository: string; url?: string }
   | { action: 'github-check' | 'github-disconnect' };
 export type WorkspaceRequest =
   | GitHubRequest
-  | { action: 'status' | 'generate' }
+  | { action: 'status' }
+  | { action: 'generate'; url?: string }
+  | { action: 'archive'; name: string }
   | { action: 'identity'; name: string; email: string }
-  | { action: 'test' | 'clone'; url: string };
+  | { action: 'test' | 'clone'; url: string; target?: 'primary' | 'replace' | 'additional' };
 export type WorkspaceInfo = {
   github: GitHubInfo;
+  repositories: { name: string; remote: string }[];
+  archived?: string; generatedKey?: string;
   directory: string; name: string; email: string; publicKey: string; remote: string; occupied: boolean;
 };
 export type Agent = { id: string; slug: string; name: string; status: View['status'] | 'offline'; finishedRunId?: string };
@@ -71,7 +75,9 @@ export type Settings = {
   agents: (Choices & { id: string; name: string; instructions: string; catalog?: ModelCatalog })[];
 };
 export type RunnerConfig = Choices & { name: string; instructions: string };
-export type Handoff = { name: string; reply: boolean };
+export const handoffLimit = 5;
+// Steps count individual messages: even for requests, odd for replies, 2 × limit for the final receipt.
+export type Handoff = { name: string; step: number };
 export type RunAction = 'finish' | 'stop' | 'cancel';
 export type TerminalRequest =
   | { type: 'terminalOpen'; id: string }

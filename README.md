@@ -75,7 +75,7 @@ In **Settings → Notifications**, enable alerts on each paired browser. The opt
 
 ## Run controls and automations
 
-Use **Cancel** to remove a queued message before it starts. To ask another agent for work, use the clock → **Allow one handoff to** and describe the request in your prompt. The sending device needs access to both agents. One request and one reply are allowed. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
+Use **Cancel** to remove a queued message before it starts. To ask another agent for work, use the clock → **Hand off to agent** and describe the request in your prompt. The sending device needs access to both agents. The same pair can exchange up to five requests and five replies. Follow-ups stop when the task is complete. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
 
 Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a run. Stop cancels the current run, not queued messages or completed tool actions. Type a follow-up to queue it instead
 
@@ -99,7 +99,12 @@ Use the paperclip, drop files on the composer or paste them. Attach up to six fi
 
 For mobile projects, see [Optional Android testing on a Mac worker](docs/android.md)
 
-To clone a repository into `/home/agent/workspace`, open **Settings → Agents → Workspace** for the connected agent. Save the Git name and email. Select **Generate key**. On GitHub, add the public key under the repository’s **Settings → Deploy keys**, not your account settings. Allow write access only if the agent needs to push. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**
+Open **Settings → Agents → Workspace** and save the Git name and email under **Git identity**. Agents make local commits for completed work unless your instructions or repository rules say otherwise. Pushes require an explicit request
+
+The primary repository stays in `/home/agent/workspace`. **Add repository** clones a sibling into `/home/agent/repositories/<name>`. **Change repository** clones first, then archives the previous workspace, including uncommitted files. **Archive** moves an additional repository aside. Both keep the files under `/home/agent/repository-archives`. Changing the workspace does not reset the conversation or remove credentials
+
+- SSH: Select **Default SSH key → Generate key**. On GitHub, add the public key under the repository’s **Settings → Deploy keys**, not your account settings. Allow write access only if the agent needs to push. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**. For another repository, use **Generate deploy key** to give the new URL its own key instead of the default key
+- HTTPS: Enter a public URL without credentials. For a private GitHub primary, enter its HTTPS URL and complete the GitHub App setup below before cloning. Disconnect the old app before switching to another primary. Use SSH for private additional repositories and private Bitbucket repositories
 
 ## Sign in to a CLI
 
@@ -109,11 +114,11 @@ Select **Close** to end the shell. Terminal output does not enter the conversati
 
 ## Connect GitHub CLI
 
-After cloning a GitHub repository over SSH, open **Settings → Agents → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**
+After entering a primary GitHub HTTPS URL or cloning over SSH, open **Settings → Agents → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**
 
 The runner keeps the app key private. It renews a short-lived token for that repository only. The agent uses `gh` as the app, not your personal account. Anyone who can prompt the agent can use its access, including changing workflows and triggering deployments. Git over SSH still uses the separate deploy key
 
-**Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub to revoke the installation. For older guests, run `sudo bash images/base/install-gh.sh` from the installed application inside the VM
+**Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub only if no other agent needs it. A duplicate VM inherits the same app, SSH keys, CLI sessions, environment variables and provider credentials. For older guests, run `sudo bash images/base/install-gh.sh` from the installed application inside the VM
 
 ## Connect a model
 

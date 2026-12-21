@@ -8,7 +8,7 @@ import {
 import type { Handoff, RunAction } from '../../packages/protocol/index.ts';
 import type { ImageRef } from '../../packages/protocol/media.ts';
 import { validateOptions, type RunOptions, type RunStats } from '../../packages/protocol/runs.ts';
-import { makeHandoffs, type HandoffSend } from './handoffs.ts';
+import { canSendHandoff, makeHandoffs, type HandoffSend } from './handoffs.ts';
 
 export const Prompt = defineEntry<{ id?: string; author: string; images?: ImageRef[] }>('cloud.prompt');
 export const earlyEnd = '[[cloud-run:done]]';
@@ -104,6 +104,9 @@ export function makeRuns(sendHandoff?: HandoffSend) {
     if (live.run.taskId !== taskId && !live.tools?.some(tool => tool.taskId === taskId)) return;
     return { id: active.id, handoff: active.handoff };
   }, sendHandoff);
+  function toolsFor(handoff?: Handoff) {
+    return canSendHandoff(handoff) ? null : handoffs.tools;
+  }
   async function used(ctx: Context = context) { return sum(await harness.usage(ctx)); }
   async function stats(active: Active, total: Counters, ctx: Context = context): Promise<RunStats> {
     const first = await harness.getTask(active.firstTask, ctx);
@@ -229,7 +232,7 @@ export function makeRuns(sendHandoff?: HandoffSend) {
               type: 'input', requestId: id, content, whenBusy: 'reject', onAbort: 'keep',
               entry: { kind: Prompt.kind, data: { id, author, ...(images ? { images } : {}) } },
             });
-            if (handoff) await configure(tx, root.id, { tools: null });
+            if (handoff) await configure(tx, root.id, { tools: toolsFor(handoff) });
             const next = { id, options, submission, baseline: total, placed, firstTask: live.run!.taskId, ...(handoff ? { handoff } : {}) };
             state.active = next;
             state.queue.shift();
@@ -269,7 +272,7 @@ export function makeRuns(sendHandoff?: HandoffSend) {
       harness = host;
       root = conversation;
       notify = publish;
-      await root.configure({ tools: (await read())?.active?.handoff ? null : handoffs.tools }, context);
+      await root.configure({ tools: toolsFor((await read())?.active?.handoff) }, context);
     },
     async resume() {
       detach = harness.observeCommits({

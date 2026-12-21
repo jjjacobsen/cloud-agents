@@ -221,7 +221,7 @@ export async function manageGitHub(request: GitHubRequest, remote: string): Prom
         return;
       }
 
-      const repository = /^git@github\.com:([\w][\w.-]*\/[\w][\w.-]*)\.git$/i.exec(remote)?.[1];
+      const repository = /^(?:git@github\.com:|https:\/\/github\.com\/)([\w][\w.-]*\/[\w][\w.-]*)$/i.exec(remote)?.[1].replace(/\.git$/, '');
       const app = loadConfig();
       const expected = request.action === 'github-register' ? request.repository : app?.repository;
       if (!repository || repository.toLowerCase() !== expected?.toLowerCase()) {

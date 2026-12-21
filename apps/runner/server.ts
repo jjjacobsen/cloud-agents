@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
-import type { ProviderEvent, RunnerConfig, RunnerMessage, ServerMessage, View } from '../../packages/protocol/index.ts';
+import { handoffLimit, type ProviderEvent, type RunnerConfig, type RunnerMessage, type ServerMessage, type View } from '../../packages/protocol/index.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
 import { environment } from './environment.ts';
 import { readPicture } from './images.ts';
@@ -26,30 +27,41 @@ function send(connection: WebSocket, message: ServerMessage) {
   if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify(message));
 }
 
-const handoffs = new Map<string, { connection: WebSocket; resolve: (error?: string) => void }>();
-async function sendHandoff(runId: string, text: string, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  const connection = socket;
-  if (connection?.readyState !== WebSocket.OPEN) return 'Web server is offline';
+type HandoffResult = Extract<RunnerMessage, { type: 'handoffResult' }>;
+const handoffs = new Map<string, { connection: WebSocket; resolve: (result?: HandoffResult) => void }>();
+async function tryHandoff(connection: WebSocket, runId: string, text: string, signal?: AbortSignal) {
   const id = randomUUID();
-  const { promise, resolve } = Promise.withResolvers<string | undefined>();
+  const { promise, resolve } = Promise.withResolvers<HandoffResult | undefined>();
   const timeout = AbortSignal.timeout(15_000);
   const waiting = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const abort = () => resolve('No confirmation from the web server');
-  const closed = () => resolve('Web server disconnected');
-  waiting.addEventListener('abort', abort, { once: true });
-  connection.once('close', closed);
+  const retry = () => resolve(undefined);
+  waiting.addEventListener('abort', retry, { once: true });
+  connection.once('close', retry);
   handoffs.set(id, { connection, resolve });
   try {
     connection.send(JSON.stringify({ type: 'handoff', id, runId, text } satisfies ServerMessage), error => {
-      if (error) closed();
+      if (error) retry();
     });
     return await promise;
   } finally {
     handoffs.delete(id);
-    connection.off('close', closed);
-    waiting.removeEventListener('abort', abort);
+    connection.off('close', retry);
+    waiting.removeEventListener('abort', retry);
   }
+}
+
+async function sendHandoff(runId: string, text: string, signal?: AbortSignal) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    signal?.throwIfAborted();
+    if (socket?.readyState === WebSocket.OPEN) {
+      const result = await tryHandoff(socket, runId, text, signal);
+      signal?.throwIfAborted();
+      if (result) return result.error;
+    }
+    // A lost confirmation leaves the same durable tool call pending, not a new message.
+    if (attempt < 2) await delay(1500, undefined, { signal });
+  }
+  return 'No handoff confirmation from the web server';
 }
 
 let model = await loadModelConfig();
@@ -107,7 +119,7 @@ function connect() {
     }
     if (message.type === 'handoffResult') {
       const request = handoffs.get(message.id);
-      if (request?.connection === connection) request.resolve(message.error);
+      if (request?.connection === connection) request.resolve(message);
       return;
     }
     if (message.type === 'skills') {
@@ -140,15 +152,16 @@ function connect() {
     }
     if (message.type === 'workspace') {
       const { id, request } = message;
-      if (!guest || managingWorkspace || (request.action === 'clone' && (view.status === 'running' || view.queue.length))) {
+      const changesFiles = request.action === 'clone' || request.action === 'archive';
+      if (!guest || managingWorkspace || (changesFiles && (view.status === 'running' || view.queue.length))) {
         const error = !guest ? 'Workspace setup requires an agent VM' : 'Workspace is busy. Try again when the agent is idle';
         return send(connection, { type: 'workspace', id, result: { error } });
       }
       managingWorkspace = true;
-      cloning = request.action === 'clone';
+      cloning = changesFiles;
       try {
         const result = await workspace(request);
-        if (cloning) await session.refreshGit();
+        if (cloning) await session.refreshGit(result.repositories.map(repo => repo.name));
         send(connection, { type: 'workspace', id, result });
       } catch (error) {
         send(connection, { type: 'workspace', id, result: { error: (error as Error).message } });
@@ -238,8 +251,9 @@ function connect() {
     const invalid = images !== undefined && pictureError(images);
     if (invalid) return send(connection, { type: 'error', id, message: invalid });
     if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select a model in agent settings first' });
-    if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the repository to finish cloning' });
-    if (handoff !== undefined && (!handoff || typeof handoff.name !== 'string' || !handoff.name.trim() || typeof handoff.reply !== 'boolean')) {
+    if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the workspace change to finish' });
+    if (handoff !== undefined && (!handoff || typeof handoff.name !== 'string' || !handoff.name.trim()
+        || !Number.isInteger(handoff.step) || handoff.step < 0 || handoff.step > 2 * handoffLimit)) {
       return send(connection, { type: 'error', id, message: 'Invalid handoff recipient' });
     }
     try {

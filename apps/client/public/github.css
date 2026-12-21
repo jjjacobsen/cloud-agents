@@ -1,8 +1,8 @@
 .github-settings, .github-settings form, .github-app { display: grid; gap: 10px; }
 .github-settings form > button { justify-self: start; }
 .github-settings .select-field { max-width: 24rem; }
-.github-settings .secondary:disabled { border: 1px solid transparent; }
 .github-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.github-settings button[aria-disabled="true"] { opacity: .55; cursor: default; }
 .github-feedback {
   block-size: 3em;
   overflow: auto;
