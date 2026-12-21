@@ -39,7 +39,7 @@ button.run-toggle:is(:hover, :focus-visible):not(:disabled) { background: var(--
 }
 #run-dialog::backdrop { background: #0007; }
 #run-dialog h2 { margin-bottom: 12px; font-size: 18px; }
-#run-dialog form, .run-fields { display: grid; gap: 10px; }
+#run-dialog form, .run-dialog-fields, .run-fields { display: grid; gap: 10px; }
 .run-fields > label { display: grid; min-width: 0; gap: 4px; }
 .run-fields :is(input:not(.select-search), textarea) {
   width: 100%;

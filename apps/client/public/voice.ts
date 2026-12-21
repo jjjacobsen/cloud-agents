@@ -234,7 +234,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     toggle.disabled = !visibleAgent || Boolean(active && !here) || shown === 'transcribing';
     if (shown === 'recording') icon(toggle, 'stop', 'Stop recording');
     else if (shown === 'idle') icon(toggle, 'mic', 'Record voice');
-    else if (shown === 'opening') icon(toggle, 'cancel', 'Cancel microphone request');
+    else if (shown === 'opening') icon(toggle, 'mic', 'Cancel microphone request');
     else icon(toggle, null, labels.transcribing);
     activity.hidden = shown !== 'recording' && shown !== 'transcribing';
     if (shown === 'transcribing' && focus === toggle) discard.focus({ preventScroll: true });

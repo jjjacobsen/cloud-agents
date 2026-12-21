@@ -12,7 +12,7 @@ button.voice-control {
 button.voice-control:is(:hover, :focus-visible):not(:disabled, [data-stage="recording"]) { background: var(--subtle); color: var(--text); }
 button.voice-control[data-stage="recording"] { background: var(--error-wash); color: var(--error); }
 button.voice-control[data-stage="recording"]:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--error-wash), var(--error) 8%); }
-button.voice-control:is([data-stage="opening"], [data-stage="transcribing"])::after {
+button.voice-control[data-stage="transcribing"]::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -24,7 +24,7 @@ button.voice-control:is([data-stage="opening"], [data-stage="transcribing"])::af
   border-radius: 50%;
 }
 @media (prefers-reduced-motion: no-preference) {
-  button.voice-control:is([data-stage="opening"], [data-stage="transcribing"])::after { animation: voice-spin .8s linear infinite; }
+  button.voice-control[data-stage="transcribing"]::after { animation: voice-spin .8s linear infinite; }
 }
 @keyframes voice-spin { to { transform: rotate(1turn); } }
 .voice-activity {
