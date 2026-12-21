@@ -18,9 +18,18 @@ export function setupScroll(timeline: HTMLElement) {
   function release() {
     clearTimeout(releaseTimer);
     timeline.style.overflowY = '';
-    timeline.removeEventListener('wheel', waitForQuiet);
+    timeline.removeEventListener('wheel', blockMomentum);
+    timeline.removeEventListener('scroll', scrollToBottom);
+    // Restoring Chrome's scrollbar can rewrap the last message.
+    scrollToBottom();
     timeline.removeEventListener('pointerdown', release);
     document.removeEventListener('keydown', release);
+  }
+
+  function blockMomentum(event: WheelEvent) {
+    if (event.ctrlKey) return;
+    if (event.cancelable) event.preventDefault();
+    waitForQuiet();
   }
 
   function waitForQuiet() {
@@ -31,7 +40,8 @@ export function setupScroll(timeline: HTMLElement) {
   button.addEventListener('click', () => {
     timeline.style.overflowY = 'hidden';
     scrollToBottom();
-    timeline.addEventListener('wheel', waitForQuiet, { passive: true });
+    timeline.addEventListener('wheel', blockMomentum, { passive: false });
+    timeline.addEventListener('scroll', scrollToBottom);
     timeline.addEventListener('pointerdown', release);
     document.addEventListener('keydown', release);
     waitForQuiet();
