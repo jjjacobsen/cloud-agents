@@ -81,6 +81,13 @@ For GitHub CLI, the admin browser returns a one-time app registration code throu
 
 The web server can see content and, if compromised, could impersonate a device under this design. Use a separate installation for sensitive agents until the runner can independently verify device authorization. Do not give the public web process host administration keys. Keep VM management on a separate operator path
 
+### Optional public access (not implemented)
+
+Keep the existing Tailscale access. Use one Cloudflare Tunnel with two separate public hostnames:
+
+- `family.example.com`: Cloudflare Access sends a one-time PIN to an allowlisted email address before browser pairing. Pair family browsers with non-admin grants to isolated agents only
+- `hooks.example.com`: Expose only `POST /hooks/:id`. Use existing webhook signature or bearer token checks. Do not use browser Access or expose any other routes on this hostname
+
 ## Interaction and tools
 
 - Show agents and their states in a sidebar: offline, idle, running, waiting for input, or finished. Open directly into the conversation. Render recent messages first and load older history on demand. Measure streaming and scrolling on mobile before considering WebAssembly

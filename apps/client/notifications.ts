@@ -11,7 +11,8 @@ const pushLifetime = pushTTL * 1000;
 const pingLifetime = 15_000;
 const clickLifetime = 86_400_000;
 const pushPaths = new Map([
-  ['https://fcm.googleapis.com', /^\/fcm\/send\/[\w:-]+$/],
+  ['https://fcm.googleapis.com', /^\/(?:fcm\/send|wp|preprod\/wp)\/[\w:-]+$/],
+  ['https://jmt17.google.com', /^\/fcm\/send\/[\w:-]+$/],
   ['https://updates.push.services.mozilla.com', /^\/wpush\/v[12]\/[\w-]+$/],
 ]);
 
@@ -143,7 +144,7 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
   json(res, 400, { error: 'Expected a JSON object' });
 }
 
-export async function notifications(req: IncomingMessage, res: ServerResponse, device: Device): Promise<void> {
+export async function notifications(req: IncomingMessage, res: ServerResponse, device: Device, agentName: (id: string) => string | undefined): Promise<void> {
   const db = store();
   const getTarget = () => db.prepare('SELECT * FROM targets WHERE device_id = ?').get(device.id) as Target | undefined;
   if (req.method === 'GET') {
@@ -155,7 +156,7 @@ export async function notifications(req: IncomingMessage, res: ServerResponse, d
         (target.push_agent && !allowed(device, target.push_agent)) ||
         target.pushed_at <= Date.now() - (id === null ? pushLifetime : clickLifetime) ||
         (id !== null && target.push_id !== id)) return json(res, 200, null);
-      return json(res, 200, id === null ? { id: target.push_id } : {
+      return json(res, 200, id === null ? { id: target.push_id, name: target.push_agent && agentName(target.push_agent) } : {
         path: target.push_slug ? `/c/${encodeURIComponent(target.push_slug)}` : '/',
       });
     }
@@ -175,7 +176,7 @@ export async function notifications(req: IncomingMessage, res: ServerResponse, d
   switch (body.action) {
     case 'enable': {
       const url = webPushURL(body.endpoint);
-      if (!url) return json(res, 400, { error: 'This browser push service is not supported' });
+      if (!url) return json(res, 200, { unsupported: true });
       const endpoint = url.href;
       const previous = db.prepare('SELECT device_id FROM targets WHERE endpoint = ? AND device_id <> ?').get(endpoint, device.id);
       if (previous) clearEndpoint(previous.device_id as string, endpoint);

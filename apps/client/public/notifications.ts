@@ -55,7 +55,7 @@ function ping(context: AudioContext) {
   tone.frequency.setValueAtTime(660, now);
   tone.frequency.setValueAtTime(880, now + 0.1);
   level.gain.setValueAtTime(0, now);
-  level.gain.linearRampToValueAtTime(0.12, now + 0.02);
+  level.gain.linearRampToValueAtTime(0.15, now + 0.02);
   level.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
   tone.connect(level).connect(context.destination);
   tone.start(now);
@@ -68,8 +68,8 @@ function pageAlerts() {
     localStorage.getItem(pageAlertKey()) === 'on';
 }
 
-export async function completionAlert() {
-  if (paired && pageAlerts()) new Notification('Cloud Agents', { body: 'An agent finished a run', tag: 'cloud-agents' });
+export async function completionAlert(name: string) {
+  if (paired && pageAlerts()) new Notification('Cloud Agents', { body: `${name} finished a run`, tag: 'cloud-agents' });
   if (polling || !paired || !preferences?.sound || audio?.state !== 'running') return;
   polling = true;
   const context = audio;
@@ -146,7 +146,7 @@ export function setupNotifications() {
     const local = Boolean(pageAlerts());
     enable.hidden = !alertsSupported || Boolean(appleMobile && !standalone) || canPush || local;
     enable.disabled = busy || !preferences || (pushSupported && !registration && !workerError) || denied;
-    disable.hidden = !(preferences?.alerts || subscribed || local);
+    disable.hidden = !(preferences?.alerts || local);
     disable.disabled = busy || !preferences;
     sound.disabled = busy || !preferences || !window.AudioContext;
     sound.textContent = preferences?.sound ? 'Disable completion sound' : 'Enable completion sound';
@@ -195,6 +195,10 @@ export function setupNotifications() {
       } catch (error) {
         if (appleMobile || Notification.permission !== 'granted') throw error;
       }
+      if (subscription) {
+        const result = await request<{ unsupported?: boolean }>({ action: 'enable', endpoint: subscription.endpoint });
+        if (result.unsupported) subscription = undefined;
+      }
     }
     if (!subscription) {
       if (appleMobile || await Notification.requestPermission() !== 'granted') throw new Error('Browser alerts are unavailable');
@@ -205,7 +209,6 @@ export function setupNotifications() {
     }
     localStorage.removeItem(pageAlertKey());
     subscribed = true;
-    await request({ action: 'enable', endpoint: subscription.endpoint });
     await changed();
     return 'Browser alerts enabled';
   });

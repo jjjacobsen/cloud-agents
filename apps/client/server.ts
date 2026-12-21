@@ -122,7 +122,7 @@ function authorize(peer: WebSocket, runner: WebSocket | undefined) {
 
 function sendDirectory(peer: WebSocket, device: Device, completed?: string) {
   const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id));
-  peer.send(JSON.stringify({ type: 'agents', completed: completed && allowed(device, completed) || undefined, agents: entries.sort((a, b) => a.id.localeCompare(b.id)) }));
+  peer.send(JSON.stringify({ type: 'agents', completed: entries.find(agent => agent.id === completed)?.name, agents: entries.sort((a, b) => a.id.localeCompare(b.id)) }));
 }
 
 function publishAgents(completed?: string) {
@@ -246,7 +246,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     if (req.url.split('?', 1)[0] === '/api/notifications') {
       const device = identify(req);
       if (!device) return res.writeHead(401).end();
-      void notifications(req, res, device).catch(() => res.writeHead(500).end());
+      void notifications(req, res, device, id => agents.get(id)?.info.name).catch(() => res.writeHead(500).end());
       return;
     }
     api(req, res, identify(req), revoke, syncSettings, machineRequest, requestRunner).catch(error => {

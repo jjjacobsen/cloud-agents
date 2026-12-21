@@ -46,7 +46,7 @@ Select the microphone beside Send, then Stop. The web host transcribes audio in 
 
 ## Notifications
 
-In **Settings → Notifications**, enable alerts on each paired browser. The optional sound needs an open page. On iOS 16.4 or later, use Safari → Share → Add to Home Screen, open the installed app and pair it if prompted. Use **Send test alert**. The web host sends a generic alert through the browser push service. It does not need public inbound access
+In **Settings → Notifications**, enable alerts on each paired browser. The optional sound needs an open page. On iOS 16.4 or later, use Safari → Share → Add to Home Screen, open the installed app and pair it if prompted. Use **Send test alert**. The push service receives no chat content. Alerts can show the agent name on the lock screen when the browser can reach the web host. It does not need public inbound access
 
 ## Run controls and automations
 

@@ -768,8 +768,8 @@ function startSession(profile: Device) {
   for (const link of settingsNav) link.hidden = !profile.admin && !['/settings/voice', '/settings/notifications'].includes(link.pathname);
   syncRoute();
   stopDirectory = connect('/agents', data => {
-    const message: { type: 'agents'; agents: Agent[]; completed?: boolean } = JSON.parse(data);
-    if (message.completed) void completionAlert();
+    const message: { type: 'agents'; agents: Agent[]; completed?: string } = JSON.parse(data);
+    if (message.completed) void completionAlert(message.completed);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
     const wasLoading = Boolean(listState);
