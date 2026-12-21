@@ -41,7 +41,7 @@
   display: inline-block;
   width: .6em;
   height: 1em;
-  vertical-align: text-bottom;
+  vertical-align: -.12em;
   background: var(--muted);
 }
 .terminal textarea {
