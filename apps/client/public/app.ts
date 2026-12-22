@@ -223,7 +223,6 @@ function captureVoiceDraft() {
 function renderAgent() {
   const name = selected?.name ?? '';
   const initial = name.charAt(0).toUpperCase();
-  if (!settingsSection) document.title = selected ? `${name} · Cloud Agents` : 'Cloud Agents';
   emptyName.textContent = name;
   emptyAvatar.textContent = initial;
   for (const row of messages.querySelectorAll('.assistant')) {
@@ -820,7 +819,6 @@ function syncRoute() {
     return;
   }
 
-  document.title = 'Settings · Cloud Agents';
   if (previous === settingsSection) {
     if (settingsSection === 'agents' && settings?.agents.length) showEditor(true);
     return;
@@ -898,7 +896,6 @@ function showPairing(error = '') {
   home.hidden = sidebar.hidden = conversation.hidden = openSettings.hidden = settingsPage.hidden = true;
   document.body.classList.remove('loading');
   document.body.classList.add('pairing');
-  document.title = 'Cloud Agents';
   pairError.textContent = error;
   pairScreen.hidden = pairSubmit.disabled = false;
   if (matchMedia('(hover: hover) and (pointer: fine)').matches) (pairCode.value ? pairName : pairCode).focus();
