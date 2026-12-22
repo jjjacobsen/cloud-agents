@@ -1,3 +1,5 @@
+export { bashLabel };
+
 const descriptions = new Map(Object.entries({
   cd: 'Change directory', set: 'Set shell options', export: 'Set environment variables',
   unset: 'Unset shell variables', source: 'Load shell settings', '.': 'Load shell settings',
@@ -18,7 +20,7 @@ function subcommands(args: string[], withValue: string[]) {
   return args.slice(i);
 }
 
-export function bashLabel(command: string): string {
+function bashLabel(command: string): string {
   // Keep quoted words together. Labels use only fixed text and known command names.
   const words = command.replace(/\\\n/g, '').match(/#[^\n]*|(?:\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|[^\s;&|'"`\\])+|[;&|\n]/g) ?? [];
   let fallback = 'Run shell command';
