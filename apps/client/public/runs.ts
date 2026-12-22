@@ -94,7 +94,8 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
   toggle.setAttribute('aria-haspopup', 'dialog');
   toggle.setAttribute('aria-controls', 'run-dialog');
   toggle.innerHTML = clockIcon;
-  box.querySelector('#send')!.before(toggle);
+  toggle.append('Target and handoff');
+  box.querySelector('#open-terminal')!.before(toggle);
 
   const badge = document.createElement('span');
   badge.id = 'handoff';

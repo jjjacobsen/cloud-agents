@@ -69,7 +69,8 @@ export function setupAttachments(composer: HTMLFormElement, prompt: HTMLTextArea
   button.setAttribute('aria-label', button.title);
   button.innerHTML = '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 11.5 12 7a2.1 2.1 0 0 1 3 3l-6 6a3.5 3.5 0 0 1-5-5l7-7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   button.disabled = prompt.disabled;
-  box.querySelector('#send')!.before(input, button);
+  button.append('Attach files');
+  box.querySelector('#chat-actions')!.prepend(input, button);
   button.addEventListener('pointerdown', event => {
     if (document.activeElement === prompt) event.preventDefault();
   });

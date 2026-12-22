@@ -13,6 +13,8 @@ bash ops/android.sh setup
 
 In **Settings → Agents → Virtual machine**, select **Attach device** on an idle running VM. This installs the matching guest CLI through mise. Wait for **Connected**. The Mac starts `mobile-test`, checks its identity and boot status, and forwards the [restricted proxy](https://agent-device.dev/docs/remote-proxy) to guest loopback through SSH. The guest gets a temporary token under `/run`, not Mac shell or ADB access. No public listener is needed
 
+For **+ → Android viewer**, the Mac needs FFmpeg at `/opt/homebrew/bin/ffmpeg`. The host checks the assignment and emulator identity before each on-demand preview. It converts frames in memory without giving the VM ADB access
+
 Use **Detach device** before deleting or restoring the VM. Duplicates do not inherit access. VM backups do not include emulator data. If the connection stays pending, check `launchctl print gui/$(id -u)/local.cloud-agents.android`, the installed CLI version and port availability on the Mac
 
 ## Test an APK

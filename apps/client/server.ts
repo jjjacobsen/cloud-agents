@@ -8,7 +8,8 @@ import { validateOptions } from '../../packages/protocol/runs.ts';
 import { automationReply, startAutomations, webhook } from './automations.ts';
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
-import { registerHost, machine, managing } from './provisioning.ts';
+import { openViewer, revokeViewers, viewerResponse } from './viewers.ts';
+import { androidHost, registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
 import type { Agent, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
@@ -32,6 +33,8 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/viewer.ts', ['text/javascript', stripTypeScriptTypes(asset('viewer.ts'))]],
+  ['/viewer.css', ['text/css', asset('viewer.css')]],
   ['/terminal.ts', ['text/javascript', stripTypeScriptTypes(asset('terminal.ts'))]],
   ['/terminal.css', ['text/css', asset('terminal.css')]],
   ['/automations.ts', ['text/javascript', stripTypeScriptTypes(asset('automations.ts'))]],
@@ -62,7 +65,7 @@ const files = new Map([
 ]);
 
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
-const terminalSockets = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload: 64 * 1024 });
+const interactiveSockets = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload: 64 * 1024 });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
 type Registration = { completed?: string; modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
@@ -158,7 +161,8 @@ function openTerminal(peer: WebSocket, agent: string, device: Device) {
 }
 
 function sendDirectory(peer: WebSocket, device: Device, completed?: string) {
-  const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id));
+  const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id))
+    .map(info => device.admin && androidHost(info.id) ? { ...info, android: true } : info);
   peer.send(JSON.stringify({ type: 'agents', completed: entries.find(agent => agent.id === completed)?.name, agents: entries.sort((a, b) => a.id.localeCompare(b.id)) }));
 }
 
@@ -196,6 +200,7 @@ syncSettings();
 
 function revoke(id: string, grants?: string[]) {
   if (grants === undefined) {
+    revokeViewers(id);
     for (const [key, terminal] of terminals) {
       if (terminal.device === id) closeTerminal(key, 4001);
     }
@@ -335,19 +340,29 @@ for (const port of [4310, 4312]) {
   if (port === 4310) http.requestTimeout = 24 * 60 * 60_000;
   http.on('upgrade', (req, socket, head) => {
     const list = req.url === '/agents';
-    const [, route, id] = req.url?.match(/^\/(runner|host|live|authorize|terminal)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
-    const browser = (list || route === 'live' || route === 'authorize' || route === 'terminal') && sameOrigin(req);
+    const [, route, id] = req.url?.match(/^\/(runner|host|live|authorize|terminal|viewer\/browser|viewer\/device)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
+    const viewer = route === 'viewer/browser' || route === 'viewer/device';
+    const browser = (list || route === 'live' || route === 'authorize' || route === 'terminal' || viewer) && sameOrigin(req);
     const runner = port === 4310 && route === 'runner' && !req.headers.origin && !agents.get(id)?.runner;
     const host = port === 4310 && route === 'host' && !req.headers.origin;
     if (!browser && !runner && !host) return socket.destroy();
 
-    const upgrades = route === 'terminal' ? terminalSockets : sockets;
+    const upgrades = route === 'terminal' || viewer ? interactiveSockets : sockets;
     upgrades.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
       if (host) return registerHost(peer, id, removeMachine, syncSettings);
       if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
+      if (viewer) {
+        if (!device.admin) return peer.close(4003);
+        const record = machineRecord(id);
+        if (!record || record.retired || managing(id)) return peer.close(4003, 'VM unavailable');
+        const browserView = route === 'viewer/browser';
+        const source = browserView ? agents.get(id)?.runner : androidHost(id);
+        if (source?.readyState !== WebSocket.OPEN) return peer.close(4004, browserView ? 'Agent offline' : 'Android unavailable');
+        return openViewer(peer, id, device.id, source, browserView);
+      }
       if (route === 'terminal') return openTerminal(peer, id, device);
       if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);
       if (!list && !allowed(device, id)) return peer.close(4003);
@@ -433,6 +448,7 @@ function register(peer: WebSocket, id: string) {
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
+    if (parsed.type === 'viewerFrame' || parsed.type === 'viewerExit') return viewerResponse(peer, parsed);
     if (parsed.type === 'handoff') {
       try {
         const error = enqueueHandoff(id, parsed.runId, parsed.text);

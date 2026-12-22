@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
+import { viewerResponse } from './viewers.ts';
 import type { Agent } from '../../packages/protocol/index.ts';
 import { backupDirectory, finishTransfer, listBackups, prepareBackup, prepareRestore, readBackup, type BackupMetadata } from './backups.ts';
 import { backupMetadata, restoreAgent, machineRecord, provisionJobs, rememberMachine, retireAgent, saveProvisionJob, slugFor, settings } from './settings.ts';
@@ -22,6 +23,13 @@ function busy(id: string) {
 
 function live(host: Host | undefined) {
   if (host?.socket.readyState === WebSocket.OPEN && Date.now() - host.updated < 35_000) return host.inventory;
+}
+
+export function androidHost(agent: string) {
+  for (const [id, host] of hosts) {
+    const android = live(host)?.android;
+    if (android?.ready && android.assigned === agent && machineRecord(agent)?.host === id) return host.socket;
+  }
 }
 
 export function hostInventory() {
@@ -245,10 +253,12 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
   socket.on('close', () => {
     if (host.operation) complete(host.operation, 'Host disconnected. Check the VM state before retrying');
     hosts.delete(id);
+    if (host.inventory?.android?.ready) sync();
   });
   socket.on('message', data => {
     let message;
     try { message = JSON.parse(data.toString()); } catch { return socket.close(1007); }
+    if (message?.type === 'viewerFrame' || message?.type === 'viewerExit') return viewerResponse(socket, message);
     if (message?.type === 'inventory') {
       if (!Array.isArray(message.vms) || ![message.cpus, message.memory, message.disk, message.availableMemory, message.availableDisk].every(Number.isFinite)) return socket.close(1007);
       const inventory: Inventory = message;
@@ -259,8 +269,10 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
         if (!vm || typeof vm.id !== 'string' || ![vm.cpus, vm.memory, vm.disk].every(Number.isFinite)) return socket.close(1007);
         rememberMachine(id, vm);
       }
+      const previous = host.inventory?.android;
       host.inventory = inventory;
       host.updated = Date.now();
+      if (previous?.ready !== android?.ready || previous?.assigned !== android?.assigned) sync();
       return;
     }
     if (message?.type === 'managed') {

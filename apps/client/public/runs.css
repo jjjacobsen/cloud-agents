@@ -1,25 +1,3 @@
-button.run-toggle, #open-terminal {
-  position: relative;
-  justify-content: center;
-  width: 34px;
-  min-height: 34px;
-  padding: 0;
-  border-radius: 5px;
-  background: var(--hover);
-  color: var(--muted);
-}
-button.run-toggle[data-configured] { background: var(--accent-wash); color: var(--accent); }
-button.run-toggle[data-configured]::after {
-  position: absolute;
-  inset: 5px 5px auto auto;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  content: '';
-}
-button.run-toggle:is(:hover, :focus-visible):not(:disabled), #open-terminal:is(:hover, :focus-visible):not(:disabled) { background: var(--subtle); color: var(--text); }
-
 #run-dialog {
   width: min(400px, calc(100% - 24px));
   max-height: calc(100dvh - 24px);

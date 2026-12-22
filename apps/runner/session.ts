@@ -132,6 +132,8 @@ function entryMessages(entries: readonly EntryRecord[], receipts?: ReadonlyMap<n
       if (activity?.status === 'running' && message.isError) {
         activity = { ...activity, status: 'failed', detail: 'Worker stopped before returning a summary' };
       }
+      // Durable stamps the result when it settles the call, including errors and aborts.
+      if (activity?.startedAt !== undefined) activity = { ...activity, endedAt: message.timestamp };
       const text = activity ? 'Subagent' : `${message.toolName}:\n${contentText(message.content)}`;
       const images = message.toolName === 'imagegen' || activity
         ? (message.details as { images?: ImageRef[] } | undefined)?.images : undefined;

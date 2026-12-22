@@ -246,6 +246,15 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 @media (min-width: 900px) {
   .activity-model::before { content: "(" attr(data-provider) ") "; }
 }
+.activity-elapsed {
+  flex: none;
+  min-width: 6ch;
+  color: var(--muted);
+  font: 12px/1.5 var(--mono);
+  text-align: end;
+  white-space: nowrap;
+}
+.activity-elapsed:empty { display: none; }
 .activity-status {
   flex: none;
   width: 62px;
@@ -363,7 +372,7 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 .compose-box {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(4, auto);
+  grid-template-columns: minmax(0, 1fr) repeat(3, auto);
   align-items: center;
   gap: 2px 6px;
   padding: 4px;
@@ -371,9 +380,54 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   border-radius: 9px;
   background: var(--surface);
 }
-.compose-box:has(> #open-terminal:not([hidden])) { grid-template-columns: minmax(0, 1fr) repeat(5, auto); }
-@media (max-width: 360px) {
-  .compose-box { column-gap: 3px; }
+#more-actions {
+  position: relative;
+  justify-content: center;
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--muted);
+}
+#more-actions:is(:hover, :focus-visible), #more-actions:has(+ :popover-open) { background: var(--subtle); color: var(--text); }
+#chat-actions {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(215px, 95vw);
+  max-height: 60dvh;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 6px 24px var(--shadow);
+}
+#chat-actions button {
+  width: 100%;
+  min-height: 40px;
+  gap: 10px;
+  padding: 6px 10px;
+  justify-content: start;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+}
+#chat-actions button:disabled { color: var(--muted); opacity: .65; }
+#chat-actions button:is(:hover, :focus-visible):not(:disabled) { background: var(--hover); }
+#chat-actions .run-toggle[data-configured], #more-actions:has(+ #chat-actions [data-configured]) {
+  color: var(--accent);
+  background: var(--accent-wash);
+}
+#more-actions:has(+ #chat-actions [data-configured])::after {
+  position: absolute;
+  inset: 5px 5px auto auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
 }
 .compose-box:has(#prompt:focus-visible) { background: var(--subtle); }
 #prompt, #prompt-measure {
@@ -402,10 +456,8 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 #prompt:placeholder-shown { overflow: hidden; white-space: nowrap; }
 .compose-box.multiline #prompt { grid-column: 1 / -1; }
 .compose-box > button { grid-row: 1; }
-#open-terminal { grid-column: 2; }
-.compose-box > .voice-control { grid-column: -5; }
-.compose-box > .attach-files { grid-column: -4; }
-.compose-box > .run-toggle { grid-column: -3; }
+#more-actions { grid-column: 2; }
+.compose-box > .voice-control { grid-column: 3; }
 .compose-box.multiline > :is(.voice-activity, button) { grid-row: 2; }
 #send { grid-column: -2; justify-content: center; width: 34px; min-height: 34px; padding: 0; border-radius: 5px; }
 #send[type="submit"] .stop-icon, #send[type="button"] .send-icon { display: none; }
@@ -681,6 +733,6 @@ form.settings-card { display: grid; gap: 12px; }
   .message .avatar { border-radius: 8px; font-size: 13px; }
   :is(.tool-details, .activity) > summary { gap: 6px; padding-inline: 8px; }
   .activity > summary > span:first-child { gap: 6px; }
-  .activity-model { font-size: 11px; }
+  .activity-model, .activity-elapsed { font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) { .dot[data-state="running"] { animation: none; } }

@@ -75,9 +75,9 @@ In **Settings → Notifications**, enable alerts on each paired browser. The opt
 
 ## Turn controls and automations
 
-Use **Cancel** to remove a queued message before it starts. To ask another agent for work, use the clock → **Hand off to agent** and describe the request in your prompt. The sending device needs access to both agents. The same pair can exchange up to five requests and five replies. Follow-ups stop when the task is complete. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
+Use **Cancel** to remove a queued message before it starts. To ask another agent for work, use **+ → Target and handoff → Hand off to agent** and describe the request in your prompt. The sending device needs access to both agents. The same pair can exchange up to five requests and five replies. Follow-ups stop when the task is complete. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
 
-Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a turn. Stop cancels the current turn, not queued messages or completed tool actions. Type a follow-up to queue it instead
+Use **+ → Target and handoff** to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a turn. Stop cancels the current turn, not queued messages or completed tool actions. Type a follow-up to queue it instead
 
 Each turn ends with a short chat message showing elapsed time and token usage across the agent, workers and compaction. The token count matches the target: input, output and cache writes. Repeated cache reads appear separately. Elapsed time starts when execution begins and includes interruptions
 
@@ -95,7 +95,7 @@ In **Settings → Agents → Skills**, upload a trusted folder or a single `SKIL
 
 In **Settings → Agents → Environment variables**, add `EXA_API_KEY` to enable Exa search and page retrieval. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
 
-Use the paperclip, drop files on the composer or paste them. Attach up to six files (48 MiB total). PNG, JPEG and WebP images require a vision model and count toward a 12 MiB image limit. Other files stay under `/home/agent/.cloud-agents-attachments` in the VM. The agent receives their paths. Canceling a prompt does not remove uploaded files. To generate images, connect a provider with image models and save a separate selection under **Image generation**. Generated files go into the workspace. Open or download the chat copies from the conversation
+Use **+ → Attach files**, drop files on the composer or paste them. Attach up to six files (48 MiB total). PNG, JPEG and WebP images require a vision model and count toward a 12 MiB image limit. Other files stay under `/home/agent/.cloud-agents-attachments` in the VM. The agent receives their paths. Canceling a prompt does not remove uploaded files. To generate images, connect a provider with image models and save a separate selection under **Image generation**. Generated files go into the workspace. Open or download the chat copies from the conversation
 
 For mobile projects, see [Optional Android testing on a Mac worker](docs/android.md)
 
@@ -106,9 +106,15 @@ The primary repository stays in `/home/agent/workspace`. **Add repository** clon
 - SSH: Select **Default SSH key → Generate key**. On GitHub, add the public key under the repository’s **Settings → Deploy keys**, not your account settings. Allow write access only if the agent needs to push. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**. For another repository, use **Generate deploy key** to give the new URL its own key instead of the default key
 - HTTPS: Enter a public URL without credentials. For a private GitHub primary, enter its HTTPS URL and complete the GitHub App setup below before cloning. Disconnect the old app before switching to another primary. Use SSH for private additional repositories and private Bitbucket repositories
 
+## View an agent's browser or Android screen
+
+Administrators can select **+ → Browser** to watch the VM's default browser session. Ask the agent to open the page and pause before you select **Take control**. This enables input without locking out the agent. On a phone, tap a field and select **Keyboard**. Closing the viewer does not close the browser or sign you out
+
+**+ → Android viewer** shows the attached emulator when connected. It is read-only. Opening either viewer replaces the previous viewer for that agent. Frames and input do not enter chat. Trust anyone with agent access with the signed-in browser session
+
 ## Sign in to a CLI
 
-As an administrator, select **VM terminal** beside the chat input or open **Settings → Agents → Virtual machine → Terminal** on a running VM. The shell runs as `agent` in the workspace. For Google Cloud, run `gcloud auth login --no-launch-browser`, open the link in a new tab, then paste the verification code into the terminal and press Enter
+As an administrator, select **+ → VM terminal** in chat or open **Settings → Agents → Virtual machine → Terminal** on a running VM. The shell runs as `agent` in the workspace. For Google Cloud, run `gcloud auth login --no-launch-browser`, open the link in a new tab, then paste the verification code into the terminal and press Enter
 
 Select **Close** to end the shell. Terminal output does not enter the conversation. CLI credentials stay in the VM and are available to anyone who can prompt the agent
 

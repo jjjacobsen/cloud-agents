@@ -10,6 +10,7 @@ import { pictureError } from '../../packages/protocol/media.ts';
 import { environment } from './environment.ts';
 import { readPicture } from './images.ts';
 import { startGitHub } from './github.ts';
+import { guestBrowser } from './browser.ts';
 import { guestTerminals } from './terminal.ts';
 import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
@@ -95,6 +96,8 @@ function connect() {
     send(connection, { type: 'view', view });
   };
   const logins = new Map<string, { controller: AbortController; replies: Map<string, (answer: string) => void> }>();
+  const browser = guestBrowser(message => send(connection, message));
+  connection.once('close', browser.closeAll);
   const terminals = guestTerminals(message => send(connection, message));
   connection.once('close', terminals.closeAll);
   connection.onclose = () => {
@@ -103,6 +106,12 @@ function connect() {
   };
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
+    if (message.type === 'viewerOpen') {
+      if (!guest) return send(connection, { type: 'viewerExit', id: message.id, error: 'Browser requires an agent VM' });
+      return browser.open(message.id);
+    }
+    if (message.type === 'viewerInput') return browser.input(message.id, message.event);
+    if (message.type === 'viewerClose') return browser.close(message.id);
     if (message.type === 'terminalOpen' || message.type === 'terminalInput' || message.type === 'terminalClose') {
       const { id } = message;
       if (typeof id !== 'string') return;

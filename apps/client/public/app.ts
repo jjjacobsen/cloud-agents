@@ -1,6 +1,7 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelChoicesChanged, modelFields, saveModelChoices } from './controls.ts';
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { openTerminal } from './terminal.ts';
+import { openViewer } from './viewer.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { setupBackups } from './backups.ts';
@@ -127,13 +128,31 @@ const voice = setupVoice(prompt, send, {
   },
 });
 
+const more = document.querySelector<HTMLButtonElement>('#more-actions')!;
+const actions = document.querySelector<HTMLElement>('#chat-actions')!;
 const terminalButton = document.querySelector<HTMLButtonElement>('#open-terminal')!;
-let chatTerminal: HTMLDialogElement | undefined;
-terminalButton.onclick = () => {
+const browserButton = document.querySelector<HTMLButtonElement>('#open-browser')!;
+const deviceButton = document.querySelector<HTMLButtonElement>('#open-device')!;
+function placeActions() {
+  const rect = more.getBoundingClientRect();
+  actions.style.right = Math.max(8, innerWidth - rect.right) + 'px';
+  actions.style.bottom = innerHeight - rect.top + 8 + 'px';
+}
+actions.addEventListener('beforetoggle', placeActions);
+window.addEventListener('resize', () => { if (actions.matches(':popover-open')) placeActions(); });
+actions.addEventListener('click', event => {
+  if ((event.target as Element).closest('button')) actions.hidePopover();
+}, true);
+let chatDialog: HTMLDialogElement | undefined;
+function openTool(kind: 'terminal' | 'browser' | 'device') {
   if (!currentDevice?.admin || !selected) return;
-  chatTerminal = openTerminal(selected.id, selected.name);
-  chatTerminal.addEventListener('close', () => { chatTerminal = undefined; }, { once: true });
-};
+  const { id, name } = selected;
+  chatDialog = kind === 'terminal' ? openTerminal(id, name) : openViewer(id, name, kind);
+  chatDialog.addEventListener('close', () => { chatDialog = undefined; }, { once: true });
+}
+terminalButton.onclick = () => openTool('terminal');
+browserButton.onclick = () => openTool('browser');
+deviceButton.onclick = () => openTool('device');
 
 const attach = setupAttachments(composer, prompt, attachFiles);
 const runs = setupRuns(prompt, (options, recipient) => {
@@ -207,7 +226,7 @@ function renderAgent() {
   if (!settingsSection) document.title = selected ? `${name} · Cloud Agents` : 'Cloud Agents';
   emptyName.textContent = name;
   emptyAvatar.textContent = initial;
-  terminalButton.hidden = !currentDevice?.admin;
+  terminalButton.hidden = browserButton.hidden = !currentDevice?.admin;
   for (const row of messages.querySelectorAll('.assistant')) {
     row.querySelector('.avatar')!.textContent = initial;
     row.querySelector('h2')!.textContent = name;
@@ -300,6 +319,30 @@ function renderAttachments(group: Element, message: Message, agentId: string) {
   renderMessageImages(content, agentId, message.images);
 }
 
+const runningWorkerTimers = new Map<Element, number>();
+let workerTick = 0;
+
+function workerElapsed(start: number, end: number) {
+  const seconds = Math.max(0, Math.floor((end - start) / 1000));
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function tickWorkers() {
+  const now = Date.now();
+  for (const [timer, start] of runningWorkerTimers) {
+    if (!timer.isConnected) {
+      runningWorkerTimers.delete(timer);
+      continue;
+    }
+    const elapsed = workerElapsed(start, now);
+    if (timer.textContent !== elapsed) timer.textContent = elapsed;
+  }
+  if (!runningWorkerTimers.size) {
+    window.clearInterval(workerTick);
+    workerTick = 0;
+  }
+}
+
 function activityParts(status: string, detail: string) {
   if (status === 'running') return { tools: detail, result: '' };
   const separator = detail.indexOf('\n\n');
@@ -350,6 +393,17 @@ function updateMessage(group: Element, message: Message, image: MarkdownImage, p
   if (info.status !== previousInfo?.status) {
     activity.dataset.status = info.status;
     activity.querySelector('.activity-status')!.textContent = info.status;
+  }
+  if (info.startedAt !== previousInfo?.startedAt || info.endedAt !== previousInfo?.endedAt || info.status !== previousInfo?.status) {
+    const timer = activity.querySelector('.activity-elapsed')!;
+    const end = info.status === 'running' ? Date.now() : info.endedAt;
+    timer.textContent = info.startedAt !== undefined && end !== undefined ? workerElapsed(info.startedAt, end) : '';
+    if (info.status === 'running' && info.startedAt !== undefined) {
+      runningWorkerTimers.set(timer, info.startedAt);
+      if (!workerTick) workerTick = window.setInterval(tickWorkers, 1000);
+    } else {
+      runningWorkerTimers.delete(timer);
+    }
   }
   if (info.task !== previousInfo?.task || info.label !== previousInfo?.label) {
     const title = info.label ?? info.task.split('\n', 1)[0];
@@ -657,13 +711,15 @@ function receiveLive(data: string, socket: WebSocket) {
 function selectAgent(agent: Agent | undefined) {
   const previous = selected;
   selected = agent;
-  terminalButton.disabled = !agent || agent.status === 'offline';
+  deviceButton.hidden = !currentDevice?.admin || !agent?.android;
+  terminalButton.disabled = browserButton.disabled = !agent || agent.status === 'offline';
   if (previous?.id === agent?.id) {
     if (previous?.name !== agent?.name) renderAgent();
     return;
   }
 
-  chatTerminal?.close();
+  actions.hidePopover();
+  chatDialog?.close();
   closeImagePreview();
   stopTyping();
   typing.textContent = '';

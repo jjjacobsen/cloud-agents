@@ -1,3 +1,4 @@
+import type { ViewerRequest, ViewerResponse } from './viewer.ts';
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
 import type { RunOptions, RunStats } from './runs.ts';
@@ -22,6 +23,8 @@ export type View = {
 export type WorkerActivity = {
   task: string;
   label?: string;
+  startedAt?: number;
+  endedAt?: number;
   status: string;
   detail: string;
   tools?: string;
@@ -67,7 +70,7 @@ export type WorkspaceInfo = {
   archived?: string; generatedKey?: string;
   directory: string; name: string; email: string; publicKey: string; remote: string; occupied: boolean;
 };
-export type Agent = { id: string; slug: string; name: string; status: View['status'] | 'offline'; finishedRunId?: string };
+export type Agent = { android?: boolean; id: string; slug: string; name: string; status: View['status'] | 'offline'; finishedRunId?: string };
 
 export type Settings = {
   system: string;
@@ -92,6 +95,7 @@ export type TerminalEvent =
   | { type: 'output'; data: string }
   | { type: 'exit'; error?: string };
 export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
+  | ViewerRequest
   | TerminalRequest
   | { type: 'control'; id: string; action: RunAction }
   | { type: 'handoffResult'; id: string; error?: string }
@@ -106,7 +110,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
   | { type: 'configure'; config: RunnerConfig };
 
 export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
-export type ServerMessage = TerminalResponse
+export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'controlError'; id: string; message: string }
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }

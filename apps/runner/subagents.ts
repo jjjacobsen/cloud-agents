@@ -63,6 +63,14 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
       replay: 'safe',
       async execute(args, api, ctx) {
         const { task, label } = args as { task: string; label?: string };
+        const { startedAt } = (await api.getTask(api.taskId, ctx))!;
+        const identity = {
+          task,
+          ...(label === undefined ? {} : { label }),
+          ...(startedAt === undefined ? {} : { startedAt }),
+        };
+        // Save details before setup so a failed or aborted worker keeps its start time.
+        await api.details({ ...identity, status: 'running', detail: '', tools: '' }, ctx);
         const parent = await api.agent(ctx);
         const extensions = parent.extensions.filter(extension => extension.name !== subagentName);
         // Reuse this call's child and submission after a restart.
@@ -80,8 +88,7 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
         const conversation = (await getHarness().conversation(id, ctx))!;
         const { model, thinkingLevel } = await conversation.agent(ctx);
         const activity = {
-          task,
-          ...(label === undefined ? {} : { label }),
+          ...identity,
           ...(model && { model: { provider: model.provider, modelId: model.modelId, thinking: thinkingLevel } }),
         };
         const worker = (await api.conversation(id, ctx))!;

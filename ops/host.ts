@@ -47,11 +47,12 @@ class ActionError extends Error {}
 let state: State | undefined;
 let socket: WebSocket;
 let busy = false;
+let framing: Promise<void> | undefined;
 let reading: Promise<Inventory> | undefined;
 
-function send(message: object) {
-  if (socket.readyState !== WebSocket.OPEN) return false;
-  socket.send(JSON.stringify(message));
+function send(message: object, connection = socket) {
+  if (connection.readyState !== WebSocket.OPEN) return false;
+  connection.send(JSON.stringify(message));
   return true;
 }
 
@@ -110,6 +111,8 @@ async function filesystem(path: string): Promise<StatsFs> {
 
 const androidDir = join(home, '.local/share/cloud-agents/android');
 const androidPlist = join(agents, 'local.cloud-agents.android.plist');
+const androidName = 'mobile-test';
+const androidSerial = 'emulator-5560';
 
 async function androidInventory() {
   const files: string[] = await readdir(androidDir).catch(error => {
@@ -121,7 +124,43 @@ async function androidInventory() {
     ? (await run('/usr/bin/plutil', ['-extract', 'ProgramArguments.3', 'raw', androidPlist])).trim() : undefined;
   const ready = Boolean(assigned && files.includes('ready') &&
     await run('/bin/launchctl', ['print', domain + '/local.cloud-agents.android']).then(info => info.includes('state = running'), () => false));
-  return { name: 'mobile-test', serial: 'emulator-5560', assigned, ready };
+  return { name: androidName, serial: androidSerial, assigned, ready };
+}
+
+async function captureAndroid(id: string) {
+  const android = await androidInventory();
+  if (!android?.ready || android.assigned !== id) throw new Error('Android is not ready');
+
+  const options = { env, timeout: 3_000, killSignal: 'SIGKILL' as const };
+  const sdk = (await exec('mise', ['where', 'android-sdk@22.0'], options)).stdout.trim();
+  const adb = join(sdk, 'platform-tools', 'adb');
+  const { stdout: name } = await exec(adb, ['-s', androidSerial, 'emu', 'avd', 'name'], options);
+  if (name.replaceAll('\r', '').trimEnd() !== `${androidName}\nOK`) throw new Error('Wrong Android emulator');
+
+  const { stdout: png } = await exec(adb, ['-s', androidSerial, 'exec-out', 'screencap', '-p'], {
+    ...options, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024,
+  });
+  const conversion = exec('/opt/homebrew/bin/ffmpeg', [
+    '-nostdin', '-loglevel', 'error', '-f', 'png_pipe', '-i', 'pipe:0',
+    '-vf', "scale='min(500,iw)':-2", '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1',
+  ], { ...options, encoding: 'buffer', maxBuffer: 512 * 1024 });
+  const input = conversion.child.stdin!;
+  input.on('error', () => {}); // FFmpeg exit status reports conversion failure.
+  input.end(png);
+  const { stdout: jpeg } = await conversion;
+  if (!jpeg.length) throw new Error('Missing Android frame');
+  return jpeg.toString('base64');
+}
+
+async function deviceFrame(connection: WebSocket, id: unknown, requestId: string, fields: number) {
+  const fail = () => { send({ type: 'viewerExit', id: requestId, error: 'Could not capture Android preview' }, connection); };
+  if (fields !== 3 || !validId(id)) return fail();
+  // A viewer taking over may arrive while the previous viewer's frame is still encoding.
+  await framing;
+  if (busy || framing || connection.readyState !== WebSocket.OPEN) return fail();
+  framing = captureAndroid(id).then(data => {
+    send({ type: 'viewerFrame', id: requestId, data, width: 0, height: 0 }, connection);
+  }).catch(fail).finally(() => { framing = undefined; });
 }
 
 async function collectInventory(): Promise<Inventory> {
@@ -175,6 +214,7 @@ async function create(id: string, cpus: unknown, memory: unknown, disk: unknown,
   send(state);
   let ready = false;
   try {
+    await framing;
     if (integer(cpus, 1, 64) && integer(memory, 1, 512) && integer(disk, 8, 4096)) {
       if (source) {
         await duplicate(id, source, cpus, memory, disk);
@@ -456,6 +496,7 @@ async function manage(request: Manage) {
   } else {
     busy = true;
     try {
+      await framing;
       const android = await androidInventory();
       if ((action === 'delete' || action === 'restore') && android?.assigned === id) throw new ActionError('Detach Android first');
       if (action === 'attach-android' || action === 'detach-android') {
@@ -493,12 +534,19 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 32 && validName.exec(value)?.[0] === value;
 }
 
-function receive(data: unknown) {
+function receive(connection: WebSocket, data: unknown) {
   if (typeof data !== 'string' || data.length > 1024) return;
   let message;
   try {
     message = JSON.parse(data);
   } catch {
+    return;
+  }
+  if (message?.type === 'deviceFrame') {
+    const { id, requestId } = message;
+    if (typeof requestId === 'string' && requestId.length === 36 && uuid.test(requestId)) {
+      void deviceFrame(connection, id, requestId, Object.keys(message).length);
+    }
     return;
   }
   if (!validId(message?.id)) return;
@@ -517,13 +565,13 @@ function receive(data: unknown) {
 }
 
 function connect() {
-  socket = new WebSocket(`ws://127.0.0.1:4311/host/${host}`);
-  socket.onopen = () => {
+  const connection = socket = new WebSocket(`ws://127.0.0.1:4311/host/${host}`);
+  connection.onopen = () => {
     if (state) send(state);
     void refreshInventory().catch(logInventoryError);
   };
-  socket.onclose = () => setTimeout(connect, 1500);
-  socket.onmessage = ({ data }) => receive(data);
+  connection.onclose = () => setTimeout(connect, 1500);
+  connection.onmessage = ({ data }) => receive(connection, data);
 }
 
 connect();

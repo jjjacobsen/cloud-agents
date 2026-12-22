@@ -13,6 +13,7 @@
     <link rel="stylesheet" href="/voice.css">
     <link rel="stylesheet" href="/provisioning.css">
     <link rel="stylesheet" href="/terminal.css">
+    <link rel="stylesheet" href="/viewer.css">
     <link rel="stylesheet" href="/github.css">
     <link rel="stylesheet" href="/system.css">
     <link rel="stylesheet" href="/environment.css">
@@ -141,12 +142,27 @@
             <ul class="draft-images" id="draft-images" aria-label="Attachments" hidden></ul>
             <span id="prompt-measure" aria-hidden="true"></span>
             <textarea id="prompt" enterkeyhint="enter" rows="1" placeholder="Prompt…" aria-label="Prompt" autocomplete="off" disabled></textarea>
-            <button id="open-terminal" type="button" aria-label="VM terminal" title="VM terminal" aria-haspopup="dialog" hidden>
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="1.5" y="3" width="17" height="14" rx="2"/>
-                <path d="m5 7 3 3-3 3m5 0h4"/>
-              </svg>
+            <button type="button" id="more-actions" popovertarget="chat-actions" aria-label="More actions" title="More actions">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg>
             </button>
+            <div id="chat-actions" popover>
+              <button id="open-terminal" type="button" aria-label="VM terminal" title="VM terminal" aria-haspopup="dialog" hidden>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="1.5" y="3" width="17" height="14" rx="2"/>
+                  <path d="m5 7 3 3-3 3m5 0h4"/>
+                </svg>VM terminal
+              </button>
+              <button type="button" id="open-browser" aria-haspopup="dialog" hidden>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <circle cx="10" cy="10" r="8"/><ellipse cx="10" cy="10" rx="3.5" ry="8"/><path d="M2 10h16"/>
+                </svg>Browser
+              </button>
+              <button type="button" id="open-device" aria-haspopup="dialog" hidden>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                  <rect x="4.5" y="1.5" width="11" height="17" rx="2"/><path d="M9 15.5h2"/>
+                </svg>Android viewer
+              </button>
+            </div>
             <button id="send" type="submit" aria-label="Send" title="Send" disabled>
               <svg class="send-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 15V5m-4 4 4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               <svg class="stop-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="1" fill="currentColor"/></svg>
@@ -402,6 +418,7 @@
       <details class="activity">
         <summary>
           <span><span class="activity-title"></span><span class="activity-model"></span></span>
+          <span class="activity-elapsed"></span>
           <span class="activity-status"></span>
         </summary>
         <div class="activity-body">
