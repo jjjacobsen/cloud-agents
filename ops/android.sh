@@ -52,6 +52,7 @@ case $1 in
 esac
 
 cd "$root"
+api="$root/api.sock"
 rm -f ready
 mkdir -p tmp
 export TMPDIR="$root/tmp/"
@@ -65,6 +66,7 @@ ssh "${ssh_opts[@]}" -o ClearAllForwardings=yes "lima-$vm" true
 cleanup() {
   rm -f ready proxy.out
   for pid in ${link:-} ${proxy:-} ${emulator:-}; do kill "$pid" 2>/dev/null || :; done
+  rm -f "$api"
   if [[ -n ${proxy:-} ]]; then "$cli" daemon stop --state-dir "$root/daemon"; fi
 }
 trap cleanup EXIT
@@ -91,7 +93,9 @@ for ((i=0; i<60; i++)); do
 done
 rm -f proxy.out
 [[ $i -lt 60 ]]
-ssh "${ssh_opts[@]}" -R 127.0.0.1:14310:127.0.0.1:14310 "lima-$vm" '
+# Only this emulator gets the assigned VM's development API. No Mac TCP listener.
+ssh "${ssh_opts[@]}" -o StreamLocalBindUnlink=yes -L "$api:127.0.0.1:54321" \
+  -R 127.0.0.1:14310:127.0.0.1:14310 "lima-$vm" '
   set -e
   sudo install -d -m 0750 -g agent /run/cloud-android
   echo "{}" | sudo tee /run/cloud-android/config.json >/dev/null
@@ -105,7 +109,10 @@ ssh "${ssh_opts[@]}" -R 127.0.0.1:14310:127.0.0.1:14310 "lima-$vm" '
   sleep infinity' <<< "$token" > connection &
 link=$!
 while kill -0 "$link" && kill -0 "$proxy" && kill -0 "$emulator"; do
-  if [[ ! -f ready ]] && grep -qx connected connection; then echo $$ > ready; fi
+  if [[ ! -f ready ]] && grep -qx connected connection; then
+    adb -s "$serial" reverse --no-rebind tcp:54321 "localfilesystem:$api"
+    echo $$ > ready
+  fi
   sleep 2
 done
 exit 1

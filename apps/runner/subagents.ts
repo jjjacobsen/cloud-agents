@@ -121,7 +121,7 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
           const tools = toolLines(entries, latestBash(entries) ?? bash);
           const images = entries.flatMap(entry => {
             const message = entry.model?.[0];
-            return message?.role === 'toolResult' && message.toolName === 'imagegen'
+            return message?.role === 'toolResult' && (message.toolName === 'imagegen' || message.toolName === 'publish_image')
               ? (message.details as { images?: ImageRef[] } | undefined)?.images ?? [] : [];
           });
           return {

@@ -34,7 +34,13 @@ agent-device record stop
 agent-device close
 ```
 
-Use current snapshot references. Captures download to the guest. Inspect results and keep evidence out of Git. The emulator's `10.0.2.2` refers to the Mac, not the VM
+Use current snapshot references. Captures download to the guest. Use `publish_image` to attach screenshots to chat. Keep evidence out of Git
+
+## Local development API
+
+Use `http://127.0.0.1:54321` in the Android debug build. The bridge routes this port through a private Mac socket to the assigned VM's loopback port 54321. Start the development API in that VM. For Supabase use its local publishable key, not a service key. All apps on the dedicated emulator can reach this port. No Mac TCP listener is added
+
+`10.0.2.2` points to the Mac, not the VM. Rebuild apps that use that address. After upgrading an existing attachment, restart the Android bridge once while idle so it creates the route
 
 ## Optional Flutter build
 

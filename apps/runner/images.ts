@@ -102,11 +102,12 @@ const guestFile = `
 
 type GuestWorkspace = ReturnType<typeof makeGuestTools>;
 
-async function workspaceFile(workspace: GuestWorkspace, action: 'check' | 'read' | 'write', path: string, signal: AbortSignal, bytes?: Buffer) {
+async function guestImageFile(workspace: GuestWorkspace, action: 'check' | 'read' | 'write', path: string, signal: AbortSignal, bytes?: Buffer) {
   signal.throwIfAborted();
+  const absolute = posix.isAbsolute(path);
   const output: Uint8Array[] = [];
   const child = await openProcess(workspace.env().connection, {
-    argv: [process.execPath, '--input-type=module', '-e', guestFile, '--', workspace.cwd, action, path],
+    argv: [process.execPath, '--input-type=module', '-e', guestFile, '--', absolute ? '/' : workspace.cwd, action, absolute ? path.slice(1) : path],
     cwd: '/',
     inheritEnv: false,
     onStdout: chunk => output.push(chunk),
@@ -123,7 +124,7 @@ async function workspaceFile(workspace: GuestWorkspace, action: 'check' | 'read'
     const code = await child.exited;
     signal.throwIfAborted();
     if (code === 17 && action === 'check') throw new Error(`Output already exists: ${path}. Choose a new path`);
-    if (code !== 0) throw new Error(`Could not ${action} the workspace path: ${path}`);
+    if (code !== 0) throw new Error(`Could not ${action} the ${absolute ? 'VM' : 'workspace'} path: ${path}`);
     return Buffer.concat(output);
   } finally {
     signal.removeEventListener('abort', close);
@@ -135,6 +136,29 @@ export function makeImages(models: Models, choice: () => ImageModel | undefined,
   return defineExtension({
     name: 'cloud-images',
     tools: [defineTool({
+      name: 'publish_image',
+      description: 'Share one existing PNG, JPEG or WebP from the agent VM as a chat attachment (up to 12 MiB). Use this to show screenshots in chat instead of making a file link.',
+      callers: ['model'],
+      replay: 'unsafe',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', minLength: 1, description: 'Absolute VM path or path relative to the workspace' } },
+        required: ['path'],
+        additionalProperties: false,
+      } as const,
+      async execute(args, _api, ctx) {
+        if (!workspace) throw new Error('Sharing images requires an agent VM workspace');
+        const { path } = args as { path: string };
+        if (/[\u0000-\u001f\u007f]/.test(path)) throw new Error('Image path must not contain control characters');
+        const file = posix.isAbsolute(path) ? posix.resolve(path) : workspacePath(workspace.cwd, path);
+        const signal = AbortSignal.any([AbortSignal.timeout(30_000), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
+        const bytes = await guestImageFile(workspace, 'read', file, signal);
+        if (bytes.length > maxBytes) throw new Error('Image exceeds 12 MiB');
+        imageType(bytes);
+        const ref = storePicture(bytes, posix.basename(file));
+        return { output: [{ type: 'text', text: `Shared image:\n${file}` }], details: { images: [ref] } };
+      },
+    }), defineTool({
       name: 'imagegen',
       description: 'Generate images or edit reference images with the separately configured image model. Include all visual instructions in the prompt. Save the original PNG, JPEG or WebP to the workspace. The output extension matches the image format. Existing files are not overwritten.',
       callers: ['model'],
@@ -161,9 +185,9 @@ export function makeImages(models: Models, choice: () => ImageModel | undefined,
         if (references.length && !model.input.includes('image')) throw new Error('The selected image model does not accept reference images');
         const target = workspacePath(workspace.cwd, path);
         const stem = target.slice(0, target.length - posix.extname(target).length);
-        await workspaceFile(workspace, 'check', stem, signal);
+        await guestImageFile(workspace, 'check', stem, signal);
         const input = await Promise.all(references.map(async path => {
-          const bytes = await workspaceFile(workspace, 'read', workspacePath(workspace.cwd, path), signal);
+          const bytes = await guestImageFile(workspace, 'read', workspacePath(workspace.cwd, path), signal);
           if (bytes.length > maxBytes) throw new Error('Reference image exceeds 12 MiB');
           return { type: 'image' as const, mimeType: imageType(bytes), data: bytes.toString('base64') };
         }));
@@ -187,7 +211,7 @@ export function makeImages(models: Models, choice: () => ImageModel | undefined,
         });
         const images: ImageRef[] = [];
         for (const { bytes, path } of files) {
-          await workspaceFile(workspace, 'write', path, signal, bytes);
+          await guestImageFile(workspace, 'write', path, signal, bytes);
           images.push(storePicture(bytes, posix.basename(path)));
         }
         return { output: [{ type: 'text', text: `Saved images:\n${files.map(file => file.path).join('\n')}` }], details: { images }, usage };

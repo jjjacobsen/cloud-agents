@@ -153,7 +153,7 @@ function entryMessages(entries: readonly EntryRecord[], calls: BashCalls, receip
       const bash = message.toolName === 'bash' ? calls.get(message.toolCallId) : undefined;
       const truncated = ToolResultEntry.is(entry) && entry.data.diagnostics.some(d => d.code === 'truncated');
       const text = activity ? 'Subagent' : `${message.toolName}:${message.isError ? ' failed' : ''}\n${contentText(message.content)}`;
-      const images = message.toolName === 'imagegen' || activity
+      const images = message.toolName === 'imagegen' || message.toolName === 'publish_image' || activity
         ? (message.details as { images?: ImageRef[] } | undefined)?.images : undefined;
       messages.push({ id: `tool:${message.toolCallId}`, entryId, role: 'tool', text, images, bash, truncated: truncated || undefined, ...(activity ? { activity } : {}) });
     }

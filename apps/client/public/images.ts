@@ -232,9 +232,10 @@ export function generatedImages(agentId: string) {
   return {
     get hasImages() { return paths.size > 0; },
     add(message: View['messages'][number]) {
-      const prefix = 'imagegen:\nSaved images:\n';
-      if (message.role !== 'tool' || !message.images?.length || !message.text.startsWith(prefix)) return;
-      // Imagegen reports paths in the same order as its attachment refs.
+      if (message.role !== 'tool' || !message.images?.length) return;
+      const prefix = message.text.startsWith('publish_image:') ? 'publish_image:\nShared image:\n' : 'imagegen:\nSaved images:\n';
+      if (!message.text.startsWith(prefix)) return;
+      // Only resolve paths explicitly attached to this conversation.
       const files = message.text.slice(prefix.length).split('\n');
       message.images.forEach((ref, index) => {
         const path = files[index];
@@ -245,7 +246,7 @@ export function generatedImages(agentId: string) {
       });
     },
     render(href: string, alt: string, title?: string) {
-      const path = href.replace(/^(?:\.\/)+/, '');
+      const path = href.replace(/^sandbox:(?=\/)/, '').replace(/^(?:\.\/)+/, '');
       const basenameMatch = basenames.get(path);
       const ref = paths.get(path) ?? (basenameMatch ? paths.get(basenameMatch) : undefined);
       if (!ref) return;
