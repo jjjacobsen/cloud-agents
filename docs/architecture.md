@@ -63,7 +63,7 @@ Keep Pi types and storage formats inside the runner. The protocol needs agent st
 - Scheduled and webhook prompts enter the same conversation as manual prompts. The web host keeps pending work until the runner acknowledges durable acceptance. The runner admits one queued prompt at a time so cancellation does not withdraw later prompts. Pi Durable stores the active target and usage baseline, including worker usage, independently of chat compaction
 - A future terminal client can use the same runner API through an authenticated connection. Never open a second writer. The admin-only maintenance terminal uses a separate WebSocket and a temporary Pi Env shell as `agent`. Its input and output never enter the shared chat. Closing the socket ends the shell. A separate shell in the same VM is not a privacy boundary
 
-Administrators can watch one private stream per agent. The runner bridges the default headless browser's local stream and limited input events. The host serves read-only frames from the assigned Android emulator. The web server routes frames only to the initiating socket and waits for acknowledgment before requesting more. A new viewer replaces the old one
+Agent access includes browser viewing and control and read-only access to the attached Android screen. Removing access closes the viewer. The runner bridges the default headless browser's local stream and limited input events. The host serves read-only frames from the assigned Android emulator. The web server routes frames only to the initiating socket and waits for acknowledgment before requesting more. A new viewer replaces the old one
 
 ## Access without accounts
 

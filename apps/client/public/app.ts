@@ -145,7 +145,7 @@ actions.addEventListener('click', event => {
 }, true);
 let chatDialog: HTMLDialogElement | undefined;
 function openTool(kind: 'terminal' | 'browser' | 'device') {
-  if (!currentDevice?.admin || !selected) return;
+  if (!selected || (kind === 'terminal' && !currentDevice?.admin)) return;
   const { id, name } = selected;
   chatDialog = kind === 'terminal' ? openTerminal(id, name) : openViewer(id, name, kind);
   chatDialog.addEventListener('close', () => { chatDialog = undefined; }, { once: true });
@@ -226,7 +226,7 @@ function renderAgent() {
   if (!settingsSection) document.title = selected ? `${name} · Cloud Agents` : 'Cloud Agents';
   emptyName.textContent = name;
   emptyAvatar.textContent = initial;
-  terminalButton.hidden = browserButton.hidden = !currentDevice?.admin;
+  terminalButton.hidden = !currentDevice?.admin;
   for (const row of messages.querySelectorAll('.assistant')) {
     row.querySelector('.avatar')!.textContent = initial;
     row.querySelector('h2')!.textContent = name;
@@ -711,7 +711,7 @@ function receiveLive(data: string, socket: WebSocket) {
 function selectAgent(agent: Agent | undefined) {
   const previous = selected;
   selected = agent;
-  deviceButton.hidden = !currentDevice?.admin || !agent?.android;
+  deviceButton.hidden = !agent?.android;
   terminalButton.disabled = browserButton.disabled = !agent || agent.status === 'offline';
   if (previous?.id === agent?.id) {
     if (previous?.name !== agent?.name) renderAgent();

@@ -108,7 +108,7 @@ The primary repository stays in `/home/agent/workspace`. **Add repository** clon
 
 ## View an agent's browser or Android screen
 
-Administrators can select **+ → Browser** to watch the VM's default browser session. Ask the agent to open the page and pause before you select **Take control**. This enables input without locking out the agent. On a phone, tap a field and select **Keyboard**. Closing the viewer does not close the browser or sign you out
+Anyone with access to the agent can select **+ → Browser** to watch the VM's default browser session. Ask the agent to open the page and pause before you select **Take control**. This enables input without locking out the agent. On a phone, tap a field and select **Keyboard**. Closing the viewer does not close the browser or sign you out
 
 **+ → Android viewer** shows the attached emulator when connected. It is read-only. Opening either viewer replaces the previous viewer for that agent. Frames and input do not enter chat. Trust anyone with agent access with the signed-in browser session
 

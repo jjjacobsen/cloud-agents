@@ -12,8 +12,10 @@ type Viewer = {
 };
 const viewers = new Map<string, Viewer>();
 
-export function revokeViewers(device: string) {
-  for (const viewer of viewers.values()) if (viewer.device === device) viewer.close('Access revoked');
+export function revokeViewers(device: string, grants?: string[]) {
+  for (const viewer of viewers.values()) {
+    if (viewer.device === device && !grants?.includes(viewer.agent)) viewer.close('Access revoked');
+  }
 }
 
 export function viewerResponse(source: WebSocket, message: ViewerResponse) {

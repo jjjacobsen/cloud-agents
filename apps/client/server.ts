@@ -162,7 +162,7 @@ function openTerminal(peer: WebSocket, agent: string, device: Device) {
 
 function sendDirectory(peer: WebSocket, device: Device, completed?: string) {
   const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id))
-    .map(info => device.admin && androidHost(info.id) ? { ...info, android: true } : info);
+    .map(info => androidHost(info.id) ? { ...info, android: true } : info);
   peer.send(JSON.stringify({ type: 'agents', completed: entries.find(agent => agent.id === completed)?.name, agents: entries.sort((a, b) => a.id.localeCompare(b.id)) }));
 }
 
@@ -199,8 +199,8 @@ function syncSettings() {
 syncSettings();
 
 function revoke(id: string, grants?: string[]) {
+  revokeViewers(id, grants);
   if (grants === undefined) {
-    revokeViewers(id);
     for (const [key, terminal] of terminals) {
       if (terminal.device === id) closeTerminal(key, 4001);
     }
@@ -354,8 +354,8 @@ for (const port of [4310, 4312]) {
       if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
+      if (!list && !allowed(device, id)) return peer.close(4003);
       if (viewer) {
-        if (!device.admin) return peer.close(4003);
         const record = machineRecord(id);
         if (!record || record.retired || managing(id)) return peer.close(4003, 'VM unavailable');
         const browserView = route === 'viewer/browser';
@@ -365,7 +365,6 @@ for (const port of [4310, 4312]) {
       }
       if (route === 'terminal') return openTerminal(peer, id, device);
       if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);
-      if (!list && !allowed(device, id)) return peer.close(4003);
       clients.set(peer, { device, agent: route === 'authorize' ? '/authorize' : id });
       peer.on('close', () => clients.delete(peer));
       if (route === 'authorize') return authorize(peer, agents.get(id)?.runner);
