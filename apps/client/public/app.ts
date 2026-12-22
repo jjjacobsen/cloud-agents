@@ -299,7 +299,7 @@ function renderMessage(message: Message) {
   } else if (message.role === 'tool') {
     const details = document.createElement('details');
     details.className = 'tool-details';
-    details.innerHTML = '<summary><span class="tool-name"></span><code class="tool-preview"></code></summary><div class="tool-body"><pre class="tool-output"></pre></div>';
+    details.innerHTML = '<summary><span class="tool-name"></span><code class="tool-preview"></code></summary><div class="tool-body"><pre class="tool-output tool-command" hidden></pre><pre class="tool-output tool-result"></pre></div>';
     content.append(details);
   } else {
     const heading = document.createElement('h2');
@@ -367,7 +367,7 @@ function updateMessage(group: Element, message: Message, image: MarkdownImage, p
   }
   const info = message.activity;
   if (!info) {
-    if (message.text !== previous?.text) {
+    if (message.text !== previous?.text || message.bash?.command !== previous?.bash?.command || message.truncated !== previous?.truncated) {
       const newline = message.text.indexOf('\n');
       const title = newline === -1 ? message.text : message.text.slice(0, newline);
       const colon = title.indexOf(':');
@@ -377,8 +377,12 @@ function updateMessage(group: Element, message: Message, image: MarkdownImage, p
         .replace(/^<harness>\r?\n(\[(?:info|warn|error)\][\s\S]*?)\r?\n<\/harness>$/gm, '$1');
       const preview = output.trim().replace(/\r?\n[\s\S]*/, '…');
       row.querySelector('.tool-name')!.textContent = name;
-      row.querySelector('.tool-preview')!.textContent = [status, preview].filter(Boolean).join(' · ');
-      row.querySelector('.tool-output')!.textContent = preview ? output : status || name;
+      const label = message.bash?.label ?? (name === 'bash' ? 'Shell command' : preview);
+      row.querySelector('.tool-preview')!.textContent = [label, status, message.truncated && 'Output truncated'].filter(Boolean).join(' · ');
+      const command = row.querySelector<HTMLElement>('.tool-command')!;
+      command.hidden = !message.bash;
+      if (message.bash?.command !== previous?.bash?.command) command.textContent = message.bash?.command ?? '';
+      row.querySelector('.tool-result')!.textContent = preview ? output : status || 'No output';
     }
     return;
   }
@@ -514,7 +518,8 @@ function renderView(next: View) {
     const a = view?.messages[first];
     const b = next.messages[first];
     if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author || !sameImages(a.images, b.images) ||
-        a.role !== b.role || (a.run || b.run) && JSON.stringify(a.run) !== JSON.stringify(b.run) ||
+        a.role !== b.role || a.bash?.command !== b.bash?.command || a.truncated !== b.truncated ||
+        (a.run || b.run) && JSON.stringify(a.run) !== JSON.stringify(b.run) ||
         (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
     generated.add(b);
     first++;

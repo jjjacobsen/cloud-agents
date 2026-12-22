@@ -197,7 +197,8 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 .empty .avatar { width: 62px; height: 62px; margin-bottom: 8px; border-radius: 19px; box-shadow: 0 8px 24px var(--shadow); font-size: 29px; }
 .empty h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.04em; overflow-wrap: anywhere; }
 #load-history { align-self: center; margin-bottom: 18px; }
-#messages { display: grid; gap: 22px; }
+#messages { display: grid; gap: var(--message-gap); --message-gap: 22px; }
+.message-group:has(.tool-details) + .message-group:has(.tool-details) { margin-top: calc(6px - var(--message-gap)); }
 .message-group { display: grid; gap: inherit; }
 .message { --message-avatar-size: 34px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; }
 .message .avatar { width: var(--message-avatar-size); height: var(--message-avatar-size); }
@@ -302,6 +303,8 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
   overflow-wrap: normal;
 }
 .tool-output { margin: 0; background: var(--canvas); }
+.tool-command { margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-command::before { content: '$ '; color: var(--muted); }
 .markdown pre code { font: inherit; }
 .markdown blockquote { padding-inline-start: .8em; border-inline-start: 3px solid var(--control); color: var(--muted); }
 .markdown .table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
@@ -720,7 +723,7 @@ form.settings-card { display: grid; gap: 12px; }
   .sidebar-footer { display: flex; margin: 0; padding: 0; }
   .sidebar-drag, .sidebar-edit-row .sidebar-action { min-height: 44px; }
   .picker-menu { inset-block: calc(100% + 6px) auto; inset-inline: auto 0; }
-  #messages { gap: 17px; }
+  #messages { --message-gap: 17px; }
   .settings { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .settings-sidebar { padding: 8px 12px; }
   .settings-sidebar header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 0 5px; }

@@ -16,6 +16,9 @@ import {
   hook,
   InboxDoc,
   LiveDoc,
+  ToolResultEntry,
+  ToolTask,
+  type ToolTaskInput,
   type CompactionSettings,
   type ContextView,
   type ConversationView,
@@ -41,6 +44,7 @@ import { authorize, makeModelSelection, makeRealModels } from './models.ts';
 import type { ProviderInteraction } from './providers.ts';
 import { makeRunConfig } from './run-config.ts';
 import { budgetPrefix, earlyEnd, finishPrefix, makeRuns, Prompt, runText } from './runs.ts';
+import { bashLabel } from './tool-label.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
 export { loadModelConfig } from './models.ts';
@@ -116,7 +120,19 @@ function contextTokens(view: ContextView) {
   return total;
 }
 
-function entryMessages(entries: readonly EntryRecord[], receipts?: ReadonlyMap<number, RunStats>): View['messages'] {
+type BashCalls = Map<string, NonNullable<View['messages'][number]['bash']>>;
+
+function addCommands(calls: BashCalls, entry: EntryRecord) {
+  const message = entry.model?.[0];
+  if (message?.role !== 'assistant') return;
+  for (const call of message.content) {
+    if (call.type !== 'toolCall' || call.name !== 'bash') continue;
+    const command = call.arguments.command;
+    if (typeof command === 'string') calls.set(call.id, { command, label: bashLabel(command) });
+  }
+}
+
+function entryMessages(entries: readonly EntryRecord[], calls: BashCalls, receipts?: ReadonlyMap<number, RunStats>): View['messages'] {
   const messages: View['messages'] = [];
   for (const entry of entries) {
     const entryId = entry.id;
@@ -134,24 +150,28 @@ function entryMessages(entries: readonly EntryRecord[], receipts?: ReadonlyMap<n
       }
       // Durable stamps the result when it settles the call, including errors and aborts.
       if (activity?.startedAt !== undefined) activity = { ...activity, endedAt: message.timestamp };
-      const text = activity ? 'Subagent' : `${message.toolName}:\n${contentText(message.content)}`;
+      const bash = message.toolName === 'bash' ? calls.get(message.toolCallId) : undefined;
+      const truncated = ToolResultEntry.is(entry) && entry.data.diagnostics.some(d => d.code === 'truncated');
+      const text = activity ? 'Subagent' : `${message.toolName}:${message.isError ? ' failed' : ''}\n${contentText(message.content)}`;
       const images = message.toolName === 'imagegen' || activity
         ? (message.details as { images?: ImageRef[] } | undefined)?.images : undefined;
-      messages.push({ id: `tool:${message.toolCallId}`, entryId, role: 'tool', text, images, ...(activity ? { activity } : {}) });
+      messages.push({ id: `tool:${message.toolCallId}`, entryId, role: 'tool', text, images, bash, truncated: truncated || undefined, ...(activity ? { activity } : {}) });
     }
   }
   return messages;
 }
 
-function makeView({ docs, entries, before }: ConversationView): View {
+function makeView({ docs, entries, before }: ConversationView, calls: BashCalls): View {
   const live = docs[LiveDoc.definition.kind] as LiveState;
   const inbox = docs[InboxDoc.definition.kind] as InboxState;
-  const messages = entryMessages(entries);
+  const messages = entryMessages(entries, calls);
   for (const tool of live.tools ?? []) {
     if (tool.status !== 'done') {
       const activity = tool.name === subagentName ? workerActivity(tool.details) : undefined;
       const text = activity ? 'Subagent' : tool.output ? `${tool.name}: ${tool.status}\n${tool.output}` : `${tool.name}: ${tool.status}`;
-      messages.push({ id: `tool:${tool.callId}`, role: 'tool', text, ...(activity ? { activity } : {}) });
+      const bash = tool.name === 'bash' ? calls.get(tool.callId) : undefined;
+      const truncated = tool.droppedBytes || tool.droppedLines ? true : undefined;
+      messages.push({ id: `tool:${tool.callId}`, role: 'tool', text, bash, truncated, ...(activity ? { activity } : {}) });
     }
   }
   if (live.run && live.generation?.message) {
@@ -246,7 +266,27 @@ export async function openSession(path: string, publish: (view: View) => void, m
     const watch = await root.watch(context, { min: historyPageSize, max: historyPageSize });
     await runs.attach(harness, root, publishView);
     await runs.preload(watch.value.entries);
-    let current = makeView(watch.value);
+    async function commands(entries: readonly EntryRecord[]) {
+      const calls: BashCalls = new Map();
+      for (const entry of entries) addCommands(calls, entry);
+      // A page can start partway through a batch of tool results.
+      for (const entry of entries) {
+        const result = entry.model?.[0];
+        if (result?.role === 'assistant') break;
+        if (result?.role !== 'toolResult' || result.toolName !== 'bash' || calls.has(result.toolCallId) || !entry.byTaskId) continue;
+        const taskId = entry.byTaskId;
+        const assistant = await root.commit(async tx => {
+          const task = await tx.task(taskId);
+          if (task?.kind !== ToolTask.definition.name) return;
+          const input = task.input as ToolTaskInput;
+          if (input.kind === 'model') return tx.entry(input.assistant);
+        }, context);
+        if (assistant) addCommands(calls, assistant);
+      }
+      return calls;
+    }
+    let calls = await commands(watch.value.entries);
+    let current = makeView(watch.value, calls);
     let usedTokens = contextTokens(await root.context(context));
     let tail = watch.value.entries.at(-1)?.id;
     let run = (watch.value.docs[LiveDoc.definition.kind] as LiveState).run;
@@ -289,16 +329,17 @@ export async function openSession(path: string, publish: (view: View) => void, m
       const last = call.value.entries.at(-1)?.id;
       if (tail !== last) {
         usedTokens = contextTokens(await root.context(context, { at: last }));
+        calls = await commands(call.value.entries);
         tail = last;
       }
-      current = makeView(call.value);
+      current = makeView(call.value, calls);
       runs.prune(current.firstEntry);
       if (finishedTurn) await refreshGit(undefined, true);
       else publishView();
     });
     void watch.closed.then(end => {
       if (end.kind !== 'failed') return;
-      current = { ...makeView(watch.value), status: 'error' };
+      current = { ...makeView(watch.value, calls), status: 'error' };
       publishView();
     });
     await runs.resume();
@@ -308,7 +349,8 @@ export async function openSession(path: string, publish: (view: View) => void, m
       catalog: providerCatalog,
       async history(before: number): Promise<HistoryPage> {
         const { items, next } = await root.entries({ maxEntryId: (before - 1) as EntryId }, historyPageSize, undefined, context);
-        return { messages: entryMessages(items.toReversed(), await runs.receipts(items)), firstEntry: items.at(-1)?.id, hasEarlier: next !== undefined };
+        const entries = items.toReversed();
+        return { messages: entryMessages(entries, await commands(entries), await runs.receipts(items)), firstEntry: items.at(-1)?.id, hasEarlier: next !== undefined };
       },
       async authorize(request: ProviderRequest, interaction: ProviderInteraction) {
         await authorize(providerModels, providerCatalog, request, interaction);
