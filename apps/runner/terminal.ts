@@ -67,6 +67,7 @@ export function guestTerminals(send: (message: ServerMessage) => void) {
   }
 
   return {
+    get active() { return terminals.size > 0; },
     open,
     input(id: string, data: string) {
       const terminal = terminals.get(id);

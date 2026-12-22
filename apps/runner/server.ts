@@ -98,7 +98,25 @@ function connect() {
   const logins = new Map<string, { controller: AbortController; replies: Map<string, (answer: string) => void> }>();
   const browser = guestBrowser(message => send(connection, message));
   connection.once('close', browser.closeAll);
-  const terminals = guestTerminals(message => send(connection, message));
+  async function updateGit() {
+    if (connection.readyState !== WebSocket.OPEN || cloning) return;
+    try { await session.refreshGit(); }
+    catch { console.error('Could not refresh Git status'); }
+  }
+  const terminals = guestTerminals(message => {
+    send(connection, message);
+    if (message.type === 'terminalExit') void updateGit();
+  });
+  if (guest) {
+    let polling = false;
+    const timer = setInterval(async () => {
+      if (polling || (view.status !== 'running' && !terminals.active)) return;
+      polling = true;
+      await updateGit();
+      polling = false;
+    }, 3000);
+    connection.once('close', () => clearInterval(timer));
+  }
   connection.once('close', terminals.closeAll);
   connection.onclose = () => {
     for (const { controller } of logins.values()) controller.abort();

@@ -271,12 +271,16 @@ export async function openSession(path: string, publish: (view: View) => void, m
         }),
       });
     }
-    async function refreshGit(names?: string[]) {
+    let gitCheck = 0;
+    async function refreshGit(names?: string[], publishUnchanged = false) {
       if (names) repositories = names;
-      gitStatus = await workspace?.gitStatus();
-      publishView();
+      const check = ++gitCheck;
+      const next = await workspace?.gitStatus();
+      const changed = check === gitCheck && next !== gitStatus;
+      if (changed) gitStatus = next;
+      if (changed || publishUnchanged) publishView();
     }
-    await refreshGit(await workspace?.repositoryNames());
+    await refreshGit(await workspace?.repositoryNames(), true);
     watch.start(async call => {
       if (call.kind !== 'value') return;
       const nextRun = (call.value.docs[LiveDoc.definition.kind] as LiveState).run;
@@ -289,7 +293,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       }
       current = makeView(call.value);
       runs.prune(current.firstEntry);
-      if (finishedTurn) await refreshGit();
+      if (finishedTurn) await refreshGit(undefined, true);
       else publishView();
     });
     void watch.closed.then(end => {
@@ -343,6 +347,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       },
       refreshGit,
       async close() {
+        gitCheck++;
         runs.close();
         try {
           await watch.stop();
