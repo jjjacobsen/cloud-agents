@@ -122,7 +122,7 @@ function save(value: unknown): AutomationList {
   let due = enabled && !changed ? previous?.due ?? null : null;
   if (cron && timezone && due === null) {
     const next = parseCron(cron, timezone)(Date.now());
-    if (next === undefined) throw new Error('Cron schedule has no upcoming run');
+    if (next === undefined) throw new Error('Cron schedule has no upcoming turn');
     if (enabled) due = next;
   }
   const secret = trigger === 'webhook' && (previous?.trigger !== 'webhook' || previous.agent !== agent) ? randomBytes(32).toString('base64url') : undefined;

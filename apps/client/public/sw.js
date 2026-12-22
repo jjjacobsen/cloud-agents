@@ -21,7 +21,7 @@ self.addEventListener('push', event => {
   event.waitUntil((async () => {
     const pending = await details('pending=1');
     await self.registration.showNotification('Cloud Agents', {
-      body: pending?.name === null ? 'Test alert' : `${pending?.name || 'An agent'} finished a run`,
+      body: pending?.name === null ? 'Test alert' : `${pending?.name || 'An agent'} finished a turn`,
       icon: '/icon.png',
       tag: 'cloud-agents',
       renotify: true,

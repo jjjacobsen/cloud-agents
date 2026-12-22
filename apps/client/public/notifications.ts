@@ -69,7 +69,7 @@ function pageAlerts() {
 }
 
 export async function completionAlert(name: string) {
-  if (paired && pageAlerts()) new Notification('Cloud Agents', { body: `${name} finished a run`, tag: 'cloud-agents' });
+  if (paired && pageAlerts()) new Notification('Cloud Agents', { body: `${name} finished a turn`, tag: 'cloud-agents' });
   if (polling || !paired || !preferences?.sound || audio?.state !== 'running') return;
   polling = true;
   const context = audio;

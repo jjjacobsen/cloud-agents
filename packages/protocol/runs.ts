@@ -1,9 +1,9 @@
 export type RunOptions = { minutes?: number; tokens?: number; finalPrompt?: string };
 export function validateOptions(value: unknown): RunOptions | undefined {
   if (value === undefined) return;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid run options');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid turn options');
   const { minutes, tokens, finalPrompt } = value as RunOptions;
-  if (minutes !== undefined && tokens !== undefined) throw new Error('Select one run target');
+  if (minutes !== undefined && tokens !== undefined) throw new Error('Select one target');
   if (minutes !== undefined && (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080)) throw new Error('Use 1 to 10080 minutes');
   if (tokens !== undefined && (!Number.isInteger(tokens) || tokens < 1 || tokens > 100000000)) throw new Error('Use 1 to 100000000 tokens');
   if (finalPrompt !== undefined && (typeof finalPrompt !== 'string' || finalPrompt.length > 8000)) throw new Error('Use up to 8000 characters for the final prompt');

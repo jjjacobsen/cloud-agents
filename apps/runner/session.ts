@@ -80,7 +80,7 @@ function makeDemoModels() {
       const targeted = runInstruction.startsWith(budgetPrefix);
       const reply = last?.role === 'toolResult'
         ? fauxAssistantMessage(`${last.isError ? 'The sample counter did not finish.' : 'The sample counter finished. It counted from one to five.'}${targeted ? ` No further sample work remains. ${earlyEnd}` : ''}`)
-        : final ? fauxAssistantMessage('The sample run ended.')
+        : final ? fauxAssistantMessage('The sample turn ended.')
         : fauxAssistantMessage([fauxText('I will run the sample counter.'), fauxToolCall(count.name, {})], { stopReason: 'toolUse' });
       faux.setResponses([reply]);
       return faux.provider.streamSimple(model, request, options);

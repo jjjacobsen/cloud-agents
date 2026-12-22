@@ -1,5 +1,6 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelChoicesChanged, modelFields, saveModelChoices } from './controls.ts';
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
+import { openTerminal } from './terminal.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { setupBackups } from './backups.ts';
@@ -126,6 +127,14 @@ const voice = setupVoice(prompt, send, {
   },
 });
 
+const terminalButton = document.querySelector<HTMLButtonElement>('#open-terminal')!;
+let chatTerminal: HTMLDialogElement | undefined;
+terminalButton.onclick = () => {
+  if (!currentDevice?.admin || !selected) return;
+  chatTerminal = openTerminal(selected.id, selected.name);
+  chatTerminal.addEventListener('close', () => { chatTerminal = undefined; }, { once: true });
+};
+
 const attach = setupAttachments(composer, prompt, attachFiles);
 const runs = setupRuns(prompt, (options, recipient) => {
   outbox.options = options;
@@ -198,7 +207,7 @@ function renderAgent() {
   if (!settingsSection) document.title = selected ? `${name} · Cloud Agents` : 'Cloud Agents';
   emptyName.textContent = name;
   emptyAvatar.textContent = initial;
-  prompt.placeholder = selected ? `Message ${name}…` : 'Message…';
+  terminalButton.hidden = !currentDevice?.admin;
   for (const row of messages.querySelectorAll('.assistant')) {
     row.querySelector('.avatar')!.textContent = initial;
     row.querySelector('h2')!.textContent = name;
@@ -648,11 +657,13 @@ function receiveLive(data: string, socket: WebSocket) {
 function selectAgent(agent: Agent | undefined) {
   const previous = selected;
   selected = agent;
+  terminalButton.disabled = !agent || agent.status === 'offline';
   if (previous?.id === agent?.id) {
     if (previous?.name !== agent?.name) renderAgent();
     return;
   }
 
+  chatTerminal?.close();
   closeImagePreview();
   stopTyping();
   typing.textContent = '';

@@ -363,13 +363,17 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 .compose-box {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) repeat(4, auto);
   align-items: center;
   gap: 2px 6px;
   padding: 4px;
   border: 1px solid var(--control);
   border-radius: 9px;
   background: var(--surface);
+}
+.compose-box:has(> #open-terminal:not([hidden])) { grid-template-columns: minmax(0, 1fr) repeat(5, auto); }
+@media (max-width: 360px) {
+  .compose-box { column-gap: 3px; }
 }
 .compose-box:has(#prompt:focus-visible) { background: var(--subtle); }
 #prompt, #prompt-measure {
@@ -397,13 +401,17 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 #prompt:placeholder-shown { overflow: hidden; white-space: nowrap; }
 .compose-box.multiline #prompt { grid-column: 1 / -1; }
-.compose-box > .voice-control { grid-column: 2; }
-.compose-box.multiline > :is(.voice-activity, .voice-control) { grid-row: 2; }
-#send { grid-column: 3; justify-content: center; width: 34px; min-height: 34px; padding: 0; border-radius: 5px; }
+.compose-box > button { grid-row: 1; }
+#open-terminal { grid-column: 2; }
+.compose-box > .voice-control { grid-column: -5; }
+.compose-box > .attach-files { grid-column: -4; }
+.compose-box > .run-toggle { grid-column: -3; }
+.compose-box.multiline > :is(.voice-activity, button) { grid-row: 2; }
+#send { grid-column: -2; justify-content: center; width: 34px; min-height: 34px; padding: 0; border-radius: 5px; }
 #send[type="submit"] .stop-icon, #send[type="button"] .send-icon { display: none; }
 .compose-box:has(.draft-images:not([hidden])) {
   & :is(#prompt, #prompt-measure) { grid-row: 2; }
-  & :is(.voice-activity, .voice-control, #send) { grid-row: 3; }
+  & > :is(.voice-activity, button) { grid-row: 3; }
 }
 textarea::placeholder { color: var(--muted); }
 button {

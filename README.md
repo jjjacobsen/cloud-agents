@@ -73,15 +73,15 @@ Select the microphone to record for up to an hour (64 MiB maximum). The browser 
 
 In **Settings → Notifications**, enable alerts on each paired browser. The optional sound needs an open page. On iOS 16.4 or later, use Safari → Share → Add to Home Screen, open the installed app and pair it if prompted. Use **Send test alert**. The push service receives no chat content. Alerts can show the agent name on the lock screen when the browser can reach the web host. It does not need public inbound access
 
-## Run controls and automations
+## Turn controls and automations
 
 Use **Cancel** to remove a queued message before it starts. To ask another agent for work, use the clock → **Hand off to agent** and describe the request in your prompt. The sending device needs access to both agents. The same pair can exchange up to five requests and five replies. Follow-ups stop when the task is complete. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
 
-Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a run. Stop cancels the current run, not queued messages or completed tool actions. Type a follow-up to queue it instead
+Use the clock beside Send to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a turn. Stop cancels the current turn, not queued messages or completed tool actions. Type a follow-up to queue it instead
 
-Each run ends with a short chat message showing elapsed time and token usage across the agent, workers and compaction. The token count matches the target: input, output and cache writes. Repeated cache reads appear separately. Elapsed time starts when execution begins and includes interruptions
+Each turn ends with a short chat message showing elapsed time and token usage across the agent, workers and compaction. The token count matches the target: input, output and cache writes. Repeated cache reads appear separately. Elapsed time starts when execution begins and includes interruptions
 
-In **Settings → Automations**, choose an agent, prompt and schedule or webhook. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending run. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a run already accepted by the VM. Automations use the shared chat, workspace and credentials. Use a separate agent for independent work
+In **Settings → Automations**, choose an agent, prompt and schedule or webhook. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending turn. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a turn already accepted by the VM. Automations use the shared chat, workspace and credentials. Use a separate agent for independent work
 
 For webhooks, copy the URL and one-time secret. Send a JSON POST (up to 128 KiB) with `Authorization: Bearer SECRET` and a unique `Idempotency-Key` per event. GitHub can use its standard webhook secret and delivery ID. The sender must be able to reach the web host. Keep the UI and runner ports private. Only connect trusted senders. Event data goes to the model and shared conversation. The web host stores automation prompts, webhook secrets and pending deliveries outside VM backups
 
@@ -108,7 +108,7 @@ The primary repository stays in `/home/agent/workspace`. **Add repository** clon
 
 ## Sign in to a CLI
 
-As an administrator, open **Settings → Agents → Virtual machine → Terminal** on a running VM. The shell runs as `agent` in the workspace. For Google Cloud, run `gcloud auth login --no-launch-browser`, open the link in a new tab, then paste the verification code into the terminal and press Enter
+As an administrator, select **VM terminal** beside the chat input or open **Settings → Agents → Virtual machine → Terminal** on a running VM. The shell runs as `agent` in the workspace. For Google Cloud, run `gcloud auth login --no-launch-browser`, open the link in a new tab, then paste the verification code into the terminal and press Enter
 
 Select **Close** to end the shell. Terminal output does not enter the conversation. CLI credentials stay in the VM and are available to anyone who can prompt the agent
 

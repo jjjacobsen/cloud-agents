@@ -140,7 +140,13 @@
           <div class="compose-box">
             <ul class="draft-images" id="draft-images" aria-label="Attachments" hidden></ul>
             <span id="prompt-measure" aria-hidden="true"></span>
-            <textarea id="prompt" enterkeyhint="enter" rows="1" placeholder="Message…" aria-label="Message" autocomplete="off" disabled></textarea>
+            <textarea id="prompt" enterkeyhint="enter" rows="1" placeholder="Prompt…" aria-label="Prompt" autocomplete="off" disabled></textarea>
+            <button id="open-terminal" type="button" aria-label="VM terminal" title="VM terminal" aria-haspopup="dialog" hidden>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="1.5" y="3" width="17" height="14" rx="2"/>
+                <path d="m5 7 3 3-3 3m5 0h4"/>
+              </svg>
+            </button>
             <button id="send" type="submit" aria-label="Send" title="Send" disabled>
               <svg class="send-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 15V5m-4 4 4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               <svg class="stop-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="1" fill="currentColor"/></svg>

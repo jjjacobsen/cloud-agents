@@ -44,7 +44,7 @@ export function enqueueHandoff(source: string, run: string, text: string) {
   const route = db.prepare('SELECT * FROM routes WHERE source=? AND run=?').get(source, run) as Route | undefined;
   if (!route || !permitted(route)) return 'Handoff access denied';
   const digest = createHash('sha256').update(text).digest('hex');
-  if (route.delivery) return route.digest === digest || route.message === text ? undefined : 'This run already sent a handoff';
+  if (route.delivery) return route.digest === digest || route.message === text ? undefined : 'This turn already sent a handoff';
   const id = 'handoff:' + randomUUID();
   const step = route.step + 1;
   db.exec('BEGIN');

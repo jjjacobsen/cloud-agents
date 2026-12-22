@@ -22,7 +22,7 @@ export function makeHandoffs(active: (task: Task, ctx: Context) => Promise<{ id:
     } as const,
     async execute(args, api, ctx) {
       const run = await active(api, ctx);
-      if (!run || !canSendHandoff(run.handoff)) throw new Error('This run has no authorized handoff send');
+      if (!run || !canSendHandoff(run.handoff)) throw new Error('This turn has no authorized handoff send');
       const text = (args as { text: string }).text.trim();
       if (!text) throw new Error('The handoff message is empty');
       ctx.abortSignal?.throwIfAborted();

@@ -51,7 +51,7 @@ images/base/        Linux VM build for arm64, then amd64
 ops/                Host provisioning and maintenance
 ```
 
-Keep Pi types and storage formats inside the runner. The protocol needs agent status, subscriptions, snapshots, incremental updates, history pages, prompt submission, and acknowledgments. The web host schedules prompts. The VM owns execution, run controls and usage
+Keep Pi types and storage formats inside the runner. The protocol needs agent status, subscriptions, snapshots, incremental updates, history pages, prompt submission, and acknowledgments. The web host schedules prompts. The VM owns execution, turn controls and usage
 
 ## One agent, one conversation
 
@@ -94,7 +94,7 @@ Keep the existing Tailscale access. Use one Cloudflare Tunnel with two separate 
 - Make voice input part of the first usable release. Transcribe clips on the web server during recording. Stop inserts the final draft. Send during recording also submits it. Do not post partial transcripts or retain recordings. Measure transcription latency on low-power ARM hardware before selecting the model
 - Start with one minimal ARM64 Linux image on Apple silicon. Build AMD64 from the same recipe. Use mise for Pi, runtimes, and supported CLI tools. Install OS dependencies in the image. Provision credentials, MCP connections, and tool access separately per VM
 - Keep local Pi independent. Do not import a personal configuration repo as a submodule. Port the subagent behavior through a small runner tool: delegate independent work in parallel by default, start with fresh context, return a concise result, and propagate cancellation. Subagents share the VM, not the parent context. Extract shared code only after both integrations need it
-- Run the browser inside the VM. An administrator can attach a dedicated [Android emulator](android.md) on the Mac to one VM through a restricted proxy. Keep iOS Simulator separate. The web host binds a handoff to a manual run, recipient and paired device. Check both agent grants at submission, enqueue and delivery. Allow up to five request and reply pairs. Each run can send only once to its assigned peer. The fifth reply ends the exchange. Retry pending messages with a stable request ID until the receiving runner acknowledges them
+- Run the browser inside the VM. An administrator can attach a dedicated [Android emulator](android.md) on the Mac to one VM through a restricted proxy. Keep iOS Simulator separate. The web host binds a handoff to a manual turn, recipient and paired device. Check both agent grants at submission, enqueue and delivery. Allow up to five request and reply pairs. Each turn can send only once to its assigned peer. The fifth reply ends the exchange. Retry pending messages with a stable request ID until the receiving runner acknowledges them
 
 ## Configuration and updates
 

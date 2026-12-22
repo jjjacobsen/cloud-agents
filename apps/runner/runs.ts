@@ -331,17 +331,17 @@ export function makeRuns(sendHandoff?: HandoffSend) {
             const previous = await tx.submissionByRequest(root.id, id);
             if (previous?.status === 'unanswered' && previous.reason === 'cancelled') return;
             const index = state.queue.findIndex(item => item.id === id);
-            if (index < 0) throw new Error('Run is not queued');
+            if (index < 0) throw new Error('Turn is not queued');
             // Keep the request ID without admitting the cancelled prompt to Durable's inbox.
             await tx.createSubmission({ conversationId: root.id, requestId: id, type: 'input', status: 'unanswered', reason: 'cancelled' });
             state.queue.splice(index, 1);
             return;
           }
           const run = state.active;
-          if (run?.id !== id) throw new Error('Run is not active');
+          if (run?.id !== id) throw new Error('Turn is not active');
           if (action === 'stop') run.stop = true;
           else {
-            if (!(await tx.doc(LiveDoc, root.id)).run) throw new Error('Run is not active');
+            if (!(await tx.doc(LiveDoc, root.id)).run) throw new Error('Turn is not active');
             run.finish = true;
           }
         }, context);

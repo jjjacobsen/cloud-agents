@@ -242,7 +242,7 @@ function connect() {
       try {
         await session.control(id, action);
       } catch {
-        send(connection, { type: 'controlError', id, message: action === 'cancel' ? 'Could not cancel the queued prompt' : 'Could not change the active run' });
+        send(connection, { type: 'controlError', id, message: action === 'cancel' ? 'Could not cancel the queued prompt' : 'Could not change the active turn' });
       }
       return;
     }

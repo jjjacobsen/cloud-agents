@@ -228,7 +228,7 @@ function mountAutomations() {
       enabled ? 'Enabled' : 'Disabled',
       trigger === 'webhook' ? 'Webhook' : scheduleLabel(automation),
       pending ? `${pending} queued` : '',
-      last === undefined ? '' : `Last run: ${date.format(last)}`,
+      last === undefined ? '' : `Last turn: ${date.format(last)}`,
     ].filter(Boolean).join(' · ');
     fragment.querySelector('.error')!.textContent = error ?? '';
 
@@ -244,7 +244,7 @@ function mountAutomations() {
     action('[data-toggle]', () => {
       void request({ action: 'save', automation: { ...automation, enabled: !enabled } }, enabled ? 'Automation disabled' : 'Automation enabled');
     }, enabled ? 'Disable' : 'Enable').disabled = !assignedAgent;
-    action('[data-run]', () => void request({ action: 'run', id }, 'Run queued')).disabled = !enabled || !assignedAgent;
+    action('[data-run]', () => void request({ action: 'run', id }, 'Turn queued')).disabled = !enabled || !assignedAgent;
     action('[data-delete]', () => {
       if (confirm(`Delete the automation “${name}”?`)) void request({ action: 'delete', id }, 'Automation deleted');
     });

@@ -11,7 +11,7 @@ export function runFields(container: HTMLElement, initial?: RunOptions): () => R
   const fields = document.createElement('div');
   fields.className = 'run-fields';
   fields.innerHTML = `
-    <label>Run target<select>
+    <label>Target<select>
       <option value="">None</option>
       <option value="minutes">Time</option>
       <option value="tokens">Tokens</option>
@@ -126,7 +126,7 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
     const target = next?.minutes !== undefined ? `${number(next.minutes)} min` : next?.tokens !== undefined ? `${number(next.tokens)} tokens` : next?.finalPrompt ? 'Final prompt' : '';
     const name = recipients().find(agent => agent.id === to)?.name;
     badge.textContent = to ? 'Hand off to ' + (name ?? 'unavailable agent') : '';
-    const label = [target, name && 'Hand off to ' + name].filter(Boolean).join(' · ') || 'Run target and handoff for next message';
+    const label = [target, name && 'Hand off to ' + name].filter(Boolean).join(' · ') || 'Target and handoff for next message';
     toggle.toggleAttribute('data-configured', Boolean(target || to));
     toggle.title = label;
     toggle.setAttribute('aria-label', label);
