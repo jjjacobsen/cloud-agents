@@ -31,6 +31,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
   const template = document.querySelector<HTMLTemplateElement>('#agent-link')!;
   const mobileTrigger = document.querySelector<HTMLButtonElement>('#mobile-agents')!;
   const mobileLabel = mobileTrigger.querySelector('span')!;
+  const mobileStatus = document.querySelector<HTMLElement>('#mobile-status')!;
   const search = document.querySelector<HTMLInputElement>('#agent-search')!;
   const noMatches = document.querySelector<HTMLElement>('#agent-search-empty')!;
   const edit = document.querySelector<HTMLButtonElement>('#edit-sidebar')!;
@@ -108,8 +109,13 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
 
   function fitPicker() {
     closePicker();
-    if (mobile.matches) nav.setAttribute('popover', 'auto');
-    else nav.removeAttribute('popover');
+    if (mobile.matches) {
+      nav.setAttribute('popover', 'auto');
+      search.after(edit);
+    } else {
+      nav.removeAttribute('popover');
+      mobileStatus.after(edit);
+    }
     fitSearch();
   }
   mobile.addEventListener('change', fitPicker);
@@ -179,6 +185,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
     }
     const current = selected && agents.get(selected);
     mobileLabel.textContent = current ? current.name : 'Agents';
+    mobileStatus.dataset.state = current ? state ?? current.status : '';
     mobileTrigger.setAttribute('aria-label', current ? `Agents: ${current.name}, ${statusLabels[state ?? current.status]}` : 'Agents');
   }
 

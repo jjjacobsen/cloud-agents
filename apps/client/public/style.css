@@ -87,7 +87,7 @@ a { color: var(--accent); }
 #agent-search-empty { padding: 7px; color: var(--muted); }
 #agent-links, .agent-group-links { display: grid; gap: 4px; }
 .agent-group-links { padding-inline-start: 10px; }
-#mobile-agents { display: none; }
+#mobile-agents, #mobile-status { display: none; }
 .sidebar-action { min-height: 32px; padding: 4px 7px; border-radius: 6px; background: transparent; color: var(--muted); }
 .sidebar-action:is(:hover, :focus-visible):not(:disabled) { background: var(--hover); color: var(--text); }
 .sidebar-action:disabled { background: transparent; opacity: .45; }
@@ -704,7 +704,12 @@ form.settings-card { display: grid; gap: 12px; }
   .sidebar h2, .sidebar-panel > .brand .rail-label, #open-settings .rail-label, #sidebar-picker { display: none; }
   .sidebar-heading { flex: 1; min-width: 0; margin: 0; }
   #mobile-agents { display: flex; flex: 1; min-width: 0; min-height: 42px; }
+  #mobile-status { display: block; margin-inline: 14px; }
+  #mobile-status[data-state=""] { visibility: hidden; }
+  #agents:popover-open { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  #agent-search { margin: 0; min-width: 0; }
   #edit-sidebar { min-height: 42px; }
+  #agent-list { grid-column: 1 / -1; }
   #agents {
     position: fixed;
     inset: 60px 8px auto;
