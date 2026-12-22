@@ -140,7 +140,6 @@ function closeTerminal(id: string, code?: number) {
 }
 
 function openTerminal(peer: WebSocket, agent: string, device: Device) {
-  if (!device.admin) return peer.close(4003);
   const record = machineRecord(agent);
   if (!record || record.retired) return peer.close(4003, 'Managed VM required');
   if (managing(agent) || provisionJobs().some(job => job.id === agent && ['creating', 'connecting'].includes(job.status))) {
@@ -200,9 +199,9 @@ syncSettings();
 
 function revoke(id: string, grants?: string[]) {
   revokeViewers(id, grants);
-  if (grants === undefined) {
-    for (const [key, terminal] of terminals) {
-      if (terminal.device === id) closeTerminal(key, 4001);
+  for (const [key, terminal] of terminals) {
+    if (terminal.device === id && !grants?.includes(terminal.agent)) {
+      closeTerminal(key, grants === undefined ? 4001 : 4003);
     }
   }
   for (const [peer, client] of clients) {

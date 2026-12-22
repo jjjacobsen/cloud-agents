@@ -145,7 +145,7 @@ actions.addEventListener('click', event => {
 }, true);
 let chatDialog: HTMLDialogElement | undefined;
 function openTool(kind: 'terminal' | 'browser' | 'device') {
-  if (!selected || (kind === 'terminal' && !currentDevice?.admin)) return;
+  if (!selected) return;
   const { id, name } = selected;
   chatDialog = kind === 'terminal' ? openTerminal(id, name) : openViewer(id, name, kind);
   chatDialog.addEventListener('close', () => { chatDialog = undefined; }, { once: true });
@@ -226,7 +226,6 @@ function renderAgent() {
   if (!settingsSection) document.title = selected ? `${name} · Cloud Agents` : 'Cloud Agents';
   emptyName.textContent = name;
   emptyAvatar.textContent = initial;
-  terminalButton.hidden = !currentDevice?.admin;
   for (const row of messages.querySelectorAll('.assistant')) {
     row.querySelector('.avatar')!.textContent = initial;
     row.querySelector('h2')!.textContent = name;

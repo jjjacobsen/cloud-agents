@@ -114,7 +114,7 @@ Anyone with access to the agent can select **+ → Browser** to watch the VM's d
 
 ## Sign in to a CLI
 
-As an administrator, select **+ → VM terminal** in chat or open **Settings → Agents → Virtual machine → Terminal** on a running VM. The shell runs as `agent` in the workspace. For Google Cloud, run `gcloud auth login --no-launch-browser`, open the link in a new tab, then paste the verification code into the terminal and press Enter
+Anyone with agent access can select **+ → VM terminal** in chat on a running VM. Administrators can also open **Settings → Agents → Virtual machine → Terminal**. The shell runs as `agent` in the workspace with passwordless sudo. For Google Cloud, run `gcloud auth login --no-launch-browser`, open the link in a new tab, then paste the verification code into the terminal and press Enter
 
 Select **Close** to end the shell. Terminal output does not enter the conversation. CLI credentials stay in the VM and are available to anyone who can prompt the agent
 
