@@ -1625,6 +1625,7 @@ function submitDraft(agent: Agent, state: Outbox) {
     runs.reset();
     stopTyping();
     prompt.value = '';
+    prompt.blur();
     updateDraftImages();
   }
   saveOutbox(agent, state);
