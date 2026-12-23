@@ -226,7 +226,7 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-type Request = { type: 'history'; before: number } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
+type Request = { type: 'history'; before: number; tools?: number } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
 type Result = HistoryPage | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
 const requests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: Result) => void }>();
 

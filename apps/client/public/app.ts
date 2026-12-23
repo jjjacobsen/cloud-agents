@@ -296,10 +296,7 @@ function renderMessage(message: Message) {
     const activity = activityTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
     content.append(activity);
   } else if (message.role === 'tool') {
-    const details = document.createElement('details');
-    details.className = 'tool-details';
-    details.innerHTML = '<summary><span class="tool-name"></span><code class="tool-preview"></code></summary><div class="tool-body"><pre class="tool-output tool-command" hidden></pre><pre class="tool-output tool-result"></pre></div>';
-    content.append(details);
+    if (!message.toolGroup) content.append(renderTool());
   } else {
     const heading = document.createElement('h2');
     const text = document.createElement('div');
@@ -310,6 +307,94 @@ function renderMessage(message: Message) {
   row.append(avatar, content);
   group.append(row);
   return group;
+}
+
+function renderTool() {
+  const details = document.createElement('details');
+  details.className = 'tool-details';
+  details.innerHTML = '<summary><span class="tool-name"></span><code class="tool-preview"></code></summary><div class="tool-body"><pre class="tool-output tool-command" hidden></pre><pre class="tool-output tool-result"></pre></div>';
+  return details;
+}
+
+function updateTool(details: Element, message: Message, previous?: Message) {
+  if (message.text === previous?.text && message.bash?.command === previous?.bash?.command && message.truncated === previous?.truncated) return;
+  const newline = message.text.indexOf('\n');
+  const title = newline === -1 ? message.text : message.text.slice(0, newline);
+  const colon = title.indexOf(':');
+  const name = colon === -1 ? title : title.slice(0, colon);
+  const status = colon === -1 ? '' : title.slice(colon + 1).trim();
+  const output = newline === -1 ? '' : message.text.slice(newline + 1)
+    .replace(/^<harness>\r?\n(\[(?:info|warn|error)\][\s\S]*?)\r?\n<\/harness>$/gm, '$1');
+  const preview = output.trim().replace(/\r?\n[\s\S]*/, '…');
+  details.querySelector('.tool-name')!.textContent = name;
+  const label = message.bash?.label ?? (name === 'bash' ? 'Shell command' : preview);
+  details.querySelector('.tool-preview')!.textContent = [label, status, message.truncated && 'Output truncated'].filter(Boolean).join(' · ');
+  const command = details.querySelector<HTMLElement>('.tool-command')!;
+  command.hidden = !message.bash;
+  if (message.bash?.command !== previous?.bash?.command) command.textContent = message.bash?.command ?? '';
+  details.querySelector('.tool-result')!.textContent = preview ? output : status || 'No output';
+}
+
+const toolGroups = new WeakMap<Element, (info: NonNullable<Message['toolGroup']>) => void>();
+
+function setupToolGroup(content: Element, agentId: string, firstEntry: number, previous?: Message) {
+  const details = document.createElement('details');
+  details.className = 'tool-details';
+  details.innerHTML = '<summary><span class="tool-name"></span><span class="tool-failed"></span></summary><div class="tool-group-items"><span class="tool-loading" role="status" hidden>Loading…</span><button type="button" hidden>Retry loading tool calls</button></div>';
+  const summary = details.querySelector('summary')!;
+  const title = details.querySelector('.tool-name')!;
+  const failures = details.querySelector('.tool-failed')!;
+  const loading = details.querySelector<HTMLElement>('.tool-loading')!;
+  const retry = details.querySelector('button')!;
+  // Keep the first call open when it becomes part of a group.
+  const first = content.querySelector<HTMLDetailsElement>('.tool-details[open]');
+  const focused = content.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+  details.open = Boolean(first);
+  if (first) loading.before(first);
+  content.replaceChildren(details);
+  if (focused) (focused.isConnected ? focused : summary).focus({ preventScroll: true });
+
+  let loadedThrough = firstEntry - 1;
+  let lastEntry = loadedThrough;
+  let pending = false;
+  async function load() {
+    if (!details.isConnected || !details.open || pending || !retry.hidden || loadedThrough >= lastEntry) return;
+    const end = lastEntry;
+    pending = true;
+    loading.hidden = Boolean(first) || loadedThrough >= firstEntry;
+    const page = await api<HistoryPage>(`/api/history/${agentId}/${end + 1}?tools=${loadedThrough + 1}`).catch(() => undefined);
+    if (!details.isConnected) return;
+    pending = false;
+    loading.hidden = true;
+    if (!page?.messages.length) {
+      retry.hidden = false;
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const message of page.messages) {
+      const existing = message.entryId === firstEntry ? first : null;
+      const call = existing ?? renderTool();
+      updateTool(call, message, existing ? previous : undefined);
+      if (message.images) renderMessageImages(call.querySelector('.tool-body')!, agentId, message.images);
+      if (!existing) fragment.append(call);
+    }
+    loading.before(fragment);
+    loadedThrough = page.messages.at(-1)!.entryId!;
+    scroll.update();
+    void load();
+  }
+  details.addEventListener('toggle', () => void load());
+  retry.addEventListener('click', () => {
+    summary.focus({ preventScroll: true });
+    retry.hidden = true;
+    void load();
+  });
+  return (info: NonNullable<Message['toolGroup']>) => {
+    title.textContent = `${info.count} tool calls`;
+    failures.textContent = info.failed ? ` · ${info.failed} failed` : '';
+    lastEntry = info.lastEntry;
+    void load();
+  };
 }
 
 function renderAttachments(group: Element, message: Message, agentId: string) {
@@ -366,23 +451,15 @@ function updateMessage(group: Element, message: Message, image: MarkdownImage, p
   }
   const info = message.activity;
   if (!info) {
-    if (message.text !== previous?.text || message.bash?.command !== previous?.bash?.command || message.truncated !== previous?.truncated) {
-      const newline = message.text.indexOf('\n');
-      const title = newline === -1 ? message.text : message.text.slice(0, newline);
-      const colon = title.indexOf(':');
-      const name = colon === -1 ? title : title.slice(0, colon);
-      const status = colon === -1 ? '' : title.slice(colon + 1).trim();
-      const output = newline === -1 ? '' : message.text.slice(newline + 1)
-        .replace(/^<harness>\r?\n(\[(?:info|warn|error)\][\s\S]*?)\r?\n<\/harness>$/gm, '$1');
-      const preview = output.trim().replace(/\r?\n[\s\S]*/, '…');
-      row.querySelector('.tool-name')!.textContent = name;
-      const label = message.bash?.label ?? (name === 'bash' ? 'Shell command' : preview);
-      row.querySelector('.tool-preview')!.textContent = [label, status, message.truncated && 'Output truncated'].filter(Boolean).join(' · ');
-      const command = row.querySelector<HTMLElement>('.tool-command')!;
-      command.hidden = !message.bash;
-      if (message.bash?.command !== previous?.bash?.command) command.textContent = message.bash?.command ?? '';
-      row.querySelector('.tool-result')!.textContent = preview ? output : status || 'No output';
-    }
+    if (message.toolGroup) {
+      const content = row.querySelector('.message-content')!;
+      let update = toolGroups.get(content);
+      if (!update) {
+        update = setupToolGroup(content, selected!.id, message.entryId!, previous);
+        toolGroups.set(content, update);
+      }
+      update(message.toolGroup);
+    } else updateTool(row, message, previous);
     return;
   }
   const previousInfo = previous?.activity;
@@ -518,6 +595,7 @@ function renderView(next: View) {
     const b = next.messages[first];
     if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author || !sameImages(a.images, b.images) ||
         a.role !== b.role || a.bash?.command !== b.bash?.command || a.truncated !== b.truncated ||
+        a.toolGroup?.lastEntry !== b.toolGroup?.lastEntry || a.toolGroup && a.entryId !== b.entryId ||
         (a.run || b.run) && JSON.stringify(a.run) !== JSON.stringify(b.run) ||
         (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
     generated.add(b);
@@ -534,11 +612,13 @@ function renderView(next: View) {
     const message = next.messages[index];
     const previous = groups.get(message.id)?.shift();
     const reuse = previous && previous.message.role === message.role && previous.message.author === message.author &&
-      Boolean(previous.message.activity) === Boolean(message.activity);
+      Boolean(previous.message.activity) === Boolean(message.activity) &&
+      (!previous.message.toolGroup || message.toolGroup && previous.message.entryId === message.entryId &&
+        previous.message.toolGroup.lastEntry <= message.toolGroup.lastEntry);
     const group = reuse ? previous.group : renderMessage(message);
     generated.add(message);
     updateMessage(group, message, generated.render, reuse ? previous.message : undefined);
-    if (!sameImages(reuse ? previous.message.images : undefined, message.images)) {
+    if (!message.toolGroup && !sameImages(reuse ? previous.message.images : undefined, message.images)) {
       renderAttachments(group, message, selected!.id);
     }
     if (messages.children[index] !== group) messages.insertBefore(group, messages.children[index] ?? null);

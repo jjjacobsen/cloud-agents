@@ -216,7 +216,7 @@ export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
-    (agent: string, payload: { type: 'history'; before: number }): Promise<HistoryPage | { error: string }>;
+    (agent: string, payload: { type: 'history'; before: number; tools?: number }): Promise<HistoryPage | { error: string }>;
     (agent: string, payload: { type: 'skills'; request: SkillRequest }): Promise<SkillResult>;
     (agent: string, payload: { type: 'workspace'; request: WorkspaceRequest }): Promise<WorkspaceInfo | { error: string }>;
     (agent: string, payload: { type: 'environment'; request: EnvironmentRequest }): Promise<EnvironmentResult>;
@@ -245,8 +245,12 @@ export async function api(
     const [, agent, key] = resource;
     if (!device) return fail(res, 401, 'Pair this device first');
     if (!allowed(device, agent)) return fail(res, 403, 'Agent access required');
+    const tools = new URLSearchParams(req.url!.split('?')[1]).get('tools');
+    if (history && tools !== null && (!/^[1-9]\d{0,15}$/.test(tools) || Number(tools) >= Number(key))) {
+      return fail(res, 400, 'Invalid tool range');
+    }
     const result = history
-      ? await requestRunner(agent, { type: 'history', before: Number(key) })
+      ? await requestRunner(agent, { type: 'history', before: Number(key), tools: tools === null ? undefined : Number(tools) })
       : await requestRunner(agent, { type: 'image', imageId: key });
     const current = identify(req);
     if (!current || !allowed(current, agent)) return fail(res, 403, 'Agent access required');

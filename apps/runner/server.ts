@@ -158,13 +158,13 @@ function connect() {
       return send(connection, { type: 'environment', id: message.id, result });
     }
     if (message.type === 'history') {
-      const { id, before } = message;
+      const { id, before, tools } = message;
       if (typeof id !== 'string') return;
-      if (!Number.isSafeInteger(before) || before < 1) {
+      if (!Number.isSafeInteger(before) || before < 1 || tools !== undefined && (!Number.isSafeInteger(tools) || tools < 1 || tools >= before)) {
         return send(connection, { type: 'history', id, result: { error: 'Invalid history cursor' } });
       }
       try {
-        const page = await session.history(before);
+        const page = await session.history(before, tools);
         send(connection, { type: 'history', id, result: page });
       } catch {
         send(connection, { type: 'history', id, result: { error: 'Could not load history' } });

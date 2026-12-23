@@ -12,6 +12,7 @@ import {
   DEFAULT_COMPACTION_POLICY,
   defineExtension,
   defineTool,
+  GenerationTask,
   Harness,
   hook,
   InboxDoc,
@@ -27,12 +28,13 @@ import {
   type InboxState,
   type LiveState,
   type ModelRef,
+  type TaskId,
 } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { Handoff, HistoryPage, ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
-import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
+import type { RunOptions } from '../../packages/protocol/runs.ts';
 import { saveAttachments } from './attachments.ts';
 import type { HandoffSend } from './handoffs.ts';
 import { makeImages, savePicture } from './images.ts';
@@ -120,7 +122,9 @@ function contextTokens(view: ContextView) {
   return total;
 }
 
-type BashCalls = Map<string, NonNullable<View['messages'][number]['bash']>>;
+type Message = View['messages'][number];
+type BashCalls = Map<string, NonNullable<Message['bash']>>;
+type ChatRow = { entry: EntryRecord; text?: string; tools?: NonNullable<Message['toolGroup']>; message?: Message };
 
 function addCommands(calls: BashCalls, entry: EntryRecord) {
   const message = entry.model?.[0];
@@ -132,39 +136,56 @@ function addCommands(calls: BashCalls, entry: EntryRecord) {
   }
 }
 
-function entryMessages(entries: readonly EntryRecord[], calls: BashCalls, receipts?: ReadonlyMap<number, RunStats>): View['messages'] {
-  const messages: View['messages'] = [];
-  for (const entry of entries) {
-    const entryId = entry.id;
-    const message = entry.model?.[0];
-    if (Prompt.is(entry) && message?.role === 'user') {
-      const run = receipts?.get(entryId);
-      messages.push({ id: `user:${entryId}`, entryId, role: 'user', text: contentText(message.content), author: entry.data.author, images: entry.data.images, ...(run ? { run } : {}) });
-    } else if (message?.role === 'assistant' && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
-      const text = runText(contentText(message.content));
-      if (text) messages.push({ id: `assistant:${entry.byTaskId}`, entryId, role: 'assistant', text, run: receipts?.get(entryId) });
-    } else if (message?.role === 'toolResult') {
-      let activity = message.toolName === subagentName ? workerActivity(message.details) : undefined;
-      if (activity?.status === 'running' && message.isError) {
-        activity = { ...activity, status: 'failed', detail: 'Worker stopped before returning a summary' };
-      }
-      // Durable stamps the result when it settles the call, including errors and aborts.
-      if (activity?.startedAt !== undefined) activity = { ...activity, endedAt: message.timestamp };
-      const bash = message.toolName === 'bash' ? calls.get(message.toolCallId) : undefined;
-      const truncated = ToolResultEntry.is(entry) && entry.data.diagnostics.some(d => d.code === 'truncated');
-      const text = activity ? 'Subagent' : `${message.toolName}:${message.isError ? ' failed' : ''}\n${contentText(message.content)}`;
-      const images = message.toolName === 'imagegen' || message.toolName === 'publish_image' || activity
-        ? (message.details as { images?: ImageRef[] } | undefined)?.images : undefined;
-      messages.push({ id: `tool:${message.toolCallId}`, entryId, role: 'tool', text, images, bash, truncated: truncated || undefined, ...(activity ? { activity } : {}) });
-    }
+function chatRow(entry: EntryRecord): ChatRow | undefined {
+  const message = entry.model?.[0];
+  if (message?.role === 'user' && Prompt.is(entry)) return { entry };
+  if (message?.role === 'assistant' && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
+    const text = runText(contentText(message.content));
+    if (text) return { entry, text };
   }
-  return messages;
+  if (message?.role !== 'toolResult') return;
+  const { toolName, isError } = message;
+  if (toolName === subagentName || toolName === 'imagegen' || toolName === 'publish_image') return { entry };
+  return { entry, tools: { count: 1, failed: Number(isError), lastEntry: entry.id } };
 }
 
-function makeView({ docs, entries, before }: ConversationView, calls: BashCalls): View {
+function mergeTools(first: ChatRow | undefined, last: ChatRow | undefined): ChatRow | undefined {
+  if (!first?.tools || !last?.tools) return;
+  return { entry: first.entry, tools: { count: first.tools.count + last.tools.count,
+    failed: first.tools.failed + last.tools.failed, lastEntry: last.tools.lastEntry } };
+}
+
+function rowMessage({ entry, text, tools }: ChatRow, calls: BashCalls): Message {
+  const entryId = entry.id;
+  const message = entry.model![0];
+  if (message.role === 'user' && Prompt.is(entry)) {
+    return { id: `user:${entryId}`, entryId, role: 'user', text: contentText(message.content), author: entry.data.author, images: entry.data.images };
+  }
+  if (message.role === 'assistant') return { id: `assistant:${entry.byTaskId}`, entryId, role: 'assistant', text: text! };
+  if (message.role !== 'toolResult') throw new Error('Invalid chat row');
+  const id = `tool:${message.toolCallId}`;
+  if (tools && tools.count > 1) {
+    const { count, failed } = tools;
+    return { id, entryId, role: 'tool', text: `${count} tool calls${failed ? ` · ${failed} failed` : ''}`, toolGroup: tools };
+  }
+  let activity = message.toolName === subagentName ? workerActivity(message.details) : undefined;
+  if (activity?.status === 'running' && message.isError) {
+    activity = { ...activity, status: 'failed', detail: 'Worker stopped before returning a summary' };
+  }
+  // Durable stamps the result when it settles the call, including errors and aborts.
+  if (activity?.startedAt !== undefined) activity = { ...activity, endedAt: message.timestamp };
+  const bash = message.toolName === 'bash' ? calls.get(message.toolCallId) : undefined;
+  const truncated = ToolResultEntry.is(entry) && entry.data.diagnostics.some(d => d.code === 'truncated');
+  const images = message.toolName === 'imagegen' || message.toolName === 'publish_image' || activity
+    ? (message.details as { images?: ImageRef[] } | undefined)?.images : undefined;
+  return { id, entryId, role: 'tool', text: activity ? 'Subagent' : `${message.toolName}:${message.isError ? ' failed' : ''}\n${contentText(message.content)}`,
+    images, bash, truncated: truncated || undefined, ...(activity ? { activity } : {}) };
+}
+
+function makeView({ docs }: ConversationView, committed: HistoryPage, calls: BashCalls): View {
   const live = docs[LiveDoc.definition.kind] as LiveState;
   const inbox = docs[InboxDoc.definition.kind] as InboxState;
-  const messages = entryMessages(entries, calls);
+  const messages = [...committed.messages];
   for (const tool of live.tools ?? []) {
     if (tool.status !== 'done') {
       const activity = tool.name === subagentName ? workerActivity(tool.details) : undefined;
@@ -185,8 +206,8 @@ function makeView({ docs, entries, before }: ConversationView, calls: BashCalls)
   });
   const status = live.runFailure || live.compactionFailure ? 'error'
     : live.run || live.compactions?.length ? 'running'
-    : messages.length || before !== undefined ? 'finished' : 'idle';
-  return { status, messages, firstEntry: entries[0]?.id, hasEarlier: before !== undefined, queue, compacting: Boolean(live.compactions?.length) };
+    : messages.length || committed.hasEarlier ? 'finished' : 'idle';
+  return { ...committed, status, messages, queue, compacting: Boolean(live.compactions?.length) };
 }
 
 export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, sendHandoff?: HandoffSend) {
@@ -263,33 +284,117 @@ export async function openSession(path: string, publish: (view: View) => void, m
     const root = await harness.root(context, { agent: { model, cwd } });
     await root.configure({ cwd }, context);
     await runConfig.attach(harness, root);
-    const watch = await root.watch(context, { min: historyPageSize, max: historyPageSize });
+    const watch = await root.watch(context, { min: historyPageSize });
     await runs.attach(harness, root, publishView);
-    await runs.preload(watch.value.entries);
-    async function commands(entries: readonly EntryRecord[]) {
-      const calls: BashCalls = new Map();
-      for (const entry of entries) addCommands(calls, entry);
-      // A page can start partway through a batch of tool results.
-      for (const entry of entries) {
-        const result = entry.model?.[0];
-        if (result?.role === 'assistant') break;
-        if (result?.role !== 'toolResult' || result.toolName !== 'bash' || calls.has(result.toolCallId) || !entry.byTaskId) continue;
-        const taskId = entry.byTaskId;
-        const assistant = await root.commit(async tx => {
-          const task = await tx.task(taskId);
-          if (task?.kind !== ToolTask.definition.name) return;
-          const input = task.input as ToolTaskInput;
-          if (input.kind === 'model') return tx.entry(input.assistant);
-        }, context);
-        if (assistant) addCommands(calls, assistant);
-      }
-      return calls;
+
+    async function* entryPages(query: Parameters<typeof root.entries>[0]) {
+      let cursor: Parameters<typeof root.entries>[2];
+      do {
+        const page = await root.entries(query, historyPageSize, cursor, context);
+        yield page.items;
+        cursor = page.next;
+      } while (cursor !== undefined);
     }
-    let calls = await commands(watch.value.entries);
-    let current = makeView(watch.value, calls);
-    let usedTokens = contextTokens(await root.context(context));
+
+    async function readRows(maxEntryId: EntryId, minEntryId?: EntryId) {
+      const rows: ChatRow[] = [];
+      const expanding = minEntryId !== undefined;
+      for await (const entries of entryPages({ maxEntryId, minEntryId, order: expanding ? 'ascending' : 'descending' })) {
+        for (const entry of entries) {
+          const row = chatRow(entry);
+          if (!row) continue;
+          if (expanding) {
+            if (!row.tools) throw new Error('Invalid tool range');
+            if (rows.length === historyPageSize) break;
+          } else {
+            // Finish the oldest group, then look for one more visible row.
+            const merged = mergeTools(row, rows.at(-1));
+            if (merged) {
+              rows[rows.length - 1] = merged;
+              continue;
+            }
+            if (rows.length === historyPageSize) return { rows: rows.reverse(), hasEarlier: true };
+          }
+          rows.push(row);
+        }
+        if (expanding && rows.length === historyPageSize) break;
+      }
+      return { rows: expanding ? rows : rows.reverse(), hasEarlier: false };
+    }
+
+    async function resolveCommands(calls: BashCalls, rows: readonly ChatRow[], live?: LiveState) {
+      const missing: { callId: string; taskId: TaskId; entryId?: EntryId }[] = [];
+      function add(callId: string, taskId?: TaskId, entryId?: EntryId) {
+        if (taskId !== undefined && !calls.has(callId)) missing.push({ callId, taskId, entryId });
+      }
+      for (const { entry, tools, message } of rows) {
+        if (message || (tools && tools.count > 1)) continue;
+        const result = entry.model?.[0];
+        if (result?.role === 'toolResult' && result.toolName === 'bash') add(result.toolCallId, entry.byTaskId, entry.id);
+      }
+      for (const tool of live?.tools ?? []) {
+        if (tool.name === 'bash' && tool.status !== 'done') add(tool.callId, tool.taskId);
+      }
+      if (!missing.length) return;
+      const unstarted = new Map<TaskId, EntryId>();
+      await root.commit(async tx => {
+        const seen = new Set<EntryId>();
+        // The assistant that called bash can be outside this page or invisible.
+        for (const { callId, taskId, entryId } of missing) {
+          if (calls.has(callId)) continue;
+          const task = await tx.task(taskId);
+          if (task?.kind === GenerationTask.definition.name && entryId !== undefined) unstarted.set(taskId, entryId);
+          if (task?.kind !== ToolTask.definition.name) continue;
+          const input = task.input as ToolTaskInput;
+          if (!('assistant' in input) || seen.has(input.assistant)) continue;
+          seen.add(input.assistant);
+          const assistant = await tx.entry(input.assistant);
+          if (assistant) addCommands(calls, assistant);
+        }
+      }, context);
+      // An aborted sequential round can have results for calls that had no tool task.
+      for (const [taskId, entryId] of unstarted) {
+        for await (const entries of entryPages({ maxEntryId: (entryId - 1) as EntryId })) {
+          const assistant = entries.find(entry => entry.byTaskId === taskId && entry.model?.[0]?.role === 'assistant');
+          if (!assistant) continue;
+          addCommands(calls, assistant);
+          break;
+        }
+      }
+    }
+
+    function chatPage(rows: readonly ChatRow[], hasEarlier: boolean, calls: BashCalls): HistoryPage {
+      return { messages: rows.map(row => row.message ??= rowMessage(row, calls)), firstEntry: rows[0]?.entry.id, hasEarlier };
+    }
+
     let tail = watch.value.entries.at(-1)?.id;
-    let run = (watch.value.docs[LiveDoc.definition.kind] as LiveState).run;
+    let hasEarlier = false;
+    const rows: ChatRow[] = [];
+    if (tail !== undefined) {
+      const initial = await readRows(tail);
+      rows.push(...initial.rows);
+      hasEarlier = initial.hasEarlier;
+    }
+    await runs.preload(rows.map(row => row.entry));
+    const live = watch.value.docs[LiveDoc.definition.kind] as LiveState;
+    const calls: BashCalls = new Map();
+    for (const entry of watch.value.entries) addCommands(calls, entry);
+    await resolveCommands(calls, rows, live);
+    let committed = chatPage(rows, hasEarlier, calls);
+    let current = makeView(watch.value, committed, calls);
+    let usedTokens = contextTokens(await root.context(context, { at: tail }));
+    let run = live.run;
+
+    function append(entries: readonly EntryRecord[]) {
+      for (const entry of entries) {
+        addCommands(calls, entry);
+        const row = chatRow(entry);
+        if (!row) continue;
+        const merged = mergeTools(rows.at(-1), row);
+        if (merged) rows[rows.length - 1] = merged;
+        else rows.push(row);
+      }
+    }
     let gitStatus: View['gitStatus'];
     function publishView() {
       const { model, thinkingLevel } = runConfig.orchestrator;
@@ -323,23 +428,38 @@ export async function openSession(path: string, publish: (view: View) => void, m
     await refreshGit(await workspace?.repositoryNames(), true);
     watch.start(async call => {
       if (call.kind !== 'value') return;
-      const nextRun = (call.value.docs[LiveDoc.definition.kind] as LiveState).run;
-      const finishedTurn = run && (!nextRun || run.first !== nextRun.first);
-      run = nextRun;
-      const last = call.value.entries.at(-1)?.id;
-      if (tail !== last) {
+      const live = call.value.docs[LiveDoc.definition.kind] as LiveState;
+      const finishedTurn = run && (!live.run || run.first !== live.run.first);
+      run = live.run;
+      const { entries, before } = call.value;
+      const last = entries.at(-1)?.id;
+      const previous = tail;
+      if (previous !== last) {
+        // A folded watch update can trim appends before this listener sees them.
+        if (before !== undefined && (previous === undefined || before > previous)) {
+          for await (const missed of entryPages({ minEntryId: previous === undefined ? undefined : (previous + 1) as EntryId,
+            maxEntryId: before, order: 'ascending' })) append(missed);
+        }
+        append(previous === undefined ? entries : entries.filter(entry => entry.id > previous));
+        if (rows.length > historyPageSize) {
+          rows.splice(0, rows.length - historyPageSize);
+          hasEarlier = true;
+        }
+        await resolveCommands(calls, rows, live);
+        committed = chatPage(rows, hasEarlier, calls);
+        const liveIds = new Set(live.tools?.map(tool => tool.callId));
+        for (const id of calls.keys()) if (!liveIds.has(id)) calls.delete(id);
         usedTokens = contextTokens(await root.context(context, { at: last }));
-        calls = await commands(call.value.entries);
         tail = last;
       }
-      current = makeView(call.value, calls);
+      current = makeView(call.value, committed, calls);
       runs.prune(current.firstEntry);
       if (finishedTurn) await refreshGit(undefined, true);
       else publishView();
     });
     void watch.closed.then(end => {
       if (end.kind !== 'failed') return;
-      current = { ...makeView(watch.value, calls), status: 'error' };
+      current = { ...makeView(watch.value, committed, calls), status: 'error' };
       publishView();
     });
     await runs.resume();
@@ -347,10 +467,17 @@ export async function openSession(path: string, publish: (view: View) => void, m
 
     return {
       catalog: providerCatalog,
-      async history(before: number): Promise<HistoryPage> {
-        const { items, next } = await root.entries({ maxEntryId: (before - 1) as EntryId }, historyPageSize, undefined, context);
-        const entries = items.toReversed();
-        return { messages: entryMessages(entries, await commands(entries), await runs.receipts(items)), firstEntry: items.at(-1)?.id, hasEarlier: next !== undefined };
+      async history(before: number, tools?: number): Promise<HistoryPage> {
+        const { rows, hasEarlier } = await readRows((before - 1) as EntryId, tools as EntryId | undefined);
+        const calls: BashCalls = new Map();
+        await resolveCommands(calls, rows);
+        const page = chatPage(rows, hasEarlier, calls);
+        if (tools !== undefined) return page;
+        const receipts = await runs.receipts(rows.map(row => row.entry));
+        return { ...page, messages: page.messages.map(message => {
+          const run = receipts.get(message.entryId!);
+          return run ? { ...message, run } : message;
+        }) };
       },
       async authorize(request: ProviderRequest, interaction: ProviderInteraction) {
         await authorize(providerModels, providerCatalog, request, interaction);

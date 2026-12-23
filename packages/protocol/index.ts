@@ -11,7 +11,7 @@ export type View = {
   firstEntry?: number;
   hasEarlier?: boolean;
   status: 'idle' | 'running' | 'finished' | 'error';
-  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity; bash?: { command: string; label: string }; truncated?: boolean }[];
+  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity; toolGroup?: { count: number; failed: number; lastEntry: number }; bash?: { command: string; label: string }; truncated?: boolean }[];
   queue: string[];
   queueIds?: (string | null)[];
   compacting?: boolean;
@@ -99,7 +99,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
   | TerminalRequest
   | { type: 'control'; id: string; action: RunAction }
   | { type: 'handoffResult'; id: string; error?: string }
-  | { type: 'history'; id: string; before: number }
+  | { type: 'history'; id: string; before: number; tools?: number }
   | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
   | { type: 'environment'; id: string; request: EnvironmentRequest }
