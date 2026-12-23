@@ -136,6 +136,10 @@ function addCommands(calls: BashCalls, entry: EntryRecord) {
   }
 }
 
+function groupable(name: string) {
+  return name !== subagentName && name !== 'imagegen' && name !== 'publish_image';
+}
+
 function chatRow(entry: EntryRecord): ChatRow | undefined {
   const message = entry.model?.[0];
   if (message?.role === 'user' && Prompt.is(entry)) return { entry };
@@ -145,7 +149,7 @@ function chatRow(entry: EntryRecord): ChatRow | undefined {
   }
   if (message?.role !== 'toolResult') return;
   const { toolName, isError } = message;
-  if (toolName === subagentName || toolName === 'imagegen' || toolName === 'publish_image') return { entry };
+  if (!groupable(toolName)) return { entry };
   return { entry, tools: { count: 1, failed: Number(isError), lastEntry: entry.id } };
 }
 
@@ -179,7 +183,7 @@ function rowMessage({ entry, text, tools }: ChatRow, calls: BashCalls): Message 
   const images = message.toolName === 'imagegen' || message.toolName === 'publish_image' || activity
     ? (message.details as { images?: ImageRef[] } | undefined)?.images : undefined;
   return { id, entryId, role: 'tool', text: activity ? 'Subagent' : `${message.toolName}:${message.isError ? ' failed' : ''}\n${contentText(message.content)}`,
-    images, bash, truncated: truncated || undefined, ...(activity ? { activity } : {}) };
+    groupable: Boolean(tools), images, bash, truncated: truncated || undefined, ...(activity ? { activity } : {}) };
 }
 
 function makeView({ docs }: ConversationView, committed: HistoryPage, calls: BashCalls): View {
@@ -192,7 +196,7 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
       const text = activity ? 'Subagent' : tool.output ? `${tool.name}: ${tool.status}\n${tool.output}` : `${tool.name}: ${tool.status}`;
       const bash = tool.name === 'bash' ? calls.get(tool.callId) : undefined;
       const truncated = tool.droppedBytes || tool.droppedLines ? true : undefined;
-      messages.push({ id: `tool:${tool.callId}`, role: 'tool', text, bash, truncated, ...(activity ? { activity } : {}) });
+      messages.push({ id: `tool:${tool.callId}`, role: 'tool', groupable: groupable(tool.name), text, bash, truncated, ...(activity ? { activity } : {}) });
     }
   }
   if (live.run && live.generation?.message) {

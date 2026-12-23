@@ -243,6 +243,8 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 .tool-preview, .activity-model, .activity-model-full { color: var(--muted); font: 12px/1.5 var(--mono); }
 .tool-preview:empty, .tool-failed:empty, .activity-model:empty, .activity-label:empty, .activity-model-full:empty { display: none; }
 .tool-failed { color: var(--error); font-size: 13px; font-weight: 650; white-space: nowrap; }
+.tool-group-live { display: flex; min-width: 0; align-items: center; gap: 9px; }
+.tool-group-live .dot { margin-inline: 4px; }
 .activity > summary > span:first-child { display: flex; flex: 1; align-items: baseline; gap: 8px; min-width: 0; }
 .activity-model { flex: none; max-width: 50%; margin-left: auto; }
 @media (min-width: 900px) {

@@ -23,6 +23,7 @@ type Device = { id: string; name: string; admin: boolean; agents: string[]; last
 type Submission = Omit<ClientMessage, 'author' | 'images'> & { recipient?: string; images?: DraftImage[] };
 type Outbox = { recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
+type TimelineMessage = Message & { toolCalls?: Message[] };
 
 const pairScreen = document.querySelector<HTMLElement>('#pair-screen')!;
 const pairForm = document.querySelector<HTMLFormElement>('#pair-form')!;
@@ -104,6 +105,7 @@ let stopDirectory: (() => void) | undefined;
 let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
 let view: View | undefined;
+let timelineMessages: TimelineMessage[] = [];
 const outboxes = new Map<string, Outbox>();
 const pasting = new WeakSet<Outbox>();
 let outbox = loadOutbox();
@@ -279,8 +281,20 @@ function updateDraftImages() {
   updateSend();
 }
 
-function renderMessage(message: Message) {
-  // Keep one timeline child per protocol message, even when it has a receipt.
+function groupLiveTools(source: Message[]) {
+  const rows: TimelineMessage[] = [];
+  for (const message of source) {
+    const previous = rows.at(-1);
+    if (message.groupable && message.entryId === undefined && (previous?.groupable || previous?.toolGroup)) {
+      if (previous.toolCalls) previous.toolCalls.push(message);
+      else rows[rows.length - 1] = { ...previous, toolCalls: previous.toolGroup ? [message] : [previous, message] };
+    } else rows.push(message);
+  }
+  return rows;
+}
+
+function renderMessage(message: TimelineMessage) {
+  // Keep one timeline child per display row, even when it has a receipt.
   const group = document.createElement('div');
   group.className = 'message-group';
   const row = document.createElement('article');
@@ -296,7 +310,7 @@ function renderMessage(message: Message) {
     const activity = activityTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
     content.append(activity);
   } else if (message.role === 'tool') {
-    if (!message.toolGroup) content.append(renderTool());
+    if (!message.toolGroup && !message.toolCalls) content.append(renderTool());
   } else {
     const heading = document.createElement('h2');
     const text = document.createElement('div');
@@ -316,13 +330,19 @@ function renderTool() {
   return details;
 }
 
-function updateTool(details: Element, message: Message, previous?: Message) {
-  if (message.text === previous?.text && message.bash?.command === previous?.bash?.command && message.truncated === previous?.truncated) return;
+function toolHeading(message: Message) {
   const newline = message.text.indexOf('\n');
   const title = newline === -1 ? message.text : message.text.slice(0, newline);
   const colon = title.indexOf(':');
   const name = colon === -1 ? title : title.slice(0, colon);
   const status = colon === -1 ? '' : title.slice(colon + 1).trim();
+  return { newline, name, status };
+}
+
+function updateTool(details: Element, message: Message, previous?: Message) {
+  if (message.text === previous?.text && message.bash?.command === previous?.bash?.command &&
+      message.bash?.label === previous?.bash?.label && message.truncated === previous?.truncated) return;
+  const { newline, name, status } = toolHeading(message);
   const output = newline === -1 ? '' : message.text.slice(newline + 1)
     .replace(/^<harness>\r?\n(\[(?:info|warn|error)\][\s\S]*?)\r?\n<\/harness>$/gm, '$1');
   const preview = output.trim().replace(/\r?\n[\s\S]*/, '…');
@@ -335,34 +355,82 @@ function updateTool(details: Element, message: Message, previous?: Message) {
   details.querySelector('.tool-result')!.textContent = preview ? output : status || 'No output';
 }
 
-const toolGroups = new WeakMap<Element, (info: NonNullable<Message['toolGroup']>) => void>();
+const toolGroups = new WeakMap<Element, (message: TimelineMessage) => void>();
 
-function setupToolGroup(content: Element, agentId: string, firstEntry: number, previous?: Message) {
+function setupToolGroup(content: Element, agentId: string, previous?: Message) {
   const details = document.createElement('details');
   details.className = 'tool-details';
-  details.innerHTML = '<summary><span class="tool-name"></span><span class="tool-failed"></span></summary><div class="tool-group-items"><span class="tool-loading" role="status" hidden>Loading…</span><button type="button" hidden>Retry loading tool calls</button></div>';
+  details.innerHTML = '<summary><span class="tool-name"></span><span class="tool-failed"></span><span class="tool-group-live" hidden><span class="tool-preview"></span><span class="dot" data-state="running" aria-hidden="true"></span></span></summary><div class="tool-group-items"><span class="tool-loading" role="status" hidden>Loading…</span><button type="button" hidden>Retry loading tool calls</button></div>';
   const summary = details.querySelector('summary')!;
-  const title = details.querySelector('.tool-name')!;
-  const failures = details.querySelector('.tool-failed')!;
+  const title = summary.querySelector('.tool-name')!;
+  const failures = summary.querySelector('.tool-failed')!;
+  const live = summary.querySelector<HTMLElement>('.tool-group-live')!;
+  const label = live.querySelector('.tool-preview')!;
+  const items = details.querySelector('.tool-group-items')!;
   const loading = details.querySelector<HTMLElement>('.tool-loading')!;
   const retry = details.querySelector('button')!;
+  const calls = new Map<string, { node: HTMLDetailsElement; message: Message; settlesBy?: number }>();
   // Keep the first call open when it becomes part of a group.
   const first = content.querySelector<HTMLDetailsElement>('.tool-details[open]');
   const focused = content.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
   details.open = Boolean(first);
-  if (first) loading.before(first);
+  if (first) {
+    loading.before(first);
+    calls.set(previous!.id, { node: first, message: previous! });
+  }
   content.replaceChildren(details);
   if (focused) (focused.isConnected ? focused : summary).focus({ preventScroll: true });
 
-  let loadedThrough = firstEntry - 1;
-  let lastEntry = loadedThrough;
+  let row: TimelineMessage;
+  let loadedThrough: number | undefined;
+  let lastLoaded: Element | undefined;
   let pending = false;
+
+  function updateCall(message: Message) {
+    const previous = calls.get(message.id);
+    const node = previous?.node ?? renderTool();
+    updateTool(node, message, previous?.message);
+    if (!sameImages(previous?.message.images, message.images)) renderMessageImages(node.querySelector('.tool-body')!, agentId, message.images);
+    if (message.entryId === undefined) calls.set(message.id, { node, message });
+    else calls.delete(message.id);
+    return node;
+  }
+
+  function placeCall(node: Element, before: Element) {
+    if (node === before) return;
+    const focused = node.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+    items.insertBefore(node, before);
+    focused?.focus({ preventScroll: true });
+  }
+
+  function addCommitted(message: Message) {
+    const node = updateCall(message);
+    placeCall(node, lastLoaded?.nextElementSibling ?? items.firstElementChild!);
+    lastLoaded = node;
+    loadedThrough = message.entryId;
+  }
+
+  function removeCall(id: string, node: Element) {
+    if (node.contains(document.activeElement)) summary.focus({ preventScroll: true });
+    node.remove();
+    calls.delete(id);
+  }
+
+  function removeSettled() {
+    if (loadedThrough === undefined) return;
+    for (const [id, call] of calls) {
+      if (call.settlesBy !== undefined && loadedThrough >= call.settlesBy) removeCall(id, call.node);
+    }
+  }
+
   async function load() {
-    if (!details.isConnected || !details.open || pending || !retry.hidden || loadedThrough >= lastEntry) return;
-    const end = lastEntry;
+    const end = row.toolGroup?.lastEntry;
+    if (end === undefined || !details.isConnected || !details.open || pending || !retry.hidden) return;
+    const from = loadedThrough === undefined ? row.entryId! : loadedThrough + 1;
+    if (from > end) return;
     pending = true;
-    loading.hidden = Boolean(first) || loadedThrough >= firstEntry;
-    const page = await api<HistoryPage>(`/api/history/${agentId}/${end + 1}?tools=${loadedThrough + 1}`).catch(() => undefined);
+    loading.hidden = Boolean(lastLoaded) || calls.size > 0;
+    const page = await api<HistoryPage>(`/api/history/${agentId}/${end + 1}?tools=${from}`).catch(() => undefined);
     if (!details.isConnected) return;
     pending = false;
     loading.hidden = true;
@@ -370,30 +438,56 @@ function setupToolGroup(content: Element, agentId: string, firstEntry: number, p
       retry.hidden = false;
       return;
     }
-    const fragment = document.createDocumentFragment();
-    for (const message of page.messages) {
-      const existing = message.entryId === firstEntry ? first : null;
-      const call = existing ?? renderTool();
-      updateTool(call, message, existing ? previous : undefined);
-      if (message.images) renderMessageImages(call.querySelector('.tool-body')!, agentId, message.images);
-      if (!existing) fragment.append(call);
-    }
-    loading.before(fragment);
-    loadedThrough = page.messages.at(-1)!.entryId!;
+    for (const message of page.messages) addCommitted(message);
+    removeSettled();
     scroll.update();
     void load();
   }
-  details.addEventListener('toggle', () => void load());
+
+  function showCalls() {
+    if (!details.open) return;
+    const inline = row.toolCalls ?? [];
+    if (loadedThrough === undefined && inline[0]?.entryId !== undefined) addCommitted(inline[0]);
+    let before: Element = loading;
+    for (let index = inline.length - 1; index >= 0; index--) {
+      const message = inline[index];
+      if (message.entryId !== undefined) continue;
+      const node = updateCall(message);
+      if (node.nextElementSibling !== before) placeCall(node, before);
+      before = node;
+    }
+    void load();
+  }
+  details.addEventListener('toggle', showCalls);
   retry.addEventListener('click', () => {
     summary.focus({ preventScroll: true });
     retry.hidden = true;
     void load();
   });
-  return (info: NonNullable<Message['toolGroup']>) => {
-    title.textContent = `${info.count} tool calls`;
-    failures.textContent = info.failed ? ` · ${info.failed} failed` : '';
-    lastEntry = info.lastEntry;
-    void load();
+  return (message: TimelineMessage) => {
+    const inline = message.toolCalls ?? [];
+    const active = inline.findLast(call => call.entryId === undefined && toolHeading(call).status === 'running') ??
+      inline.findLast(call => call.entryId === undefined);
+    const count = (message.toolGroup?.count ?? 0) + inline.length;
+    const failed = (message.toolGroup?.failed ?? 0) + inline.filter(call => toolHeading(call).status === 'failed').length;
+    const heading = `${count} tool calls`;
+    const errors = failed ? ` · ${failed} failed` : '';
+    const activity = active ? `· ${active.bash?.label ?? toolHeading(active).name} …` : '';
+    if (title.textContent !== heading) title.textContent = heading;
+    if (failures.textContent !== errors) failures.textContent = errors;
+    if (label.textContent !== activity) label.textContent = activity;
+    live.hidden = !active;
+
+    // Keep visible live calls in place until their committed details arrive by ID.
+    const end = message.toolGroup?.lastEntry;
+    for (const [id, call] of calls) {
+      if (call.message.entryId !== undefined || inline.some(item => item.id === id)) continue;
+      if (end !== row?.toolGroup?.lastEntry) call.settlesBy ??= end;
+      if (call.settlesBy === undefined) removeCall(id, call.node);
+    }
+    row = message;
+    removeSettled();
+    showCalls();
   };
 }
 
@@ -439,7 +533,7 @@ function activityParts(status: string, detail: string) {
   return { tools: '', result: detail };
 }
 
-function updateMessage(group: Element, message: Message, image: MarkdownImage, previous?: Message) {
+function updateMessage(group: Element, message: TimelineMessage, image: MarkdownImage, previous?: TimelineMessage) {
   if (message.run || previous?.run) renderRun(group, message.run);
   const row = group.firstElementChild!;
   if (message.role !== 'tool') {
@@ -451,14 +545,14 @@ function updateMessage(group: Element, message: Message, image: MarkdownImage, p
   }
   const info = message.activity;
   if (!info) {
-    if (message.toolGroup) {
+    if (message.toolGroup || message.toolCalls) {
       const content = row.querySelector('.message-content')!;
       let update = toolGroups.get(content);
       if (!update) {
-        update = setupToolGroup(content, selected!.id, message.entryId!, previous);
+        update = setupToolGroup(content, selected!.id, previous);
         toolGroups.set(content, update);
       }
-      update(message.toolGroup);
+      update(message);
     } else updateTool(row, message, previous);
     return;
   }
@@ -547,7 +641,7 @@ earlier.addEventListener('click', async () => {
     }
     // An earlier tool result can resolve an image in an already visible reply.
     if (generated.hasImages) {
-      for (const [index, message] of view.messages.entries()) {
+      for (const [index, message] of timelineMessages.entries()) {
         generated.add(message);
         if (message.role === 'assistant' && message.text.includes('![')) {
           renderMarkdown(messages.children[index].querySelector<HTMLElement>('.message-text')!, message.text, generated.render);
@@ -555,6 +649,7 @@ earlier.addEventListener('click', async () => {
       }
     }
     messages.prepend(fragment);
+    timelineMessages = [...page.messages, ...timelineMessages];
     view = { ...view, ...page, messages: [...page.messages, ...view.messages] };
     earlier.hidden = !page.hasEarlier;
     empty.hidden = true;
@@ -580,7 +675,7 @@ function renderView(next: View) {
   const following = !view || scroll.isFollowing();
   // Retain rows the reader has scrolled back to. Drop old rows in batches when following live output.
   const start = next.firstEntry;
-  if (view && next.hasEarlier && start !== undefined && (!following || view.messages.length < 100 || earlier.disabled)
+  if (view && next.hasEarlier && start !== undefined && (!following || timelineMessages.length < 100 || earlier.disabled)
       && view.messages.some(row => row.entryId !== undefined && row.entryId >= start)) {
     const prior = view.messages.filter(row => row.entryId !== undefined && row.entryId < start);
     next = { ...next, firstEntry: view.firstEntry, hasEarlier: view.hasEarlier, messages: [...prior, ...next.messages] };
@@ -589,41 +684,61 @@ function renderView(next: View) {
   renderMetadata(next);
   // Most streamed frames change only the last row.
   const generated = generatedImages(selected!.id);
+  const rows = groupLiveTools(next.messages);
   let first = 0;
-  while (first < next.messages.length) {
-    const a = view?.messages[first];
-    const b = next.messages[first];
+  while (first < rows.length) {
+    const a = timelineMessages[first];
+    const b = rows[first];
     if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author || !sameImages(a.images, b.images) ||
-        a.role !== b.role || a.bash?.command !== b.bash?.command || a.truncated !== b.truncated ||
-        a.toolGroup?.lastEntry !== b.toolGroup?.lastEntry || a.toolGroup && a.entryId !== b.entryId ||
+        a.role !== b.role || a.bash?.command !== b.bash?.command || a.bash?.label !== b.bash?.label || a.truncated !== b.truncated ||
+        a.toolCalls || b.toolCalls || a.toolGroup?.lastEntry !== b.toolGroup?.lastEntry || a.toolGroup && a.entryId !== b.entryId ||
         (a.run || b.run) && JSON.stringify(a.run) !== JSON.stringify(b.run) ||
         (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
     generated.add(b);
     first++;
   }
-  const groups = new Map<string, { message: Message; group: Element }[]>();
-  for (let index = first; index < (view?.messages.length ?? 0); index++) {
-    const message = view!.messages[index];
+  const groups = new Map<string, { message: TimelineMessage; group: Element }[]>();
+  const keys = new Set(rows.slice(first).map(message => message.id));
+  const liveAnchors = new Map<string, string>();
+  for (let index = first; index < timelineMessages.length; index++) {
+    const message = timelineMessages[index];
     const list = groups.get(message.id) ?? [];
     list.push({ message, group: messages.children[index] });
     groups.set(message.id, list);
+    // The first committed result of a parallel round can come from any live call.
+    if (message.entryId === undefined && message.groupable && !keys.has(message.id)) {
+      for (const call of message.toolCalls ?? [message]) liveAnchors.set(call.id, message.id);
+    }
   }
-  for (let index = first; index < next.messages.length; index++) {
-    const message = next.messages[index];
-    const previous = groups.get(message.id)?.shift();
+  function takeLiveGroup(message: TimelineMessage) {
+    for (const call of [message, ...(message.toolCalls ?? [])]) {
+      const anchor = liveAnchors.get(call.id);
+      const previous = anchor === undefined ? undefined : groups.get(anchor)?.shift();
+      if (previous) return previous;
+    }
+  }
+  for (let index = first; index < rows.length; index++) {
+    const message = rows[index];
+    const grouped = message.toolGroup || message.toolCalls;
+    const previous = groups.get(message.id)?.shift() ?? (grouped ? takeLiveGroup(message) : undefined);
     const reuse = previous && previous.message.role === message.role && previous.message.author === message.author &&
-      Boolean(previous.message.activity) === Boolean(message.activity) &&
+      Boolean(previous.message.activity) === Boolean(message.activity) && (!previous.message.toolCalls || grouped) &&
       (!previous.message.toolGroup || message.toolGroup && previous.message.entryId === message.entryId &&
         previous.message.toolGroup.lastEntry <= message.toolGroup.lastEntry);
     const group = reuse ? previous.group : renderMessage(message);
     generated.add(message);
     updateMessage(group, message, generated.render, reuse ? previous.message : undefined);
-    if (!message.toolGroup && !sameImages(reuse ? previous.message.images : undefined, message.images)) {
+    if (!grouped && !sameImages(reuse ? previous.message.images : undefined, message.images)) {
       renderAttachments(group, message, selected!.id);
     }
-    if (messages.children[index] !== group) messages.insertBefore(group, messages.children[index] ?? null);
+    if (messages.children[index] !== group) {
+      const focused = group.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+      messages.insertBefore(group, messages.children[index] ?? null);
+      focused?.focus({ preventScroll: true });
+    }
   }
-  while (messages.childElementCount > next.messages.length) messages.lastElementChild!.remove();
+  while (messages.childElementCount > rows.length) messages.lastElementChild!.remove();
+  timelineMessages = rows;
   empty.hidden = next.messages.length > 0 || Boolean(next.hasEarlier) || next.status === 'running';
 
   if (next.queue.length !== view?.queue.length || next.queue.some((text, index) => text !== view?.queue[index] || next.queueIds?.[index] !== view?.queueIds?.[index])) {
@@ -813,6 +928,7 @@ function selectAgent(agent: Agent | undefined) {
   cancelAnimationFrame(frame);
   frame = 0;
   view = undefined;
+  timelineMessages = [];
   earlier.hidden = true;
   scroll.followResponse(null, true);
   git.textContent = context.textContent = modelInfo.textContent = '';

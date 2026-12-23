@@ -11,7 +11,7 @@ export type View = {
   firstEntry?: number;
   hasEarlier?: boolean;
   status: 'idle' | 'running' | 'finished' | 'error';
-  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity; toolGroup?: { count: number; failed: number; lastEntry: number }; bash?: { command: string; label: string }; truncated?: boolean }[];
+  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity; groupable?: boolean; toolGroup?: { count: number; failed: number; lastEntry: number }; bash?: { command: string; label: string }; truncated?: boolean }[];
   queue: string[];
   queueIds?: (string | null)[];
   compacting?: boolean;
