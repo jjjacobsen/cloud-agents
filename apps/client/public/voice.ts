@@ -58,24 +58,48 @@ function voiceButton() {
 }
 
 async function checkModel(signal: AbortSignal) {
-  const response = await fetch('/api/voice/prepare', { method: 'POST', credentials: 'same-origin', signal });
-  if (!response.ok) throw new Error('Could not check the voice model');
-  const { state } = await response.json();
-  if (state === 'ready') return;
-  if (state === 'missing') throw new Error('Set up the model in Settings → Voice');
-  if (state === 'downloading') throw new Error('The voice model is downloading');
+  const response = await fetch('/api/voice/prepare', { method: 'POST', credentials: 'same-origin', signal }).catch(() => undefined);
+  const result = response?.ok ? await response.json().catch(() => undefined) : undefined;
+  signal.throwIfAborted();
+  if (!result?.state) throw new Error('Could not check the voice model. Try again');
+  if (result.state === 'ready') return;
+  if (result.state === 'missing') throw new Error('Set up the model in Settings → Voice');
+  if (result.state === 'downloading') throw new Error('The voice model is downloading');
   throw new Error('Voice transcription is unavailable');
 }
 
-async function requestTranscript(signal: AbortSignal, mime: string, body: Blob | Float32Array<ArrayBuffer>) {
-  const response = await fetch('/api/voice/transcribe', {
-    method: 'POST', credentials: 'same-origin', signal,
-    headers: { 'Content-Type': mime }, body,
+function waitToRetry(signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, 2000);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener('abort', abort, { once: true });
   });
-  const result: { text: string } | { error: string } = await response.json();
-  if ('error' in result) throw new Error(result.error);
-  if (!response.ok) throw new Error('Could not transcribe audio');
-  return result.text.trim();
+}
+
+async function requestTranscript(signal: AbortSignal, mime: string, body: Blob | Float32Array<ArrayBuffer>) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted();
+    const response = await fetch('/api/voice/transcribe', {
+      method: 'POST', credentials: 'same-origin', redirect: 'error', signal,
+      headers: { 'Content-Type': mime }, body,
+    }).catch(() => undefined);
+    // A restart can close the response after only the keepalive whitespace.
+    const result: { text?: unknown; error?: unknown } | undefined = await response?.json().catch(() => undefined);
+    signal.throwIfAborted();
+    if (response?.status !== 502 && response?.status !== 504 && typeof result?.error === 'string' && result.error) {
+      throw new Error(result.error);
+    }
+    if (response?.ok && typeof result?.text === 'string') return result.text.trim();
+    if (response && !response.ok && response.status !== 408 && response.status < 500) throw new Error('Could not transcribe this recording');
+    if (attempt === 0) await waitToRetry(signal);
+  }
+  throw new Error('Voice transcription was interrupted. Try recording again');
 }
 
 function withDeadline(work: Promise<boolean>, ms: number) {
