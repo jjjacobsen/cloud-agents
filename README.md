@@ -136,6 +136,8 @@ Each runner registers with a unique lowercase ID. The standalone default is `atl
 
 In **Settings → Agents → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
 
+**Refresh models** checks all connected providers on this agent without signing in again. The runner also checks on startup and after sign-in. It supplements built-in models with compatible entries from OpenCode Go, OpenRouter and Pi’s online catalogs. Native provider discovery takes precedence. The last successful additions stay available offline
+
 Select the orchestrator and subagent providers, models and Thinking levels, then save. Subagents can inherit the model and Thinking independently. **Provider default** sends no explicit Thinking level. VM agents need a saved model before you can send a message. Subsequent changes apply on the next turn
 
 For manual setup instead, run this in `apps/runner` on the agent host:

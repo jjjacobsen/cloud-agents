@@ -5,6 +5,7 @@ import type { Api, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { getSupportedThinkingLevels, isModelType, type Models, type Provider } from '@earendil-works/pi-ai/models';
 import type { ModelRef } from '@earendil-works/pi-durable';
 import type { ModelCatalog, ModelChoice, ProviderRequest } from '../../packages/protocol/index.ts';
+import { modelsStore, withLiveCatalog } from './catalog.ts';
 import { AgentCredentials, configDir, loginProvider, providerMethods, type ProviderInteraction } from './providers.ts';
 
 export async function loadModelConfig(): Promise<ModelRef | undefined> {
@@ -63,23 +64,28 @@ export async function makeModelSelection(models: Models, { provider, modelId: de
   };
 }
 
-export async function authorize(models: Models, catalog: ModelCatalog, request: ProviderRequest, interaction: ProviderInteraction): Promise<void> {
-  const { provider: id, method } = request;
-  const index = catalog.providers.findIndex(entry => entry.id === id);
-  const provider = models.getProvider(id);
-  if (index < 0 || !provider) throw new Error('Provider is not in the runner catalog');
-  const { apiKey, oauth } = catalog.providers[index];
-  if (!(method === 'api_key' && apiKey || method === 'oauth' && oauth)) throw new Error('Sign-in method is not supported by this provider');
-  await loginProvider(models, request, interaction);
-  try {
-    // Dynamic discovery is best effort. A failed fetch does not undo login.
-    await models.refresh({ providers: [id], force: true, signal: AbortSignal.timeout(15_000) });
-    const entry = await describeProvider(models, provider);
-    catalog.providers[index] = entry.provider;
-    catalog.models = [...catalog.models.filter(model => model.provider !== id), ...entry.models];
-    catalog.imageModels = [...(catalog.imageModels ?? []).filter(model => model.provider !== id), ...entry.imageModels];
-  } catch {
-    throw new Error('Credentials saved, but the model catalog did not update');
+export async function authorize(models: Models, catalog: ModelCatalog, request: ProviderRequest | { method: 'refresh' }, interaction: ProviderInteraction) {
+  const refresh = request.method === 'refresh';
+  if (!refresh) {
+    const provider = catalog.providers.find(entry => entry.id === request.provider);
+    if (!provider || !(request.method === 'api_key' ? provider.apiKey : provider.oauth)) {
+      throw new Error('Sign-in method is not supported by this provider');
+    }
+    await loginProvider(models, request, interaction);
+  }
+  const providers = refresh ? catalog.providers.filter(p => p.connected).map(p => p.id) : [request.provider];
+  const signal = AbortSignal.any([interaction.signal, AbortSignal.timeout(15_000)]);
+  const { errors, aborted } = await models.refresh({ providers, force: true, signal });
+  const entries = await Promise.all(providers.map(id => describeProvider(models, models.getProvider(id)!)));
+  for (const { provider, models: chat, imageModels } of entries) {
+    catalog.providers[catalog.providers.findIndex(p => p.id === provider.id)] = provider;
+    catalog.models = [...catalog.models.filter(model => model.provider !== provider.id), ...chat];
+    catalog.imageModels = [...(catalog.imageModels ?? []).filter(model => model.provider !== provider.id), ...imageModels];
+  }
+  const failed = entries.filter(entry => errors.has(entry.provider.id)).map(entry => entry.provider.name);
+  if (aborted || failed.length) {
+    const reason = aborted ? 'Refresh timed out' : `Could not refresh ${failed.join(', ')}`;
+    return (refresh ? '' : 'Credentials saved. ') + reason + '. Kept available models';
   }
 }
 
@@ -87,8 +93,12 @@ export async function makeRealModels(ref?: ModelRef) {
   const { builtinModels } = await import('@earendil-works/pi-ai/providers/all');
   const models = builtinModels({
     credentials: new AgentCredentials(),
+    modelsStore,
     authContext: { env: async () => undefined, fileExists: async () => false },
   });
+  for (const provider of models.getProviders()) {
+    if (!provider.refreshModels && provider.getModels().some(supportsIsolatedAuth)) models.setProvider(withLiveCatalog(provider));
+  }
   await models.refresh({ signal: AbortSignal.timeout(15_000) });
   if (!ref) return models;
   const { provider, modelId } = ref;

@@ -396,6 +396,11 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   if (catalog.providers.length) form.append(providerLogin(agent.id, catalog, next => {
     const saved = savedModels.get(form)!;
     const textChanged = textChoicesChanged(modelChoices(new FormData(form)), saved);
+    const provider = orchestrator.provider.value;
+    const modelId = orchestrator.model.value;
+    if (!primary && next.models.some(model => model.provider === provider && model.id === modelId)) {
+      primary = { provider, modelId, thinking: orchestrator.thinking.value };
+    }
     catalog = next;
     renderImage();
     renderModels();
@@ -454,13 +459,20 @@ export function saveModelChoices(form: HTMLFormElement, choices: ModelChoices) {
 function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catalog: ModelCatalog) => void) {
   const section = document.createElement('section');
   section.className = 'provider-login';
+  const header = document.createElement('div');
+  header.className = 'provider-login-header';
   const heading = document.createElement('h3');
   heading.textContent = 'Provider connections';
+  const refreshButton = button('Refresh models', () => authorize('refresh'));
+  const refreshStatus = document.createElement('p');
+  refreshStatus.className = 'provider-status provider-refresh-status';
+  refreshStatus.setAttribute('role', 'status');
+  header.append(heading, refreshButton, refreshStatus);
   const connected = document.createElement('p');
   connected.className = 'provider-connected';
   const fields = document.createElement('div');
   fields.className = 'provider-login-fields';
-  section.append(heading, connected, fields);
+  section.append(header, connected, fields);
   const select = selectField('Provider', '', fields);
   const keyField = document.createElement('div');
   const keyLabel = document.createElement('label');
@@ -521,23 +533,26 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   keyField.hidden = true;
   section.append(keyField, status, auth);
   let socket: WebSocket | undefined;
+  let refreshing = false;
   const prompts = new Map<string, HTMLDivElement>();
 
   function setStatus(message: string, error = false) {
-    status.textContent = message;
-    status.toggleAttribute('data-error', error);
+    const target = refreshing ? refreshStatus : status;
+    target.textContent = message;
+    target.toggleAttribute('data-error', error);
   }
 
   function updateActions() {
     const provider = catalog.providers.find(item => item.id === select.value);
     select.disabled = Boolean(socket);
-    const busy = Boolean(socket) || !keyField.hidden;
-    oauthButton.hidden = busy || provider?.oauth === false;
-    apiButton.hidden = busy || provider?.apiKey === false;
+    const signingIn = (Boolean(socket) && !refreshing) || !keyField.hidden;
+    oauthButton.hidden = signingIn || provider?.oauth === false;
+    apiButton.hidden = signingIn || provider?.apiKey === false;
     oauthButton.textContent = provider?.connected ? 'Sign in again (OAuth)' : 'OAuth';
     apiButton.textContent = provider?.connected ? 'Replace API key' : 'API key';
-    oauthButton.disabled = apiButton.disabled = !provider;
-    cancel.hidden = !busy;
+    oauthButton.disabled = apiButton.disabled = !provider || refreshing;
+    cancel.hidden = !signingIn;
+    refreshButton.ariaDisabled = String(Boolean(socket) || signingIn || !catalog.providers.some(item => item.connected));
     refreshSelect(select);
   }
 
@@ -645,12 +660,14 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     link.removeAttribute('href');
     for (const promptId of prompts.keys()) clearPrompt(promptId);
     setStatus(message, error);
+    refreshing = false;
     updateActions();
   }
 
-  function authorize(method: 'api_key' | 'oauth') {
+  function authorize(method: 'api_key' | 'oauth' | 'refresh') {
     const provider = select.value;
-    if (socket || !provider) return;
+    const refresh = method === 'refresh';
+    if (socket || (refresh ? refreshButton.ariaDisabled === 'true' : !provider)) return;
     let key = method === 'api_key' ? password.value.trim() : undefined;
     if (method === 'api_key' && !key) {
       setStatus('Enter an API key', true);
@@ -662,11 +679,13 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const connection = new WebSocket(url);
     socket = connection;
+    refreshing = refresh;
+    refreshStatus.textContent = '';
     keyField.hidden = true;
-    setStatus('Connecting…');
+    setStatus(refresh ? 'Refreshing models…' : 'Connecting…');
     updateActions();
     connection.addEventListener('open', () => {
-      if (socket === connection) connection.send(JSON.stringify({ provider, method, key }));
+      if (socket === connection) connection.send(JSON.stringify(refresh ? { method } : { provider, method, key }));
       key = undefined;
     }, { once: true });
     connection.addEventListener('message', event => {
@@ -688,22 +707,26 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
         case 'dismiss':
           clearPrompt(message.promptId);
           break;
-        case 'done':
+        case 'done': {
           if (message.catalog) {
             catalog = message.catalog;
             onCatalog(catalog);
             updateProviders();
+          } else if (refresh) {
+            finish('No model catalog returned', true);
+            break;
           }
-          finish(method === 'api_key' ? 'API key saved' : 'Provider connected');
+          finish(message.message || (refresh ? 'Models refreshed' : method === 'api_key' ? 'API key saved' : 'Provider connected'));
           break;
+        }
         case 'error':
-          finish(message.error || 'Provider sign-in failed', true);
+          finish(message.error || (refresh ? 'Model refresh failed' : 'Provider sign-in failed'), true);
           break;
       }
     });
     connection.addEventListener('close', () => {
       key = undefined;
-      if (socket === connection) finish('Provider connection closed', true);
+      if (socket === connection) finish(refresh ? 'Model refresh connection closed' : 'Provider connection closed', true);
     });
   }
 

@@ -114,9 +114,9 @@ function authorize(peer: WebSocket, runner: WebSocket | undefined) {
       runner.send(JSON.stringify({ type: 'authReply', id, promptId: request.promptId, answer: request.answer }));
       return;
     }
-    if (!request || typeof request.provider !== 'string' ||
+    if (request?.method !== 'refresh' && (!request || typeof request.provider !== 'string' ||
         !['api_key', 'oauth'].includes(request.method) ||
-        (request.method === 'api_key' && typeof request.key !== 'string')) return peer.close(1008);
+        (request.method === 'api_key' && typeof request.key !== 'string'))) return peer.close(1008);
     started = true;
     runner.send(JSON.stringify({ type: 'authorize', id, request }));
   });

@@ -479,9 +479,10 @@ export async function openSession(path: string, publish: (view: View) => void, m
           return run ? { ...message, run } : message;
         }) };
       },
-      async authorize(request: ProviderRequest, interaction: ProviderInteraction) {
-        await authorize(providerModels, providerCatalog, request, interaction);
+      async authorize(request: ProviderRequest | { method: 'refresh' }, interaction: ProviderInteraction) {
+        const detail = await authorize(providerModels, providerCatalog, request, interaction);
         if (modelConfig) compaction = realCompactionSettings(models);
+        return detail;
       },
       async skills(request: SkillRequest): Promise<SkillResult> {
         if (!guest) return { error: 'Skills require an agent VM' };

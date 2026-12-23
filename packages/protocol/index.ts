@@ -48,7 +48,7 @@ export type ProviderEvent =
   | { status: 'progress'; message: string }
   | { status: 'prompt'; promptId: string; prompt: ProviderPrompt }
   | { status: 'dismiss'; promptId: string }
-  | { status: 'done'; catalog?: ModelCatalog }
+  | { status: 'done'; catalog?: ModelCatalog; message?: string }
   | { status: 'error'; error: string };
 type Choices = { image?: ImageModel; orchestrator?: ModelChoice; worker?: ModelChoice };
 export type GitHubInfo = {
@@ -104,7 +104,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
   | { type: 'image'; id: string; imageId: string }
   | { type: 'environment'; id: string; request: EnvironmentRequest }
   | { type: 'workspace'; id: string; request: WorkspaceRequest }
-  | { type: 'authorize'; id: string; request: ProviderRequest }
+  | { type: 'authorize'; id: string; request: ProviderRequest | { method: 'refresh' } }
   | { type: 'authReply'; id: string; promptId: string; answer: string }
   | { type: 'cancelAuth'; id: string }
   | { type: 'configure'; config: RunnerConfig };

@@ -107,9 +107,21 @@ form[data-scope] .save-actions > button[type="submit"]:is(:hover, :focus-visible
 .provider-status, .provider-auth-note, .provider-login-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
 .provider-status:empty, .provider-auth-note:empty { display: none; }
 .provider-status[data-error] { color: var(--error); }
+.provider-login-header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.provider-login-header > button { min-height: 32px; padding: 5px 8px; white-space: nowrap; }
+.provider-login-header > button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.provider-login-header > .provider-refresh-status {
+  display: block;
+  flex: 1 0 8rem;
+  min-width: 0;
+  block-size: 2.5em;
+  overflow: auto;
+  line-height: 1.25;
+}
 .provider-login-fields { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
 .provider-login-fields .select-field { flex: 1 1 15rem; }
 .provider-login-actions button { min-height: 42px; }
+.provider-login-actions button:disabled { border: 1px solid transparent; }
 .provider-login-key, .provider-prompt-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .provider-login-key > button, .provider-login-prompt button { min-height: 42px; }
 .provider-login-actions, .provider-login-code { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

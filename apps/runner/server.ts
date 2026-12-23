@@ -214,7 +214,7 @@ function connect() {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(960_000)]);
       const notify = (event: ProviderEvent) => send(connection, { type: 'authorization', id, event });
       try {
-        await session.authorize(request, {
+        const detail = await session.authorize(request, {
           signal,
           notify,
           async prompt(prompt, promptSignal) {
@@ -237,9 +237,10 @@ function connect() {
         });
         send(connection, { type: 'catalog', catalog: session.catalog });
         signal.throwIfAborted();
-        notify({ status: 'done', catalog: session.catalog });
+        notify({ status: 'done', catalog: session.catalog, message: detail });
       } catch {
-        notify({ status: 'error', error: 'Provider sign-in failed. Check your credentials and try again' });
+        notify({ status: 'error', error: request.method === 'refresh'
+          ? 'Could not refresh models' : 'Provider sign-in failed. Check your credentials and try again' });
       } finally {
         controller.abort();
         logins.delete(id);
