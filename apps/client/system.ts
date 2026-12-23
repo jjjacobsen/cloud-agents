@@ -3,8 +3,8 @@ import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { revision } from '../../packages/protocol/revision.ts';
-import { hostInventory, maintain } from './provisioning.ts';
+import { maintenanceLimit, revision } from '../../packages/protocol/revision.ts';
+import { hostInventory, liveInventory, maintain, type Maintenance } from './provisioning.ts';
 import { machineRecord, provisionJobs, settings } from './settings.ts';
 
 export function systemStatus() {
@@ -28,6 +28,45 @@ export function systemStatus() {
 }
 
 type Runner = (id: string) => string | undefined;
+
+function connected(state: string | undefined) {
+  return Boolean(state) && state !== 'offline';
+}
+
+async function waitForRunner(id: string, runner: Runner) {
+  const until = Date.now() + 60_000;
+  while (!connected(runner(id))) {
+    if (Date.now() >= until) return false;
+    await delay(1000);
+  }
+  return true;
+}
+
+async function maintainVm(host: string, { id, name }: { id: string; name: string }, action: Maintenance,
+    runner: Runner, log: (line: string) => void) {
+  const inventory = liveInventory(host);
+  if (inventory?.revision !== revision) throw new Error('Host offline or incorrect revision. Check deploy.json and rerun update');
+  const vm = inventory.vms.find(vm => vm.id === id);
+  const current = action === 'update' && vm?.revision === revision;
+  if (vm?.status === 'stopped') {
+    log(`${name}: ${current ? 'current' : action === 'update' ? 'stopped, will update on start' : 'stopped, skipped'}`);
+    return;
+  }
+  const state = runner(id);
+  if (current && vm?.status === 'running' && connected(state)) {
+    log(`${name}: current`);
+    return;
+  }
+  if (state === 'running') {
+    log(`${name}: busy, skipped. Rerun after work finishes`);
+    return;
+  }
+  if (vm?.status !== 'running' || !connected(state)) throw new Error('runner unavailable, skipped');
+  log(`${name}: ${action} started`);
+  const rebooted = await maintain(host, id, action, () => waitForRunner(id, runner));
+  log(`${name}: connected${action === 'upgrade' && rebooted ? ', rebooted' : ''}`);
+}
+
 async function maintenance(action: string, runner: Runner, log: (line: string) => void) {
   if ([...hostInventory().values()].some(host => host.busy) || provisionJobs().some(job => ['creating', 'connecting'].includes(job.status))) {
     throw new Error('Wait for VM operations to finish');
@@ -38,49 +77,30 @@ async function maintenance(action: string, runner: Runner, log: (line: string) =
   const until = Date.now() + 35_000;
   let { hosts } = systemStatus();
   while (Date.now() < until && hosts.some(host => host.revision !== revision || !host.online ||
-    host.agents.some(agent => agent.status === 'running' && runner(agent.id) === 'offline'))) {
+    host.agents.some(agent => agent.status === 'running' && !connected(runner(agent.id))))) {
     await delay(1000);
     hosts = systemStatus().hosts;
   }
   let failed = false;
-  for (const host of hosts) {
+  await Promise.all(hosts.map(async host => {
     if (!host.online || host.revision !== revision || revision === 'unknown') {
       log(`${host.id}: offline or incorrect revision. Check deploy.json and rerun update`);
       failed = true;
-      continue;
+      return;
     }
     log(`${host.id}: ${host.revision.slice(0, 8)}`);
-    for (const vm of host.agents) {
-      if (action === 'update' && vm.revision === revision && (vm.status === 'stopped' || runner(vm.id) !== 'offline')) {
-        log(`${vm.name}: current`);
-        continue;
+    const queue = host.agents.values();
+    await Promise.all(Array.from({ length: maintenanceLimit }, async () => {
+      for (const vm of queue) {
+        try {
+          await maintainVm(host.id, vm, action, runner, log);
+        } catch (error) {
+          log(`${vm.name}: ${(error as Error).message}`);
+          failed = true;
+        }
       }
-      if (vm.status === 'stopped') {
-        log(`${vm.name}: stopped, ${action === 'update' ? 'will update on start' : 'skipped'}`);
-        continue;
-      }
-      const state = runner(vm.id);
-      if (state === 'running') {
-        log(`${vm.name}: busy, skipped. Rerun after work finishes`);
-        continue;
-      }
-      if (vm.status !== 'running' || !state || state === 'offline') {
-        log(`${vm.name}: runner unavailable, skipped`);
-        failed = true;
-        continue;
-      }
-      log(`${vm.name}: ${action} started`);
-      try {
-        const reboot = await maintain(host.id, vm.id, action);
-        for (let i = 0; i < 60 && (!runner(vm.id) || runner(vm.id) === 'offline'); i++) await delay(1000);
-        if (runner(vm.id) === 'offline' || !runner(vm.id)) throw new Error('Runner did not reconnect');
-        log(`${vm.name}: connected${reboot ? ', reboot required' : ''}`);
-      } catch (error) {
-        log(`${vm.name}: ${(error as Error).message}`);
-        failed = true;
-      }
-    }
-  }
+    }));
+  }));
   if (failed) throw new Error('Maintenance incomplete');
 }
 

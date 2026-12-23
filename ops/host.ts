@@ -5,7 +5,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { revision } from '../packages/protocol/revision.ts';
+import { maintenanceLimit, revision } from '../packages/protocol/revision.ts';
 import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
 
 if (process.argv.length === 3 && process.argv[2] === '--check') {
@@ -46,9 +46,11 @@ class ActionError extends Error {}
 
 let state: State | undefined;
 let socket: WebSocket;
-let busy = false;
+let exclusive = false;
+const maintaining = new Set<string>();
 let framing: Promise<void> | undefined;
 let reading: Promise<Inventory> | undefined;
+let writingRevision = Promise.resolve();
 
 function send(message: object, connection = socket) {
   if (connection.readyState !== WebSocket.OPEN) return false;
@@ -69,13 +71,18 @@ async function vmRevisions(): Promise<Record<string, string>> {
   }
 }
 
-async function rememberVmRevision(id: string, value: string) {
-  const revisions = await vmRevisions();
-  if (value === 'unknown') delete revisions[id];
-  else revisions[id] = value;
-  const temporary = `${revisionsFile}.tmp`;
-  await writeFile(temporary, JSON.stringify(revisions), { mode: 0o600 });
-  await rename(temporary, revisionsFile);
+function rememberVmRevision(id: string, value: string) {
+  const write = writingRevision.then(async () => {
+    const revisions = await vmRevisions();
+    if (value === 'unknown') delete revisions[id];
+    else revisions[id] = value;
+    const temporary = `${revisionsFile}.tmp`;
+    await writeFile(temporary, JSON.stringify(revisions), { mode: 0o600 });
+    await rename(temporary, revisionsFile);
+  });
+  // Return failures to their caller without blocking later writes.
+  writingRevision = write.catch(() => {});
+  return write;
 }
 
 async function managedVms(): Promise<Vm[]> {
@@ -157,7 +164,7 @@ async function deviceFrame(connection: WebSocket, id: unknown, requestId: string
   if (fields !== 3 || !validId(id)) return fail();
   // A viewer taking over may arrive while the previous viewer's frame is still encoding.
   await framing;
-  if (busy || framing || connection.readyState !== WebSocket.OPEN) return fail();
+  if (exclusive || maintaining.size || framing || connection.readyState !== WebSocket.OPEN) return fail();
   framing = captureAndroid(id).then(data => {
     send({ type: 'viewerFrame', id: requestId, data, width: 0, height: 0 }, connection);
   }).catch(fail).finally(() => { framing = undefined; });
@@ -204,12 +211,12 @@ function integer(value: unknown, min: number, max: number): value is number {
 async function create(id: string, cpus: unknown, memory: unknown, disk: unknown, source?: string) {
   if (state?.id === id && (!source || state.status !== 'failed')) return send(state);
   if (state?.status === 'creating') return;
-  if (busy) {
+  if (exclusive || maintaining.size) {
     state = { type: 'state', id, status: 'failed' };
     send(state);
     return;
   }
-  busy = true;
+  exclusive = true;
   state = { type: 'state', id, status: 'creating' };
   send(state);
   let ready = false;
@@ -239,7 +246,7 @@ async function create(id: string, cpus: unknown, memory: unknown, disk: unknown,
   }
   await freshInventory().catch(logInventoryError);
   state = { type: 'state', id, status: ready ? 'ready' : 'failed' };
-  busy = false;
+  exclusive = false;
   send(state);
 }
 
@@ -299,7 +306,7 @@ async function maintainGuest(id: string, action: Maintenance) {
       throw new ActionError(`Could not ${action} the VM${stage ? ' at ' + stage : ''}`);
     });
   await rememberVmRevision(id, revision);
-  return output.split(/\r?\n/).includes('reboot-required');
+  return action === 'upgrade' && output.split(/\r?\n/).includes('rebooted');
 }
 
 async function start(id: string) {
@@ -492,13 +499,15 @@ async function applyAction({ id, action, requestId }: Exclude<Manage, Resize>) {
 
 async function manage(request: Manage) {
   const { id, action, requestId } = request;
+  const maintenance = action === 'update' || action === 'upgrade';
   let error: string | undefined;
-  let rebootRequired: boolean | undefined;
-  if (busy) {
+  let rebooted: boolean | undefined;
+  if (exclusive || (maintenance ? maintaining.has(id) || maintaining.size >= maintenanceLimit : maintaining.size > 0)) {
     await refreshInventory().catch(logInventoryError);
     error = 'Host is busy';
   } else {
-    busy = true;
+    if (maintenance) maintaining.add(id);
+    else exclusive = true;
     try {
       await framing;
       const android = await androidInventory();
@@ -513,12 +522,12 @@ async function manage(request: Manage) {
       } else if (action === 'restore') await restore(id, requestId);
       else {
         let expected: Vm['status'] | undefined;
-        if (action === 'update' || action === 'upgrade') {
+        if (maintenance) {
           if (await vmStatus(id) !== 'running') throw new ActionError('Start the managed VM before maintenance');
           if (action === 'upgrade') {
             await step('Could not refresh the VM relay', '/bin/launchctl', 'kickstart', '-k', linkService(id));
           }
-          rebootRequired = await maintainGuest(id, action);
+          rebooted = await maintainGuest(id, action);
           expected = 'running';
         } else expected = action === 'resize' ? await resize(request) : await applyAction(request);
         const { vms } = await freshInventory().catch(() => { throw new ActionError('Could not refresh host inventory'); });
@@ -531,10 +540,12 @@ async function manage(request: Manage) {
     } catch (cause) {
       error = cause instanceof ActionError ? cause.message : 'Could not manage the VM';
       await freshInventory().catch(logInventoryError);
+    } finally {
+      if (maintenance) maintaining.delete(id);
+      else exclusive = false;
     }
-    busy = false;
   }
-  send({ type: 'managed', id, requestId, action, ok: !error, error, rebootRequired });
+  send({ type: 'managed', id, requestId, action, ok: !error, error, rebooted });
 }
 
 function validId(value: unknown): value is string {

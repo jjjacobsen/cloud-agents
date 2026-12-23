@@ -41,7 +41,7 @@ By default the web service is local. For remote installations, save SSH destinat
 
 **Upgrade** with `mise run upgrade` for routine maintenance. Use a clean checkout with a trusted tracking branch, Git author identity and authenticated GitHub CLI (`gh`). The Mac host also needs mise. The command pulls only fast-forward changes, keeps local commits and stops on divergence. It checks Pi releases, Node 24, guest mise and shared tools, then audits both npm lockfiles and applies compatible fixes. Unresolved advisories or failed checks stop deployment. It commits validated pin changes locally and never pushes
 
-Upgrade includes deployment. It also patches Ubuntu, enables unattended security updates and refreshes Chromium and shared tools in running idle VMs. Rerun upgrade for skipped guests after work finishes or after starting them. Restart a VM manually if requested. Neither command upgrades host operating systems or makes backups
+Upgrade includes deployment. It also patches Ubuntu, enables unattended security updates and refreshes Chromium and shared tools in running idle VMs. Rerun upgrade for skipped guests after work finishes or after starting them. Upgrade automatically reboots a VM when Ubuntu requires it. Update never reboots a VM. Both commands process up to three VMs per host in parallel and check runner connections. Neither command upgrades host operating systems or makes backups
 
 ## Connect a runner
 

@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { viewerResponse } from './viewers.ts';
+import { maintenanceLimit } from '../../packages/protocol/revision.ts';
 import type { Agent } from '../../packages/protocol/index.ts';
 import { backupDirectory, finishTransfer, listBackups, prepareBackup, prepareRestore, readBackup, type BackupMetadata } from './backups.ts';
 import { backupMetadata, restoreAgent, machineRecord, provisionJobs, rememberMachine, retireAgent, saveProvisionJob, slugFor, settings } from './settings.ts';
@@ -10,15 +11,20 @@ type Vm = Size & { revision: string; id: string; arch: string; status: 'running'
 type Capacity = Size & { availableMemory: number; availableDisk: number };
 type Android = { name: string; serial: string; assigned?: string; ready: boolean };
 type Inventory = Capacity & { revision: string; vms: Vm[]; android?: Android };
-type Operation = { id: string; requestId: string; action: string; done?: (error?: string, reboot?: boolean) => void; restore?: BackupMetadata };
+export type Maintenance = 'update' | 'upgrade';
+type Operation = { id: string; requestId: string; action: string; done?: (error?: string, rebooted?: boolean) => void; restore?: BackupMetadata; settled?: boolean };
 type Progress = { id: string; name: string; action: 'backup' | 'restore' | 'start'; done?: boolean; error?: string };
 const progress = new Map<string, Progress>();
-type Host = { socket: WebSocket; inventory?: Inventory; updated: number; operation?: Operation };
+type Host = { socket: WebSocket; inventory?: Inventory; updated: number; operations: Map<string, Operation> };
 const hosts = new Map<string, Host>();
 const errors = new Map<string, string>();
 
+function provisioningBusy(id: string) {
+  return provisionJobs().some(job => job.host === id && (job.status === 'creating' || job.status === 'connecting'));
+}
+
 function busy(id: string) {
-  return Boolean(hosts.get(id)?.operation) || provisionJobs().some(job => job.host === id && (job.status === 'creating' || job.status === 'connecting'));
+  return Boolean(hosts.get(id)?.operations.size) || provisioningBusy(id);
 }
 
 function live(host: Host | undefined) {
@@ -30,6 +36,10 @@ export function androidHost(agent: string) {
     const android = live(host)?.android;
     if (android?.ready && android.assigned === agent && machineRecord(agent)?.host === id) return host.socket;
   }
+}
+
+export function liveInventory(id: string) {
+  return live(hosts.get(id));
 }
 
 export function hostInventory() {
@@ -99,27 +109,45 @@ export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
 }
 
 export function managing(id: string) {
-  return [...hosts.values()].some(host => host.operation?.id === id);
+  return [...hosts.values()].some(host => host.operations.has(id));
 }
 
-function run(host: Host, id: string, action: string, options?: { requestId?: string; restore?: BackupMetadata; resources?: Size }) {
+function run(host: Host, id: string, action: string, options?: { requestId?: string; restore?: BackupMetadata; resources?: Size; done?: Operation['done'] }) {
   const requestId = options?.requestId ?? randomUUID();
+  const operation = { id, requestId, action, restore: options?.restore, done: options?.done };
   errors.delete(id);
-  host.operation = { id, requestId, action, restore: options?.restore };
-  host.socket.send(JSON.stringify({ type: 'manage', id, action, requestId, ...options?.resources }));
-}
-
-export function maintain(owner: string, id: string, action: 'update' | 'upgrade') {
-  const host = hosts.get(owner);
-  if (!host || !live(host) || busy(owner)) throw new Error('Host offline or busy');
-  return new Promise<boolean>((resolve, reject) => {
-    run(host, id, action);
-    host.operation!.done = (error, reboot) => error ? reject(new Error(error)) : resolve(Boolean(reboot));
+  host.operations.set(id, operation);
+  host.socket.send(JSON.stringify({ type: 'manage', id, action, requestId, ...options?.resources }), error => {
+    if (error && host.operations.get(id) === operation) complete(host, operation, 'Could not send VM operation to host');
   });
 }
 
-function complete(operation: Operation, error?: string, reboot?: boolean) {
-  operation.done?.(error, reboot);
+export async function maintain(owner: string, id: string, action: Maintenance, reconnect: () => Promise<boolean>) {
+  const host = hosts.get(owner);
+  if (!host || !live(host)) throw new Error('Host offline');
+  if (provisioningBusy(owner) || managing(id) || host.operations.size >= maintenanceLimit ||
+      [...host.operations.values()].some(operation => !operation.done)) throw new Error('Host busy');
+  try {
+    const rebooted = await new Promise<boolean>((resolve, reject) => {
+      run(host, id, action, { done: (error, rebooted) => error ? reject(new Error(error)) : resolve(rebooted === true) });
+    });
+    if (!await reconnect()) {
+      const error = 'Runner did not reconnect';
+      errors.set(id, error);
+      throw new Error(error);
+    }
+    return rebooted;
+  } finally {
+    host.operations.delete(id);
+  }
+}
+
+function complete(host: Host, operation: Operation, error?: string, rebooted?: boolean) {
+  if (operation.settled) return false;
+  operation.settled = true;
+  // Maintenance holds its slot until the runner check finishes.
+  if (!operation.done) host.operations.delete(operation.id);
+  operation.done?.(error, rebooted);
   const { id, requestId, action } = operation;
   if (action === 'restore' || action === 'backup') {
     if (!finishTransfer(requestId)) error ??= 'The archive transfer did not complete';
@@ -183,7 +211,7 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
   const inventory = live(host);
   const vm = inventory?.vms.find(vm => vm.id === id);
   const status = !record ? 'unmanaged' : !inventory ? 'host-offline' : vm?.status ?? 'unknown';
-  const action = host?.operation?.id === id ? host.operation.action : undefined;
+  const action = host?.operations.get(id)?.action;
   if (!command) return {
     host: owner, name, status, arch: vm?.arch, runner: working ? 'running' : agent.status,
     cpus: record?.cpus ?? 0, memory: record?.memory ?? 0, disk: record?.disk ?? 0,
@@ -242,7 +270,7 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
 
 export function registerHost(socket: WebSocket, id: string, removed: (id: string) => void, sync: () => void) {
   if (hosts.has(id)) return socket.close(4003);
-  const host: Host = { socket, updated: 0 };
+  const host: Host = { socket, updated: 0, operations: new Map() };
   hosts.set(id, host);
   const pending = provisionJobs().find(job => job.host === id && job.status === 'creating');
   if (pending) {
@@ -251,7 +279,9 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
     else saveProvisionJob({ ...pending, status: 'failed' });
   }
   socket.on('close', () => {
-    if (host.operation) complete(host.operation, 'Host disconnected. Check the VM state before retrying');
+    for (const operation of host.operations.values()) {
+      complete(host, operation, 'Host disconnected. Check the VM state before retrying');
+    }
     hosts.delete(id);
     if (host.inventory?.android?.ready) sync();
   });
@@ -276,10 +306,9 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
       return;
     }
     if (message?.type === 'managed') {
-      const operation = host.operation;
-      if (!operation || operation.id !== message.id || operation.requestId !== message.requestId || operation.action !== message.action) return;
-      host.operation = undefined;
-      if (!complete(operation, message.ok === true ? undefined : message.error || 'VM operation failed', message.rebootRequired)) return;
+      const operation = host.operations.get(message.id);
+      if (!operation || operation.requestId !== message.requestId || operation.action !== message.action) return;
+      if (!complete(host, operation, message.ok === true ? undefined : message.error || 'VM operation failed', message.rebooted)) return;
       if (operation.restore) {
         restoreAgent(operation.restore);
         sync();
