@@ -114,7 +114,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
       search.after(edit);
     } else {
       nav.removeAttribute('popover');
-      mobileStatus.after(edit);
+      mobileTrigger.after(edit);
     }
     fitSearch();
   }

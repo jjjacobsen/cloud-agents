@@ -709,7 +709,7 @@ form.settings-card { display: grid; gap: 12px; }
   .sidebar h2, .sidebar-panel > .brand .rail-label, #open-settings .rail-label, #sidebar-picker { display: none; }
   .sidebar-heading { flex: 1; min-width: 0; margin: 0; }
   #mobile-agents { display: flex; flex: 1; min-width: 0; min-height: 42px; }
-  #mobile-status { display: block; margin-inline: 14px; }
+  #mobile-status { display: block; margin-inline-start: auto; }
   #mobile-status[data-state=""] { visibility: hidden; }
   #agents:popover-open { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
   #agent-search { margin: 0; min-width: 0; }
