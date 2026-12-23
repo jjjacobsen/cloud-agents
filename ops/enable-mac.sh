@@ -144,7 +144,7 @@ refresh_host() {
   local node changed
   export MISE_TRUSTED_CONFIG_PATHS="$PWD"
   mise install node
-  node=$(mise exec -- node -p 'process.execPath')
+  node=$(mise where node)/bin/node
   changed=$(stage_host "$node")
   printf '%s\n' "$node" > "$dir/node"
   if [[ $(plutil -extract ProgramArguments.0 raw "$plist") != "$node" || $(plutil -extract ProgramArguments.1 raw "$plist") != "$worker" ]]; then
