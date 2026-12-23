@@ -56,8 +56,8 @@ export function makeRunConfig(initialConfig: RunnerConfig, selectModel: (choice?
     get image() { return active.config.image; },
     async attach(harness: Harness, root: Conversation) {
       let pending: Promise<void> | undefined;
-      // Pi Durable 1.10 has no hook before model selection. Wait for the pin at its agent read,
-      // since a generation can resolve a cached agent while our commit is still publishing.
+      // Pi Durable has no hook before model selection. Wait for the pin at the private agent read,
+      // since the generation keeps the agent it resolves for that phase.
       const host = harness as Harness & AgentResolver;
       const resolveAgent = host.resolveAgent.bind(host);
       host.resolveAgent = async (id, registry, ctx) => {

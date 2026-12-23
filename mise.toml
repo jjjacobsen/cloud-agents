@@ -1,5 +1,5 @@
 [tools]
-node = "24.22.1"
+node = "24.24.0"
 
 [tasks.setup]
 description = "Set up the Cloud Agents web service on Linux"
@@ -10,8 +10,8 @@ description = "Deploy the current Git revision and refresh idle runners"
 run = "node ops/deploy.ts update"
 
 [tasks.upgrade]
-description = "Upgrade packages and shared tools in running idle VMs"
-run = "node ops/deploy.ts upgrade"
+description = "Refresh source and dependencies, deploy and patch idle VMs"
+run = "bash ops/upgrade.sh"
 
 [tasks.client]
 run = "node apps/client/server.ts"

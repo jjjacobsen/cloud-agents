@@ -10,9 +10,25 @@ service=cloud-runner.service
 runner=$source_dir/apps/runner
 installed=$app/apps/runner
 tool=@earendil-works/pi-env/bin/pi-env-linux-arm64/pi-env
+failure_stage=check-guest
+recover_runner=false
+
+finish() {
+  local status=$?
+  if [[ $recover_runner == true ]]; then
+    systemctl start --no-block "$service" >&2 || :
+  fi
+  if (( status != 0 )); then
+    printf '\ncloud-agents-maintenance-failed: %s\n' "$failure_stage" >&2
+  fi
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 143' TERM
 
 check_idle() {
   local id status
+  failure_stage=check-idle
   id=$(hostname)
   # Match server.ts. Ignore conversation files left under another VM's name.
   if timeout -k 5s 10s runuser -u cloud-runner -- node --input-type=module - "${id#lima-}" 2>/dev/null <<'NODE'
@@ -34,22 +50,27 @@ NODE
     status=$?
   fi
   if [[ $status == 3 ]]; then
+    failure_stage=busy
     echo 'Guest has active work. Wait for it to finish.' >&2
   else
-    echo 'Could not check guest work. No maintenance was applied.' >&2
+    echo 'Could not check guest work. Runner update was not applied.' >&2
   fi
   return 1
 }
 
 prepare_update() {
   local file modules=$installed/node_modules
+  failure_stage=validate-runner
+  chmod -R a+rX "$source_dir"
   for file in "$runner/"*.ts "$source_dir/packages/protocol/"*.ts; do
-    node --check "$file"
+    "$node_bin/node" --check "$file"
   done
   systemd-analyze verify "$source_dir/images/base/$service"
+  failure_stage='runner-dependencies'
   if ! cmp -s "$runner/package-lock.json" "$installed/package-lock.json" ||
-    [[ ! -f $modules/.package-lock.json || ! -x $modules/$tool ]]; then
-    (cd "$runner"; timeout -k 10s 5m npm ci --ignore-scripts --no-fund --no-audit)
+    ! cmp -s "$runner/package.json" "$installed/package.json" ||
+    [[ ! /usr/local/bin/node -ef $node_bin/node || ! -f $modules/.package-lock.json || ! -x $modules/$tool ]]; then
+    (cd "$runner"; PATH="$node_bin:$PATH" timeout -k 10s 5m npm ci --ignore-scripts --no-fund --no-audit)
     modules=$runner/node_modules
   fi
   test -x "$modules/$tool"
@@ -65,36 +86,47 @@ apply_update() {
   cp -a -- "$source_dir/apps" "$source_dir/packages" "$source_dir/images" "$app/"
   test -x /usr/local/bin/cloud-agent-tools
   install -m 644 "$source_dir/images/base/$service" "$unit"
+  activate_runtime
   systemctl daemon-reload
 }
 
-chmod -R a+rX "$source_dir"
-case $action in
-  update) prepare_update >&2 ;;
-  upgrade)
-    # shellcheck source=images/base/upgrade.sh
-    source "$source_dir/images/base/upgrade.sh"
-    ;;
-  *) exit 1 ;;
-esac
-
+[[ $action == update || $action == upgrade ]]
+base=$source_dir/images/base
+# shellcheck source=images/base/upgrade.sh
+source "$base/upgrade.sh"
+check_guest
 check_idle
-systemctl stop "$service"
-trap 'systemctl start --no-block "$service"' EXIT
-case $action in
-  update) apply_update >&2 ;;
-  upgrade) upgrade_guest "$source_dir/images/base" >&2 ;;
-esac
 
+failure_stage=runtime
+prepare_runtime "$action" >&2
+prepare_update >&2
+
+# Work can start while the runtime or dependencies are staged.
+check_idle
+failure_stage=stop-runner
+recover_runner=true
+systemctl stop "$service" >&2
+if [[ $action == upgrade ]]; then
+  failure_stage=apt
+  maintain_packages upgrade >&2
+  failure_stage=snap
+  maintain_chromium upgrade >&2
+  failure_stage=tools
+  PATH="$node_bin:$PATH" install_shared_tools "$base" >&2
+fi
+failure_stage=apply-runner
+apply_update >&2
+
+failure_stage=restart-runner
 listening=$(ss -xHl src /var/lib/cloud-link/client.sock)
 if [[ -n $listening ]]; then
-  timeout -k 5s 60s systemctl restart "$service"
+  timeout -k 5s 60s systemctl restart "$service" >&2
   sleep 1
   systemctl is-active --quiet "$service"
 else
-  systemctl restart --no-block "$service"
+  systemctl restart --no-block "$service" >&2
 fi
-trap - EXIT
+recover_runner=false
 if [[ $action == upgrade && -e /run/reboot-required ]]; then
   echo 'reboot-required'
 fi

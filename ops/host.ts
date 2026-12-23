@@ -293,8 +293,12 @@ async function stop(id: string) {
 async function maintainGuest(id: string, action: Maintenance) {
   const minutes = action === 'update' ? 12 : 48;
   const output = await run('/bin/bash', [updateScript, id, action], minutes * 60_000)
-    .catch(() => { throw new ActionError(`Could not ${action} the VM`); });
-  if (action === 'update') await rememberVmRevision(id, revision);
+    .catch(error => {
+      const stage = error.stderr?.match(/^cloud-agents-maintenance-failed: ([a-z-]+)$/m)?.[1];
+      if (stage === 'busy') throw new ActionError('Guest has active work. Rerun after work finishes');
+      throw new ActionError(`Could not ${action} the VM${stage ? ' at ' + stage : ''}`);
+    });
+  await rememberVmRevision(id, revision);
   return output.split(/\r?\n/).includes('reboot-required');
 }
 
@@ -511,6 +515,9 @@ async function manage(request: Manage) {
         let expected: Vm['status'] | undefined;
         if (action === 'update' || action === 'upgrade') {
           if (await vmStatus(id) !== 'running') throw new ActionError('Start the managed VM before maintenance');
+          if (action === 'upgrade') {
+            await step('Could not refresh the VM relay', '/bin/launchctl', 'kickstart', '-k', linkService(id));
+          }
           rebootRequired = await maintainGuest(id, action);
           expected = 'running';
         } else expected = action === 'resize' ? await resize(request) : await applyAction(request);

@@ -51,7 +51,7 @@ async function maintenance(action: string, runner: Runner, log: (line: string) =
     }
     log(`${host.id}: ${host.revision.slice(0, 8)}`);
     for (const vm of host.agents) {
-      if (action === 'update' && vm.revision === revision) {
+      if (action === 'update' && vm.revision === revision && (vm.status === 'stopped' || runner(vm.id) !== 'offline')) {
         log(`${vm.name}: current`);
         continue;
       }
@@ -72,7 +72,7 @@ async function maintenance(action: string, runner: Runner, log: (line: string) =
       log(`${vm.name}: ${action} started`);
       try {
         const reboot = await maintain(host.id, vm.id, action);
-        for (let i = 0; i < 30 && runner(vm.id) === 'offline'; i++) await delay(1000);
+        for (let i = 0; i < 60 && (!runner(vm.id) || runner(vm.id) === 'offline'); i++) await delay(1000);
         if (runner(vm.id) === 'offline' || !runner(vm.id)) throw new Error('Runner did not reconnect');
         log(`${vm.name}: connected${reboot ? ', reboot required' : ''}`);
       } catch (error) {

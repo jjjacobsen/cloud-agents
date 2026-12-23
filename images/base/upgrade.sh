@@ -2,6 +2,18 @@
 # Package and tool maintenance shared by provisioning and guest upgrades.
 set -euo pipefail
 
+mise_version=2026.12.15 node_version=24.24.0 mise_data=/opt/mise
+node_bin=$mise_data/installs/node/$node_version/bin
+
+check_guest() {
+  # shellcheck source=/dev/null
+  source /etc/os-release
+  if [[ $EUID != 0 || $ID != ubuntu || $VERSION_ID != 24.04 || $(uname -m) != aarch64 ]]; then
+    echo 'Expected an Ubuntu 24.04 ARM64 guest.' >&2
+    return 1
+  fi
+}
+
 ubuntu_packages() {
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get \
     -o DPkg::Lock::Timeout=120 -o Acquire::Retries=2 -o Acquire::http::Timeout=30 \
@@ -17,21 +29,56 @@ APT
   systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 }
 
-install_runtime() (
-  local tmp mise_version=2026.12.11 node_version=24.22.1 bin
+maintain_packages() {
+  ubuntu_packages update --error-on=any -qq
+  if [[ $1 == upgrade ]]; then
+    ubuntu_packages upgrade -y --with-new-pkgs
+  fi
+  ubuntu_packages install -y --no-install-recommends git openssh-client unattended-upgrades snapd dbus-user-session
+  configure_security_updates
+}
+
+install_mise() (
+  local tmp
+  if [[ -x /usr/local/bin/mise && $(/usr/local/bin/mise --version) == "$mise_version "* ]]; then
+    return
+  fi
   tmp=$(mktemp -d)
   trap 'rm -rf -- "$tmp"' EXIT
   cd "$tmp"
   wget -q --timeout=30 --tries=3 "https://github.com/jdx/mise/releases/download/v$mise_version/mise-v$mise_version-linux-arm64.tar.gz" -O mise.tar.gz
-  echo '18223fcfbae4602e8c3a79c15a35fbe45d289a5fb6a931406b95930b9715f231  mise.tar.gz' | sha256sum -c -
+  echo '325f3dc74db7a37945af0468d0a37b08af5fa30f29c81b765c53e1d4e812488b  mise.tar.gz' | sha256sum -c -
   tar -xzf mise.tar.gz mise/bin/mise
   install -m 755 mise/bin/mise /usr/local/bin/mise
-  cd /
-  MISE_DATA_DIR=/opt/mise /usr/local/bin/mise install "node@$node_version"
-  for bin in node npm npx; do
-    ln -sfnT "/opt/mise/installs/node/$node_version/bin/$bin" "/usr/local/bin/$bin"
-  done
 )
+
+prepare_runtime() (
+  if [[ -x $node_bin/node && -x $node_bin/npm && -x $node_bin/npx ]]; then
+    if [[ $1 == upgrade ]]; then install_mise; fi
+    return
+  fi
+  install_mise
+  cd /
+  MISE_DATA_DIR=$mise_data /usr/local/bin/mise install "node@$node_version"
+)
+
+activate_runtime() {
+  local bin
+  for bin in node npm npx; do
+    ln -sfnT "$node_bin/$bin" "/usr/local/bin/$bin"
+  done
+}
+
+maintain_chromium() {
+  timeout -k 10s 2m snap wait system seed.loaded
+  if timeout -k 10s 30s snap list chromium >/dev/null 2>&1; then
+    if [[ $1 == upgrade ]]; then
+      timeout -k 10s 10m snap refresh chromium
+    fi
+  else
+    timeout -k 10s 10m snap install chromium --channel=latest/stable
+  fi
+}
 
 install_shared_tools() {
   local base=$1
@@ -39,21 +86,3 @@ install_shared_tools() {
   bash "$base/install-tools.sh"
   bash "$base/install-browser.sh"
 }
-
-upgrade_guest() (
-  local scripts=$1
-  export NEEDRESTART_MODE=l
-  # shellcheck source=/dev/null
-  source /etc/os-release
-  if [[ $EUID != 0 || $ID != ubuntu || $VERSION_ID != 24.04 || $(uname -m) != aarch64 ]]; then
-    echo 'Expected an Ubuntu 24.04 ARM64 guest.' >&2
-    exit 1
-  fi
-  ubuntu_packages update -qq
-  ubuntu_packages upgrade -y --with-new-pkgs
-  ubuntu_packages install -y --no-install-recommends unattended-upgrades
-  install_runtime
-  install_shared_tools "$scripts"
-  snap refresh chromium
-  configure_security_updates
-)

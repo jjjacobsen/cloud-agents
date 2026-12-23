@@ -5,14 +5,15 @@ set -euo pipefail
 base=/opt/cloud-agents/images/base
 # shellcheck source=images/base/upgrade.sh
 source "$base/upgrade.sh"
-ubuntu_packages update -qq
-ubuntu_packages install -y --no-install-recommends git openssh-client unattended-upgrades
-install_runtime
+check_guest
+maintain_packages provision
+prepare_runtime provision
+activate_runtime
 
 useradd -m -s /bin/bash agent
 useradd -m -s /bin/bash cloud-runner
+maintain_chromium provision
 install_shared_tools "$base"
-configure_security_updates
 chmod 700 /home/cloud-runner
 install -d -o agent -g agent /home/agent/workspace
 install -d -o cloud-runner -g cloud-runner -m 700 /home/cloud-runner/.config/cloud-agents /home/cloud-runner/.local/state/cloud-agents

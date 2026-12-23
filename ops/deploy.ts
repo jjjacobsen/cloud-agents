@@ -38,6 +38,7 @@ function operator(request: 'check' | 'update' | 'upgrade') {
       import { createInterface } from 'node:readline';
       const [path, request] = process.argv.slice(1);
       const socket = createConnection(path);
+      socket.setTimeout(50 * 60_000, () => socket.destroy(new Error('No maintenance response. Check host and VM status')));
       socket.once('connect', () => socket.write(request + '\n'));
       let last;
       for await (const line of createInterface({ input: socket })) {
@@ -52,7 +53,7 @@ function operator(request: 'check' | 'update' | 'upgrade') {
   `, [request]);
 }
 
-if (action === 'update') {
+function deploy() {
   operator('check');
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const archive = (...paths: string[]) => execFileSync('git', ['archive', revision, '--', ...paths], {
@@ -61,7 +62,7 @@ if (action === 'update') {
   const deployWeb = execFileSync('git', ['show', `${revision}:ops/deploy-web.sh`], { encoding: 'utf8' });
   run(web, deployWeb, [revision], archive('apps/client', 'packages/protocol', 'ops', 'mise.toml'));
   if (Object.keys(hosts).length) {
-    const source = archive('ops', 'apps/runner', 'images/base', 'packages/protocol');
+    const source = archive('ops', 'apps/runner', 'images/base', 'packages/protocol', 'mise.toml');
     for (const [id, host] of Object.entries(hosts)) {
       run(host, `
         set -euo pipefail
@@ -75,4 +76,5 @@ if (action === 'update') {
     }
   }
 }
+deploy();
 operator(action);

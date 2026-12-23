@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run via sudo after provision.sh in an Ubuntu 24.04 ARM64 guest.
+# Run via sudo after installing Chromium in an Ubuntu 24.04 ARM64 guest.
 set -euo pipefail
 
 # shellcheck source=/dev/null
@@ -17,13 +17,6 @@ export MISE_DATA_DIR=/opt/mise
 tool=aqua:vercel-labs/agent-browser@0.45.1
 /usr/local/bin/mise install "$tool"
 agent_browser_bin=$(/usr/local/bin/mise which --tool="$tool" agent-browser)
-
-apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends snapd dbus-user-session
-snap wait system seed.loaded
-if ! snap list chromium >/dev/null 2>&1; then
-  snap install chromium --channel=latest/stable
-fi
 
 # Snap needs the agent's user bus even when the runner launches it via sudo.
 loginctl enable-linger agent

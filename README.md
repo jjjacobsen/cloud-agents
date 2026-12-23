@@ -25,10 +25,9 @@ Setup installs the web dependencies with the pinned Node version, enables and re
 
 ## Maintain an installation
 
-Run these commands from a trusted Linux checkout. After initial setup, use the same commands for development and normal updates:
+Run from a trusted Linux checkout. For development, deploy the current commit:
 
 ```sh
-git pull
 mise run update
 ```
 
@@ -40,7 +39,9 @@ By default the web service is local. For remote installations, save SSH destinat
 
 **Update** deploys committed HEAD, not working tree edits. It refreshes the web service, configured host templates and idle runners without rebooting VMs. Rerun for busy agents. Stopped VMs take the new code at the next managed start. See **Settings → System** for revisions
 
-**Upgrade** with `mise run upgrade` after updating. It applies Ubuntu package updates, enables unattended security patches, refreshes Chromium and installs the shared tool versions pinned in the deployed source. It skips busy and stopped guests. Restart a VM manually if requested. Neither command upgrades host operating systems, changes repository pins or makes backups
+**Upgrade** with `mise run upgrade` for routine maintenance. Use a clean checkout with a trusted tracking branch, Git author identity and authenticated GitHub CLI (`gh`). The Mac host also needs mise. The command pulls only fast-forward changes, keeps local commits and stops on divergence. It checks Pi releases, Node 24, guest mise and shared tools, then audits both npm lockfiles and applies compatible fixes. Unresolved advisories or failed checks stop deployment. It commits validated pin changes locally and never pushes
+
+Upgrade includes deployment. It also patches Ubuntu, enables unattended security updates and refreshes Chromium and shared tools in running idle VMs. Rerun upgrade for skipped guests after work finishes or after starting them. Restart a VM manually if requested. Neither command upgrades host operating systems or makes backups
 
 ## Connect a runner
 

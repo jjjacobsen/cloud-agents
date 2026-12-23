@@ -142,9 +142,12 @@ refresh_host() {
     return 1
   fi
   local node changed
-  node=$(plutil -extract ProgramArguments.0 raw "$plist")
+  export MISE_TRUSTED_CONFIG_PATHS="$PWD"
+  mise install node
+  node=$(mise exec -- node -p 'process.execPath')
   changed=$(stage_host "$node")
-  if [[ $(plutil -extract ProgramArguments.1 raw "$plist") != "$worker" ]]; then
+  printf '%s\n' "$node" > "$dir/node"
+  if [[ $(plutil -extract ProgramArguments.0 raw "$plist") != "$node" || $(plutil -extract ProgramArguments.1 raw "$plist") != "$worker" ]]; then
     supervise host "$node" "$worker" "$host"
   elif [[ $changed == changed ]]; then
     if launchctl print "$target" >/dev/null 2>&1; then

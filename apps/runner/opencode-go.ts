@@ -5,7 +5,7 @@ const catalogUrl = 'https://opencode.ai/zen/go/v1/models';
 const openAI = 'https://opencode.ai/inference/go/openai/v1';
 const anthropic = 'https://opencode.ai/inference/go/anthropic';
 const google = 'https://opencode.ai/inference/go/google/v1beta';
-// Only protocols dispatched by Pi 1.10.0's OpenCode Go provider. Its Anthropic SDK adds /v1.
+// Only chat APIs supported by Pi's OpenCode Go provider. The Anthropic SDK adds /v1.
 const routes = [
   { key: 'chat-completions', api: 'openai-completions', advertised: openAI, baseUrl: openAI },
   { key: 'responses', api: 'openai-responses', advertised: openAI, baseUrl: openAI },

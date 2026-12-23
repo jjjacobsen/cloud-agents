@@ -34,6 +34,7 @@ trap cleanup EXIT
 source=$stage/source
 mkdir -- "$source"
 tar --no-same-owner --no-same-permissions -xf - -C "$source"
+MISE_TRUSTED_CONFIG_PATHS="$source" timeout 300 mise -C "$source" install node </dev/null
 changed=yes
 if [[ -d $target/apps/client/node_modules && -f $target/packages/protocol/REVISION && $(<"$target/packages/protocol/REVISION") == "$revision" ]]; then
   source=$target

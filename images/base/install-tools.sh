@@ -22,9 +22,9 @@ install_tool() {
 }
 
 # The mise `cf` alias is Cloud Foundry, not Cloudflare.
-install_tool npm:cf@1.2.0 cf
-install_tool npm:vercel@69.6.0 vercel
-install_tool supabase@3.7.0 supabase
+install_tool npm:cf@1.3.0 cf
+install_tool npm:vercel@69.8.0 vercel
+install_tool supabase@3.8.0 supabase
 install_tool 'github:googleworkspace/cli[asset_pattern=google-workspace-cli-aarch64-unknown-linux-gnu.tar.gz]@0.22.5' gws
 
 # Google's versioned ARM64 archive includes Python and needs no setup script.
@@ -33,7 +33,7 @@ gcloud_sha=e0fff126166fb79a68c069db7603c8614a934160ca2077330f822359b8323b00
 install_tool "http:gcloud[url=$gcloud_url,checksum=sha256:$gcloud_sha,bin_path=google-cloud-sdk/bin]@596.0.1" gcloud
 
 install_tool npm:clerk@4.8.0 clerk
-install_tool 'github:resend/resend-cli[asset_pattern=resend-linux-arm64.tar.gz]@2.34.0' resend
+install_tool 'github:resend/resend-cli[asset_pattern=resend-linux-arm64.tar.gz]@2.36.0' resend
 install_tool turso@1.0.34 turso
 install_tool 'github:yt-dlp/yt-dlp[asset_pattern=yt-dlp_linux_aarch64,bin=yt-dlp]@2026.12.12' yt-dlp
 install_tool conda:ffmpeg@9.1.0 ffmpeg ffprobe
