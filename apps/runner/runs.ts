@@ -75,7 +75,9 @@ function finishInstruction({ finalPrompt }: RunOptions) {
   return `${finishPrefix}Stop optional work and give the user a final answer now. Report any incomplete work or blockers. No padding.${finalPrompt ? ` Follow the user's final instructions:\n${finalPrompt}` : ''}`;
 }
 
-export function makeRuns(sendHandoff?: HandoffSend) {
+export type CompletionFor = (id: string) => (() => void) | undefined;
+
+export function makeRuns(completionFor: CompletionFor, sendHandoff?: HandoffSend) {
   let harness: Harness;
   let root: Conversation;
   let notify: () => void;
@@ -84,6 +86,7 @@ export function makeRuns(sendHandoff?: HandoffSend) {
   let scheduled = false;
   let sequence = Promise.resolve();
   let current: RunStats | undefined;
+  let settled: { id: SubmissionId; answered: boolean; alert?: () => void } | undefined;
   let failed = false;
   let queued: { id: string; text: string }[] = [];
   const recent = new Map<number, RunStats>();
@@ -174,6 +177,13 @@ export function makeRuns(sendHandoff?: HandoffSend) {
     })],
   });
 
+  function takeAlert(active: Active) {
+    if (settled?.id !== active.submission) return;
+    const { alert } = settled;
+    settled = undefined;
+    return alert;
+  }
+
   async function advance() {
     if (closed) return;
     let { queue, active } = await read() ?? { queue: [] };
@@ -188,9 +198,11 @@ export function makeRuns(sendHandoff?: HandoffSend) {
       live = (await harness.snapshot(LiveDoc, root.id, context))!;
     }
     // Finish accounting for background compactions, including those in workers, before the next baseline.
-    const busy = live.run || ((active || queue.length) && (await harness.inspect(context)).tasks.some(
+    const compacting = !live.run && (active || queue.length > 0) && (await harness.inspect(context)).tasks.some(
       ({ record }) => record.kind === CompactionTask.definition.name,
-    ));
+    );
+    const busy = live.run || compacting;
+    let alert = compacting && active && !active.stop && settled?.answered ? takeAlert(active) : undefined;
     if (active || (!busy && queue.length)) {
       const total = await used();
       current = active && await stats(active, total);
@@ -214,6 +226,8 @@ export function makeRuns(sendHandoff?: HandoffSend) {
             return { entry, receipt };
           }, context);
           if (entry !== undefined) recent.set(entry, receipt);
+          alert = takeAlert(finished);
+          if (receipt.status === 'stopped') alert = undefined;
           current = undefined;
         }
         if (queue.length) {
@@ -245,7 +259,10 @@ export function makeRuns(sendHandoff?: HandoffSend) {
     queue = (await read())?.queue ?? [];
     queued = queue.map(({ id, author, content }) => ({ id, text: `${author}: ${contentText(content)}` }));
     failed = false;
-    if (!closed) notify();
+    if (!closed) {
+      notify();
+      alert?.();
+    }
   }
 
   function schedule() {
@@ -277,13 +294,20 @@ export function makeRuns(sendHandoff?: HandoffSend) {
     async resume() {
       detach = harness.observeCommits({
         advance({ changes }) {
-          if (changes.some(change => {
-            if (change.type === 'document') {
-              return change.record.kind === UsageDoc.definition.kind || change.record.kind === RunQueue.definition.kind;
-            }
-            return change.type === 'task' && change.value.state.status === 'terminal'
-              && (change.value.kind === CompactionTask.definition.name || change.value.conversationId === root.id);
-          })) schedule();
+          for (const change of changes) {
+            if (change.type === 'submission') {
+              const { id, type, status, conversationId, requestId, entry } = change.value;
+              if (conversationId === root.id && type === 'input' && requestId !== undefined && entry !== undefined
+                  && (status === 'done' || status === 'unanswered')) {
+                // Only live settlements can alert. A receipt or recovery snapshot cannot replay one.
+                settled = { id, answered: status === 'done', alert: completionFor(requestId) };
+                schedule();
+              }
+            } else if (change.type === 'document') {
+              if (change.record.kind === UsageDoc.definition.kind || change.record.kind === RunQueue.definition.kind) schedule();
+            } else if (change.type === 'task' && change.value.state.status === 'terminal'
+                && (change.value.kind === CompactionTask.definition.name || change.value.conversationId === root.id)) schedule();
+          }
         },
         end() {},
       }).detach;

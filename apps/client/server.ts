@@ -67,7 +67,7 @@ const files = new Map([
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
 const interactiveSockets = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload: 64 * 1024 });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
-type Registration = { completed?: string; modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
+type Registration = { modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string }>();
 
@@ -438,10 +438,10 @@ function register(peer: WebSocket, id: string) {
       if (target.agent === id && client.readyState === WebSocket.OPEN) client.send(message);
     }
   }
-  function setStatus(status: Agent['status'], completed?: string, finishedRunId?: string) {
-    if (!completed && entry.info.status === status && entry.info.finishedRunId === finishedRunId) return;
+  function setStatus(status: Agent['status'], finishedRunId?: string) {
+    if (entry.info.status === status && entry.info.finishedRunId === finishedRunId) return;
     Object.assign(entry.info, { status, finishedRunId });
-    publishAgents(completed);
+    publishAgents();
   }
   peer.on('message', data => {
     const message = data.toString();
@@ -482,6 +482,11 @@ function register(peer: WebSocket, id: string) {
       }
       return;
     }
+    if (parsed.type === 'completion') {
+      void notify(entry.info, parsed.id, lookupDevice).catch(() => console.error('Could not deliver completion alert'));
+      publishAgents(id);
+      return;
+    }
     if (parsed.type === 'catalog') {
       catalogs.set(id, parsed.catalog);
       return;
@@ -501,17 +506,9 @@ function register(peer: WebSocket, id: string) {
         job.status = 'ready';
         saveProvisionJob(job);
       }
-      let completed;
       const receipt = parsed.view.messages.findLast(row => row.run?.ended)?.run;
-      if (receipt && receipt.id !== entry.completed) {
-        if (entry.latest !== offline && receipt.status !== 'stopped') {
-          completed = id;
-          void notify(entry.info, receipt.id, lookupDevice).catch(() => console.error('Could not deliver completion alert'));
-        }
-        entry.completed = receipt.id;
-      }
       entry.latest = message;
-      setStatus(parsed.view.status, completed, parsed.view.status === 'finished' && receipt?.status === 'finished' ? receipt.id : undefined);
+      setStatus(parsed.view.status, parsed.view.status === 'finished' && receipt?.status === 'finished' ? receipt.id : undefined);
     }
     broadcast(message);
   });

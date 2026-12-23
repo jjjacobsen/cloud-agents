@@ -79,7 +79,11 @@ function start(config: RunnerConfig) {
   return openSession(database, next => {
     view = next;
     if (socket) send(socket, { type: 'view', view });
-  }, model, guest, config, sendHandoff);
+  }, model, guest, config, runId => {
+    // Bind the alert to the connection that saw the settlement, not a later reconnect.
+    const connection = socket;
+    if (connection?.readyState === WebSocket.OPEN) return () => send(connection, { type: 'completion', id: runId });
+  }, sendHandoff);
 }
 if (guest) startGitHub();
 let session = await start(initialConfig);

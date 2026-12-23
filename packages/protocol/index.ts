@@ -112,6 +112,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
 export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
 export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'controlError'; id: string; message: string }
+  | { type: 'completion'; id: string }
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
   | { type: 'skills'; id: string; result: SkillResult }

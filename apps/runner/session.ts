@@ -45,7 +45,7 @@ import { makeCodemodeSandbox } from './codemode.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
 import type { ProviderInteraction } from './providers.ts';
 import { makeRunConfig } from './run-config.ts';
-import { budgetPrefix, earlyEnd, finishPrefix, makeRuns, Prompt, runText } from './runs.ts';
+import { budgetPrefix, earlyEnd, finishPrefix, makeRuns, Prompt, runText, type CompletionFor } from './runs.ts';
 import { bashLabel } from './tool-label.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
@@ -210,7 +210,7 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
   return { ...committed, status, messages, queue, compacting: Boolean(live.compactions?.length) };
 }
 
-export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, sendHandoff?: HandoffSend) {
+export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, completionFor: CompletionFor, sendHandoff?: HandoffSend) {
   if (guest && (process.platform !== 'linux' || userInfo().username !== 'cloud-runner')) {
     throw new Error('--guest requires the Linux guest cloud-runner account');
   }
@@ -221,7 +221,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
   const runConfig = makeRunConfig(initialConfig, select);
-  const runs = makeRuns(sendHandoff);
+  const runs = makeRuns(completionFor, sendHandoff);
   const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
   let skills = 'skills' in installed ? installed.skills : [];
   let repositories: string[] = [];
