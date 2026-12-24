@@ -1,4 +1,18 @@
-#automations, .automation-controls, .automation-card, .automation-receipt { display: grid; gap: 12px; min-width: 0; }
+#automations, .automation-controls, .automation-fields, .automation-card, .automation-receipt { display: grid; gap: 12px; min-width: 0; }
+#automation-dialog {
+  width: min(640px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+#automation-dialog::backdrop { background: #0007; }
+#automation-dialog > .settings-card { border: 0; }
 .automations-header, .automation-row, .automation-actions, .automation-hook {
   display: flex;
   flex-wrap: wrap;
@@ -8,15 +22,15 @@
 .automations-header, .automation-row { justify-content: space-between; }
 #automations .automations-header h2 { margin: 0; }
 .automation-row > div:first-child { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
-.automation-controls, .automation-list { margin: 0; padding: 0; border: 0; }
+.automation-controls, .automation-fields, .automation-list { margin: 0; padding: 0; border: 0; }
 .automation-list { list-style: none; }
 .automation-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); align-items: end; gap: 8px 12px; }
-#automation-cron-format { grid-column: 1 / -1; }
-#automations .choice { display: flex; min-height: 42px; }
-#automations .choice input { width: auto; min-height: 0; }
+.automation-cron-format { grid-column: 1 / -1; }
+.automation-editor .choice { display: flex; min-height: 42px; }
+.automation-editor .choice input { width: auto; min-height: 0; }
 .automation-hook > .key-value { flex: 1 1 17rem; }
 .automation-hook button, .automation-receipt .key-value button { flex: none; }
-#automations code { font: 13px var(--mono); overflow-wrap: anywhere; }
+:is(#automations, #automation-dialog) code { font: 13px var(--mono); overflow-wrap: anywhere; }
 .automation-help summary { width: fit-content; font-weight: 600; cursor: pointer; }
 .automation-help p { margin-top: 8px; overflow-wrap: anywhere; }
 .automation-receipt { border-color: var(--accent); }
@@ -24,5 +38,5 @@
 .automation-delete.secondary:not(:disabled) { color: var(--error); }
 .automation-delete.secondary:is(:hover, :focus-visible):not(:disabled) { background: var(--error-wash); }
 @media (max-width: 620px) {
-  #automations button { min-height: 42px; }
+  :is(#automations, #automation-dialog) button { min-height: 42px; }
 }

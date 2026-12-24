@@ -6,7 +6,7 @@ import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { setupBackups } from './backups.ts';
 import { setupRuns, renderRun } from './runs.ts';
-import { setupAutomations } from './automations.ts';
+import { openAutomation, setupAutomations } from './automations.ts';
 import { setupSystem } from './system.ts';
 import { setupSidebar } from './sidebar.ts';
 import { githubRepository, setupGitHub } from './github.ts';
@@ -132,6 +132,11 @@ const voice = setupVoice(prompt, send, {
 
 const more = document.querySelector<HTMLButtonElement>('#more-actions')!;
 const actions = document.querySelector<HTMLElement>('#chat-actions')!;
+const automationButton = document.querySelector<HTMLButtonElement>('#new-chat-automation')!;
+const automationDialog = document.querySelector<HTMLDialogElement>('#automation-dialog')!;
+automationButton.onclick = () => {
+  if (currentDevice?.admin && selected && !conversation.hidden) openAutomation(automationDialog, selected, more);
+};
 const terminalButton = document.querySelector<HTMLButtonElement>('#open-terminal')!;
 const browserButton = document.querySelector<HTMLButtonElement>('#open-browser')!;
 const deviceButton = document.querySelector<HTMLButtonElement>('#open-device')!;
@@ -360,12 +365,11 @@ const toolGroups = new WeakMap<Element, (message: TimelineMessage) => void>();
 function setupToolGroup(content: Element, agentId: string, previous?: Message) {
   const details = document.createElement('details');
   details.className = 'tool-details';
-  details.innerHTML = '<summary><span class="tool-name"></span><span class="tool-failed"></span><span class="tool-group-live" hidden><span class="tool-preview"></span><span class="dot" data-state="running" aria-hidden="true"></span></span></summary><div class="tool-group-items"><span class="tool-loading" role="status" hidden>Loading…</span><button type="button" hidden>Retry loading tool calls</button></div>';
+  details.innerHTML = '<summary><span class="tool-name"></span><span class="tool-failed"></span><span class="tool-preview"></span></summary><div class="tool-group-items"><span class="tool-loading" role="status" hidden>Loading…</span><button type="button" hidden>Retry loading tool calls</button></div>';
   const summary = details.querySelector('summary')!;
   const title = summary.querySelector('.tool-name')!;
   const failures = summary.querySelector('.tool-failed')!;
-  const live = summary.querySelector<HTMLElement>('.tool-group-live')!;
-  const label = live.querySelector('.tool-preview')!;
+  const label = summary.querySelector('.tool-preview')!;
   const items = details.querySelector('.tool-group-items')!;
   const loading = details.querySelector<HTMLElement>('.tool-loading')!;
   const retry = details.querySelector('button')!;
@@ -472,11 +476,10 @@ function setupToolGroup(content: Element, agentId: string, previous?: Message) {
     const failed = (message.toolGroup?.failed ?? 0) + inline.filter(call => toolHeading(call).status === 'failed').length;
     const heading = `${count} tool calls`;
     const errors = failed ? ` · ${failed} failed` : '';
-    const activity = active ? `· ${active.bash?.label ?? toolHeading(active).name} …` : '';
+    const activity = active ? `· ${active.bash?.label ?? toolHeading(active).name} · ${toolHeading(active).status}` : '';
     if (title.textContent !== heading) title.textContent = heading;
     if (failures.textContent !== errors) failures.textContent = errors;
     if (label.textContent !== activity) label.textContent = activity;
-    live.hidden = !active;
 
     // Keep visible live calls in place until their committed details arrive by ID.
     const end = message.toolGroup?.lastEntry;
@@ -909,6 +912,7 @@ function receiveLive(data: string, socket: WebSocket) {
 function selectAgent(agent: Agent | undefined) {
   const previous = selected;
   selected = agent;
+  automationButton.hidden = !agent || !currentDevice?.admin;
   deviceButton.hidden = !agent?.android;
   terminalButton.disabled = browserButton.disabled = !agent || agent.status === 'offline';
   if (previous?.id === agent?.id) {
@@ -917,6 +921,7 @@ function selectAgent(agent: Agent | undefined) {
   }
 
   actions.hidePopover();
+  automationDialog.close();
   chatDialog?.close();
   closeImagePreview();
   stopTyping();
@@ -1003,6 +1008,7 @@ function syncRoute() {
   agentSidebar.close();
   const section = Array.from(settingsPanels).find(panel => `/settings/${panel.dataset.section}` === location.pathname)?.dataset.section;
   if (preview.open) preview.close();
+  automationDialog.close();
   closeImagePreview();
   const previous = settingsSection;
   settingsSection = (currentDevice?.admin || section === 'voice' || section === 'notifications') ? section : undefined;

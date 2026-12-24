@@ -8,7 +8,7 @@ A self-hosted web app for working with Pi agents from a phone or computer. Each 
 
 **Prototype:** Select an agent in the sidebar to open its shared conversation. Each agent has its own Pi model and history. The standalone runner has a sample counter. The [ARM64 development VM](docs/arm64.md) adds shell and file tools. Pair each browser profile and grant access to specific agents
 
-[Architecture and build plan](docs/architecture.md)
+[Architecture and build plan](docs/architecture.md) · [Optional best practices](docs/best-practices.md)
 
 ## Set up the web host
 
@@ -82,7 +82,7 @@ Use **+ → Target and handoff** to set a time or token target for the next mess
 
 Each turn ends with a short chat message showing elapsed time and token usage across the agent, workers and compaction. The token count matches the target: input, output and cache writes. Repeated cache reads appear separately. Elapsed time starts when execution begins and includes interruptions
 
-In **Settings → Automations**, choose an agent, prompt and schedule or webhook. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending turn. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a turn already accepted by the VM. Automations use the shared chat, workspace and credentials. Use a separate agent for independent work
+As an administrator, use **+ → New automation** in a chat or **Settings → Automations** to choose an agent. Enter a prompt and select a schedule or webhook. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending turn. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a turn already accepted by the VM. Automations use the shared chat, workspace and credentials. Use a separate agent for independent work
 
 For webhooks, copy the URL and one-time secret. Send a JSON POST (up to 128 KiB) with `Authorization: Bearer SECRET` and a unique `Idempotency-Key` per event. GitHub can use its standard webhook secret and delivery ID. The sender must be able to reach the web host. Keep the UI and runner ports private. Only connect trusted senders. Event data goes to the model and shared conversation. The web host stores automation prompts, webhook secrets and pending deliveries outside VM backups
 

@@ -162,6 +162,11 @@
                   <rect x="4.5" y="1.5" width="11" height="17" rx="2"/><path d="M9 15.5h2"/>
                 </svg>Android viewer
               </button>
+              <button type="button" id="new-chat-automation" aria-haspopup="dialog" aria-controls="automation-dialog" hidden>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                  <rect x="2.5" y="4" width="15" height="13.5" rx="2"/><path d="M6 2.5v3m8-3v3M2.5 8h15m-10 4.5h5m-2.5-2.5v5"/>
+                </svg>New automation
+              </button>
             </div>
             <button id="send" type="submit" aria-label="Send" title="Send" disabled>
               <svg class="send-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 15V5m-4 4 4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -179,6 +184,10 @@
         </form>
       </footer>
     </main>
+    <dialog id="automation-dialog" aria-labelledby="chat-automation-title">
+      <form class="settings-card automation-editor" method="post" hidden></form>
+      <section class="settings-card automation-receipt" hidden></section>
+    </dialog>
     <dialog id="image-preview" aria-label="Image preview">
       <header>
         <a download>Download</a>

@@ -10,10 +10,16 @@ const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const cronPart = /^(?:\d+|(?:\*|\d+-\d+)(?:\/0*[1-9]\d*)?)$/;
 const hookURL = (id: string) => `${location.origin}/hooks/${encodeURIComponent(id)}`;
-let loadAutomations: (() => void) | undefined;
+type AutomationAgent = AutomationList['agents'][number];
+let settingsAutomations: ReturnType<typeof mountAutomations> | undefined;
+let chatAutomation: ReturnType<typeof mountChatAutomation> | undefined;
 
 export function setupAutomations() {
-  (loadAutomations ??= mountAutomations())();
+  (settingsAutomations ??= mountAutomations()).load();
+}
+
+export function openAutomation(dialog: HTMLDialogElement, agent: AutomationAgent, opener: HTMLButtonElement) {
+  (chatAutomation ??= mountChatAutomation(dialog))(agent, opener);
 }
 
 function scheduleFields(cron?: string) {
@@ -39,6 +45,212 @@ function setStatus(element: HTMLElement, message = '', error = false) {
   element.textContent = message;
 }
 
+async function automationRequest(body?: AutomationRequest) {
+  const response = await fetch(endpoint, body && {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const result: AutomationList | { error: string } = await response.json();
+  if ('error' in result) throw new Error(result.error);
+  if (!response.ok) throw new Error(body ? 'Could not update automation' : 'Could not load automations');
+  return result;
+}
+
+function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: AutomationList) => void, cancel: () => void) {
+  const cronHelp = `${headingId}-cron-format`;
+  form.innerHTML = `
+    <fieldset class="automation-fields">
+      <h3 id="${headingId}"></h3>
+      <div class="automation-grid">
+        <label>Name<input name="name" required maxlength="80"></label>
+        <label>Agent<select name="agent" required></select></label>
+      </div>
+      <label>Prompt<textarea name="prompt" required maxlength="16000" rows="6"></textarea></label>
+      <div class="automation-grid">
+        <label>Trigger<select name="trigger"><option value="schedule">Schedule</option><option value="webhook">Webhook</option></select></label>
+        <label class="choice"><input type="checkbox" name="enabled" checked>Enabled</label>
+      </div>
+      <div class="automation-grid" data-schedule>
+        <label>Repeat<select name="preset"><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="custom">Custom cron</option></select></label>
+        <label>Time zone<select name="timezone"></select></label>
+        <label>Time<input type="time" name="time"></label>
+        <div data-weekly><label>Day<select name="day"></select></label></div>
+        <label data-cron>Cron expression<input name="cron" maxlength="256" placeholder="0 9 * * 1-5" aria-describedby="${cronHelp}" spellcheck="false" autocapitalize="none"></label>
+        <p class="save-status automation-cron-format" id="${cronHelp}">Minute, hour, day of month, month, day of week (0 = Sunday)</p>
+      </div>
+      <p class="save-status" data-hook-note>Save to get the webhook URL and secret</p>
+      <div class="automation-run-fields"></div>
+      <p class="save-status" data-form-status role="status"></p>
+      <div class="save-actions">
+        <button type="submit">Save automation</button>
+        <button type="button" class="secondary" data-cancel>Cancel</button>
+      </div>
+    </fieldset>`;
+  const get = <T extends HTMLElement = HTMLElement>(selector: string) => form.querySelector<T>(selector)!;
+  const fields = get<HTMLFieldSetElement>('fieldset');
+  const name = get<HTMLInputElement>('[name="name"]');
+  const agent = get<HTMLSelectElement>('[name="agent"]');
+  const prompt = get<HTMLTextAreaElement>('[name="prompt"]');
+  const enabled = get<HTMLInputElement>('[name="enabled"]');
+  const trigger = get<HTMLSelectElement>('[name="trigger"]');
+  const preset = get<HTMLSelectElement>('[name="preset"]');
+  const timezone = get<HTMLSelectElement>('[name="timezone"]');
+  const time = get<HTMLInputElement>('[name="time"]');
+  const day = get<HTMLSelectElement>('[name="day"]');
+  const cron = get<HTMLInputElement>('[name="cron"]');
+  const run = get('.automation-run-fields');
+  const status = get('[data-form-status]');
+  const selects = [agent, trigger, preset, timezone, day];
+  let editing: Automation | undefined;
+  let readRun: ReturnType<typeof runFields>;
+
+  day.replaceChildren(...days.map((label, index) => new Option(label, String(index))));
+  for (const select of selects) enhanceSelect(select);
+
+  function updateTrigger() {
+    const scheduled = trigger.value === 'schedule';
+    const custom = scheduled && preset.value === 'custom';
+    get('[data-schedule]').hidden = !scheduled;
+    time.closest('label')!.hidden = !(time.required = scheduled && !custom);
+    get('[data-weekly]').hidden = !scheduled || preset.value !== 'weekly';
+    get('[data-cron]').hidden = get('.automation-cron-format').hidden = !(cron.required = custom);
+    get('[data-hook-note]').hidden = scheduled || editing?.trigger === 'webhook';
+  }
+
+  function cronExpression() {
+    if (preset.value === 'custom') {
+      const fields = cron.value.trim().split(/\s+/);
+      if (fields.length !== 5 || !fields.every(field => field.split(',').every(part => cronPart.test(part)))) {
+        throw new Error('Enter a five-field numeric cron expression');
+      }
+      return fields.join(' ');
+    }
+    const [hour, minute] = time.value.split(':').map(Number);
+    return `${minute} ${hour} * * ${preset.value === 'daily' ? '*' : preset.value === 'weekdays' ? '1-5' : day.value}`;
+  }
+
+  function open(agents: AutomationAgent[], automation?: Automation, lockAgent = false) {
+    editing = automation;
+    const schedule = scheduleFields(automation?.cron);
+    const zone = automation?.timezone ?? browserZone;
+    const chooseAgent = new Option('Select an agent', '');
+    chooseAgent.hidden = true;
+    chooseAgent.disabled = true;
+    agent.replaceChildren(chooseAgent, ...agents.map(({ id, name }) => new Option(name, id)));
+    agent.value = automation?.agent ?? (agents.length === 1 ? agents[0].id : '');
+    if (agent.selectedIndex < 0) agent.value = '';
+    agent.disabled = lockAgent;
+    timezone.replaceChildren(...(zones.includes(zone) ? zones : [zone, ...zones]).map(value => new Option(value, value)));
+    timezone.value = zone;
+    name.value = automation?.name ?? '';
+    prompt.value = automation?.prompt ?? '';
+    trigger.value = automation?.trigger ?? 'schedule';
+    enabled.checked = automation?.enabled ?? true;
+    preset.value = schedule.preset;
+    time.value = schedule.time;
+    day.value = schedule.day;
+    cron.value = automation?.cron ?? '';
+    run.replaceChildren();
+    readRun = runFields(run, automation?.options);
+    run.querySelectorAll('select').forEach(enhanceSelect);
+    get('h3').textContent = automation ? 'Edit automation' : 'New automation';
+    setStatus(status);
+    form.hidden = false;
+    updateTrigger();
+    for (const select of selects) refreshSelect(select);
+  }
+
+  trigger.addEventListener('change', updateTrigger);
+  preset.addEventListener('change', updateTrigger);
+  get('[data-cancel]').addEventListener('click', cancel);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (fields.disabled) return;
+    try {
+      if (!name.value.trim() || !prompt.value.trim()) throw new Error('Enter a name and prompt');
+      const schedule = trigger.value === 'schedule';
+      const body: AutomationRequest = {
+        action: 'save',
+        automation: {
+          id: editing?.id,
+          name: name.value.trim(),
+          agent: agent.value,
+          prompt: prompt.value,
+          enabled: enabled.checked,
+          trigger: schedule ? 'schedule' : 'webhook',
+          ...(schedule ? { cron: cronExpression(), timezone: timezone.value } : {}),
+          options: readRun(),
+        },
+      };
+      fields.disabled = true;
+      setStatus(status, 'Updating automation…');
+      saved(await automationRequest(body));
+    } catch (error) {
+      setStatus(status, (error as Error).message, true);
+    } finally {
+      fields.disabled = false;
+    }
+  });
+
+  return { open, focus: () => name.focus(), saving: () => fields.disabled };
+}
+
+function mountReceipt(receipt: HTMLElement, headingId: string, dismiss: () => void) {
+  receipt.setAttribute('aria-labelledby', headingId);
+  receipt.innerHTML = `
+    <h3 id="${headingId}" tabindex="-1">Webhook secret</h3>
+    <p>Copy the secret now. It is shown only once</p>
+    <div class="key-value"><code aria-label="Webhook URL" data-url></code><button type="button" class="secondary">Copy URL</button></div>
+    <div class="key-value"><code aria-label="Webhook secret" data-secret></code><button type="button" class="secondary">Copy secret</button></div>
+    <button type="button" class="secondary">Done</button>`;
+  const url = receipt.querySelector('[data-url]')!;
+  const secret = receipt.querySelector('[data-secret]')!;
+  const [copyURL, copySecret, done] = receipt.querySelectorAll('button');
+  setupCopy(copyURL, () => url.textContent);
+  setupCopy(copySecret, () => secret.textContent);
+  done.addEventListener('click', dismiss);
+  return {
+    clear() {
+      receipt.hidden = true;
+      url.textContent = secret.textContent = '';
+    },
+    show(id: string, value: string) {
+      url.textContent = hookURL(id);
+      secret.textContent = value;
+      receipt.hidden = false;
+      receipt.querySelector('h3')!.focus();
+    },
+  };
+}
+
+function mountChatAutomation(dialog: HTMLDialogElement) {
+  const form = dialog.querySelector('form')!;
+  const title = 'chat-automation-title';
+  const secret = 'chat-automation-secret';
+  const editor = mountEditor(form, title, result => {
+    settingsAutomations?.renderList(result);
+    if (!dialog.open) return;
+    if (!result.id || !result.secret) return dialog.close();
+    form.hidden = true;
+    dialog.setAttribute('aria-labelledby', secret);
+    receipt.show(result.id, result.secret);
+  }, () => dialog.close());
+  const receipt = mountReceipt(dialog.querySelector('.automation-receipt')!, secret, () => dialog.close());
+  dialog.addEventListener('cancel', event => { if (editor.saving()) event.preventDefault(); });
+  dialog.addEventListener('close', () => { if (!dialog.open) receipt.clear(); });
+  return (agent: AutomationAgent, opener: HTMLButtonElement) => {
+    if (dialog.open || editor.saving()) return;
+    receipt.clear();
+    editor.open([agent], undefined, true);
+    dialog.setAttribute('aria-labelledby', title);
+    dialog.scrollTop = 0;
+    opener.focus({ preventScroll: true });
+    dialog.showModal();
+    editor.focus();
+  };
+}
+
 function mountAutomations() {
   const mount = document.querySelector<HTMLElement>('#automations')!;
   mount.setAttribute('aria-labelledby', 'automations-title');
@@ -49,42 +261,10 @@ function mountAutomations() {
     </header>
     <p class="save-status" data-status role="status"></p>
     <button class="secondary automation-retry" type="button" hidden>Reload automations</button>
-    <section class="settings-card automation-receipt" aria-labelledby="automation-secret-title" hidden>
-      <h3 id="automation-secret-title" tabindex="-1">Webhook secret</h3>
-      <p>Copy the secret now. It is shown only once</p>
-      <div class="key-value"><code aria-label="Webhook URL" data-url></code><button type="button" class="secondary">Copy URL</button></div>
-      <div class="key-value"><code aria-label="Webhook secret" data-secret></code><button type="button" class="secondary">Copy secret</button></div>
-      <button type="button" class="secondary" data-dismiss>Done</button>
-    </section>
+    <section class="settings-card automation-receipt" hidden></section>
     <p class="save-status" data-empty hidden></p>
+    <form class="settings-card automation-editor" method="post" hidden></form>
     <fieldset class="automation-controls">
-      <form class="settings-card" method="post" hidden>
-        <h3></h3>
-        <div class="automation-grid">
-          <label>Name<input name="name" required maxlength="80"></label>
-          <label>Agent<select name="agent" required></select></label>
-        </div>
-        <label>Prompt<textarea name="prompt" required maxlength="16000" rows="6"></textarea></label>
-        <div class="automation-grid">
-          <label>Trigger<select name="trigger"><option value="schedule">Schedule</option><option value="webhook">Webhook</option></select></label>
-          <label class="choice"><input type="checkbox" name="enabled" checked>Enabled</label>
-        </div>
-        <div class="automation-grid" data-schedule>
-          <label>Repeat<select name="preset"><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="custom">Custom cron</option></select></label>
-          <label>Time zone<select name="timezone"></select></label>
-          <label>Time<input type="time" name="time"></label>
-          <div data-weekly><label>Day<select name="day"></select></label></div>
-          <label data-cron>Cron expression<input name="cron" maxlength="256" placeholder="0 9 * * 1-5" aria-describedby="automation-cron-format" spellcheck="false" autocapitalize="none"></label>
-          <p class="save-status" id="automation-cron-format">Minute, hour, day of month, month, day of week (0 = Sunday)</p>
-        </div>
-        <p class="save-status" data-hook-note>Save to get the webhook URL and secret</p>
-        <div class="automation-run-fields"></div>
-        <p class="save-status" data-form-status role="status"></p>
-        <div class="save-actions">
-          <button type="submit">Save automation</button>
-          <button type="button" class="secondary" data-cancel>Cancel</button>
-        </div>
-      </form>
       <ul class="settings-list automation-list" aria-label="Automations" hidden></ul>
       <details class="settings-card automation-help" hidden>
         <summary>Webhook setup</summary>
@@ -113,40 +293,29 @@ function mountAutomations() {
   const newButton = get<HTMLButtonElement>('[data-new]');
   const status = get('[data-status]');
   const retry = get<HTMLButtonElement>('.automation-retry');
-  const receipt = get('.automation-receipt');
-  const receiptURL = get('[data-url]');
-  const receiptSecret = get('[data-secret]');
-  const dismiss = get<HTMLButtonElement>('[data-dismiss]');
   const empty = get('[data-empty]');
   const controls = get<HTMLFieldSetElement>('.automation-controls');
   const form = get<HTMLFormElement>('form');
-  const formStatus = get('[data-form-status]');
   const list = get<HTMLUListElement>('.automation-list');
   const help = get<HTMLDetailsElement>('.automation-help');
   const template = get<HTMLTemplateElement>('template');
-  const name = get<HTMLInputElement>('[name="name"]');
-  const agent = get<HTMLSelectElement>('[name="agent"]');
-  const prompt = get<HTMLTextAreaElement>('[name="prompt"]');
-  const enabled = get<HTMLInputElement>('[name="enabled"]');
-  const trigger = get<HTMLSelectElement>('[name="trigger"]');
-  const preset = get<HTMLSelectElement>('[name="preset"]');
-  const timezone = get<HTMLSelectElement>('[name="timezone"]');
-  const time = get<HTMLInputElement>('[name="time"]');
-  const day = get<HTMLSelectElement>('[name="day"]');
-  const cron = get<HTMLInputElement>('[name="cron"]');
-  const run = get('.automation-run-fields');
-  const selects = [agent, trigger, preset, timezone, day];
-  let agents: AutomationList['agents'] = [];
+  let agents: AutomationAgent[] = [];
   let loaded = false;
   let hasWebhooks = false;
-  let editing: Automation | undefined;
   let opener: HTMLButtonElement;
-  let readRun: ReturnType<typeof runFields>;
-
-  day.replaceChildren(...days.map((label, index) => new Option(label, String(index))));
-  for (const select of selects) enhanceSelect(select);
-  setupCopy(receipt.querySelector('button')!, () => receiptURL.textContent);
-  setupCopy(receipt.querySelectorAll('button')[1], () => receiptSecret.textContent);
+  const editor = mountEditor(form, 'automation-editor-title', result => {
+    form.hidden = true;
+    finish(result, 'Automation saved', true);
+  }, () => {
+    form.hidden = true;
+    updateView();
+    (opener.isConnected ? opener : newButton).focus();
+  });
+  const receipt = mountReceipt(get('.automation-receipt'), 'automation-secret-title', () => {
+    receipt.clear();
+    if (form.hidden) newButton.focus();
+    else editor.focus();
+  });
 
   function updateView() {
     newButton.hidden = !form.hidden || !loaded || !agents.length;
@@ -156,65 +325,12 @@ function mountAutomations() {
     help.hidden = !form.hidden || !loaded || !hasWebhooks;
   }
 
-  function updateTrigger() {
-    const scheduled = trigger.value === 'schedule';
-    const custom = scheduled && preset.value === 'custom';
-    get('[data-schedule]').hidden = !scheduled;
-    time.closest('label')!.hidden = !(time.required = scheduled && !custom);
-    get('[data-weekly]').hidden = !scheduled || preset.value !== 'weekly';
-    get('[data-cron]').hidden = get('#automation-cron-format').hidden = !(cron.required = custom);
-    get('[data-hook-note]').hidden = scheduled || editing?.trigger === 'webhook';
-  }
-
-  function cronExpression() {
-    if (preset.value === 'custom') {
-      const fields = cron.value.trim().split(/\s+/);
-      if (fields.length !== 5 || !fields.every(field => field.split(',').every(part => cronPart.test(part)))) {
-        throw new Error('Enter a five-field numeric cron expression');
-      }
-      return fields.join(' ');
-    }
-    const [hour, minute] = time.value.split(':').map(Number);
-    return `${minute} ${hour} * * ${preset.value === 'daily' ? '*' : preset.value === 'weekdays' ? '1-5' : day.value}`;
-  }
-
   function openEditor(button: HTMLButtonElement, automation?: Automation) {
     opener = button;
-    editing = automation;
-    const schedule = scheduleFields(automation?.cron);
-    const zone = automation?.timezone ?? browserZone;
-    const chooseAgent = new Option('Select an agent', '');
-    chooseAgent.hidden = true;
-    chooseAgent.disabled = true;
-    agent.replaceChildren(chooseAgent, ...agents.map(({ id, name }) => new Option(name, id)));
-    agent.value = automation?.agent ?? (agents.length === 1 ? agents[0].id : '');
-    if (agent.selectedIndex < 0) agent.value = '';
-    timezone.replaceChildren(...(zones.includes(zone) ? zones : [zone, ...zones]).map(value => new Option(value, value)));
-    timezone.value = zone;
-    name.value = automation?.name ?? '';
-    prompt.value = automation?.prompt ?? '';
-    trigger.value = automation?.trigger ?? 'schedule';
-    enabled.checked = automation?.enabled ?? true;
-    preset.value = schedule.preset;
-    time.value = schedule.time;
-    day.value = schedule.day;
-    cron.value = automation?.cron ?? '';
-    run.replaceChildren();
-    readRun = runFields(run, automation?.options);
-    run.querySelectorAll('select').forEach(enhanceSelect);
-    form.querySelector('h3')!.textContent = automation ? 'Edit automation' : 'New automation';
-    setStatus(formStatus);
+    editor.open(agents, automation);
     setStatus(status);
-    form.hidden = false;
-    updateTrigger();
     updateView();
-    for (const select of selects) refreshSelect(select);
-    name.focus();
-  }
-
-  function clearReceipt() {
-    receipt.hidden = true;
-    receiptURL.textContent = receiptSecret.textContent = '';
+    editor.focus();
   }
 
   function row(info: AutomationInfo) {
@@ -264,39 +380,32 @@ function mountAutomations() {
     return fragment;
   }
 
+  function renderList(result: AutomationList) {
+    agents = result.agents;
+    hasWebhooks = result.automations.some(automation => automation.trigger === 'webhook');
+    list.replaceChildren(...result.automations.map(row));
+    loaded = true;
+    retry.hidden = true;
+    updateView();
+  }
+
+  function finish(result: AutomationList, success: string, fromEditor = false) {
+    renderList(result);
+    setStatus(status, success);
+    if (mount.closest('[hidden]')) return;
+    if (result.id && result.secret) receipt.show(result.id, result.secret);
+    else if (fromEditor) newButton.focus();
+  }
+
   async function request(body?: AutomationRequest, success = '') {
     if (controls.disabled) return;
-    const fromEditor = !form.hidden;
-    const feedback = fromEditor ? formStatus : status;
     controls.disabled = newButton.disabled = true;
     retry.hidden = true;
-    setStatus(feedback, body ? 'Updating automation…' : 'Loading automations…');
+    setStatus(status, body ? 'Updating automation…' : 'Loading automations…');
     try {
-      const response = await fetch(endpoint, body && {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const result: AutomationList | { error: string } = await response.json();
-      if ('error' in result) throw new Error(result.error);
-      if (!response.ok) throw new Error(body ? 'Could not update automation' : 'Could not load automations');
-      agents = result.agents;
-      hasWebhooks = result.automations.some(automation => automation.trigger === 'webhook');
-      list.replaceChildren(...result.automations.map(row));
-      loaded = form.hidden = true;
-      updateView();
-      setStatus(status, success);
-      if (result.id && result.secret && !mount.closest('[hidden]')) {
-        receiptURL.textContent = hookURL(result.id);
-        receiptSecret.textContent = result.secret;
-        receipt.hidden = false;
-        receipt.querySelector('h3')!.focus();
-      } else if (fromEditor) {
-        newButton.disabled = false;
-        newButton.focus();
-      }
+      finish(await automationRequest(body), success);
     } catch (error) {
-      setStatus(feedback, (error as Error).message, true);
+      setStatus(status, (error as Error).message, true);
       if (!body) {
         loaded = false;
         retry.hidden = false;
@@ -307,46 +416,13 @@ function mountAutomations() {
     }
   }
 
-  trigger.addEventListener('change', updateTrigger);
-  preset.addEventListener('change', updateTrigger);
   newButton.addEventListener('click', () => openEditor(newButton));
-  get('[data-cancel]').addEventListener('click', () => {
-    form.hidden = true;
-    updateView();
-    opener.focus();
-  });
-  dismiss.addEventListener('click', () => {
-    clearReceipt();
-    (form.hidden ? newButton : name).focus();
-  });
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    try {
-      if (!name.value.trim() || !prompt.value.trim()) throw new Error('Enter a name and prompt');
-      const schedule = trigger.value === 'schedule';
-      void request({
-        action: 'save',
-        automation: {
-          id: editing?.id,
-          name: name.value.trim(),
-          agent: agent.value,
-          prompt: prompt.value,
-          enabled: enabled.checked,
-          trigger: schedule ? 'schedule' : 'webhook',
-          ...(schedule ? { cron: cronExpression(), timezone: timezone.value } : {}),
-          options: readRun(),
-        },
-      }, 'Automation saved');
-    } catch (error) {
-      setStatus(formStatus, (error as Error).message, true);
-    }
-  });
   retry.addEventListener('click', () => void request());
-  return () => {
-    clearReceipt();
-    if (controls.disabled) return;
-    form.hidden = true;
-    updateView();
-    void request();
+  return {
+    renderList,
+    load() {
+      receipt.clear();
+      if (form.hidden) void request();
+    },
   };
 }
