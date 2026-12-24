@@ -113,6 +113,9 @@ if [[ $action == upgrade ]]; then
   maintain_chromium upgrade >&2
   failure_stage=tools
   PATH="$node_bin:$PATH" install_shared_tools "$base" >&2
+  if [[ -x /usr/local/bin/bubbleterm ]] && grep -Iq bubbleterm-relay /usr/local/bin/bubbleterm; then
+    install -m 755 "$base/bubbleterm" /usr/local/bin/bubbleterm
+  fi
 fi
 failure_stage=apply-runner
 apply_update >&2

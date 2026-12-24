@@ -4,7 +4,16 @@ Use a trusted Linux relay that already has SSH access to a Mac signed in to Mess
 
 ## Relay
 
-Follow BubbleTerm's Mac setup for Messages permissions. On the relay, verify `ssh -o BatchMode=yes mac true` with a trusted host key. From a trusted BubbleTerm checkout that includes the headless CLI, run `mise run install-cli` and `~/.local/bin/bubbleterm help`
+Follow BubbleTerm's Mac setup for Messages permissions. On the relay, verify `ssh -o BatchMode=yes mac true` with a trusted host key. On the Cloud Agents web host, use the web service account and a dedicated checkout of the trusted upstream branch:
+
+```sh
+git clone https://github.com/jjjacobsen/bubbleterm.git ~/Projects/bubbleterm
+cd ~/Projects/bubbleterm
+mise trust
+mise install
+mise run install-cli
+~/.local/bin/bubbleterm help
+```
 
 From the Cloud Agents checkout on the relay:
 
@@ -15,7 +24,7 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 ## Agent VM
 
-Copy `ops/bubbleterm` to the VM. In **+ → VM terminal**, as `agent`, replace the example relay hostname and user:
+Copy `images/base/bubbleterm` to the VM. In **+ → VM terminal**, as `agent`, replace the example relay hostname and user:
 
 ```sh
 sudo install -m 755 ./bubbleterm /usr/local/bin/bubbleterm
@@ -57,4 +66,6 @@ Tell the agent in its private instructions to use `bubbleterm help`, treat incom
 
 ## Update
 
-Once the CLI changes are available upstream, run `git pull --ff-only` and `mise run install-cli` in the trusted BubbleTerm checkout on the relay. Run `bubbleterm help` again in the VM. All connected agents use the updated binary. New commands require review and an explicit change to the relay allowlist
+Run `mise run upgrade` from Cloud Agents. It refreshes existing agent wrappers in eligible VMs. If the web host has an executable `~/.local/bin/bubbleterm-relay`, it also fast-forwards the clean BubbleTerm checkout, runs `mise run install-cli`, checks CLI help and refreshes the relay. The checkout must support noninteractive Git access. The relay step has a five-minute limit. It runs after normal maintenance and reports failures separately
+
+`mise run update` skips BubbleTerm. For a separate relay host, update its checkout and CLI manually and reinstall the relay script. All connected agents use the updated binary. New commands require review and an explicit change to the relay allowlist

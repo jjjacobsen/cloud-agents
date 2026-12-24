@@ -76,5 +76,31 @@ function deploy() {
     }
   }
 }
+
+function upgradeBubbleTerm() {
+  run(web, `
+    set -euo pipefail
+    relay="$HOME/.local/bin/bubbleterm-relay"
+    if [[ ! -f $relay || ! -x $relay ]]; then exit 0; fi
+    export PATH="$HOME/.local/bin:$PATH"
+    if ! timeout -k 5s 5m bash -euc ${quote(`
+      cd "$HOME/Projects/bubbleterm"
+      [[ -e .git ]] || { echo 'Expected a Git checkout at ~/Projects/bubbleterm' >&2; exit 1; }
+      [[ -z $(git status --porcelain) ]] || { echo 'BubbleTerm checkout has local changes' >&2; exit 1; }
+      GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_SSH_COMMAND='ssh -o BatchMode=yes' \\
+        git -c credential.interactive=false pull --ff-only --no-rebase
+      export MISE_TRUSTED_CONFIG_PATHS="$PWD"
+      mise run install-cli
+      "$HOME/.local/bin/bubbleterm" help >/dev/null
+      install -m 700 -- "$HOME/.local/share/cloud-agents-client/current/ops/bubbleterm-relay" "$1"
+    `)} -- "$relay" </dev/null; then
+      echo 'BubbleTerm relay upgrade failed or timed out. Cloud Agents upgrade finished.' >&2
+      exit 1
+    fi
+    echo 'BubbleTerm: CLI and relay updated'
+  `, []);
+}
+
 deploy();
 operator(action);
+if (action === 'upgrade') upgradeBubbleTerm();

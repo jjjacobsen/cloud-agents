@@ -8,6 +8,7 @@ if [[ ! $request =~ ^[A-Za-z0-9+/]+=*$ || ${#request} -gt 32768 ]]; then
   echo 'Invalid BubbleTerm request' >&2
   exit 2
 fi
+printf %s "$request" | base64 -d >/dev/null || exit 2
 mapfile -d '' -t args < <(printf %s "$request" | base64 -d)
 case "$mode:${args[0]:-}" in
   *:help|*: ) args=(help) ;;
@@ -15,4 +16,4 @@ case "$mode:${args[0]:-}" in
   send:chats|send:unread|send:history|send:search|send:send) ;;
   *) echo 'BubbleTerm operation not permitted' >&2; exit 2 ;;
 esac
-exec "$HOME/.local/bin/bubbleterm" -host mac "${args[@]}"
+exec "$HOME/.local/bin/bubbleterm" "${args[@]}"
