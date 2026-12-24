@@ -11,7 +11,8 @@ import { transfer } from './backups.ts';
 import { openViewer, revokeViewers, viewerResponse } from './viewers.ts';
 import { androidHost, registerHost, machine, managing } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
-import type { Agent, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
+import type { Agent, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
@@ -42,6 +43,8 @@ const files = new Map([
   ['/runs.ts', ['text/javascript', stripTypeScriptTypes(asset('runs.ts'))]],
   ['/runs.css', ['text/css', asset('runs.css')]],
   ['/scroll.ts', ['text/javascript', stripTypeScriptTypes(asset('scroll.ts'))]],
+  ['/mcp.css', ['text/css', asset('mcp.css')]],
+  ['/mcp.ts', ['text/javascript', stripTypeScriptTypes(asset('mcp.ts'))]],
   ['/skills.css', ['text/css', asset('skills.css')]],
   ['/skills.ts', ['text/javascript', stripTypeScriptTypes(asset('skills.ts'))]],
   ['/environment.css', ['text/css', asset('environment.css')]],
@@ -67,9 +70,17 @@ const files = new Map([
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
 const interactiveSockets = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload: 64 * 1024 });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
-type Registration = { modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
+type Registration = { supportsThreads?: boolean; modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
 const agents = new Map<string, Registration>();
-const clients = new Map<WebSocket, { device: Device; agent?: string }>();
+const clients = new Map<WebSocket, { device: Device; agent?: string; thread?: string }>();
+
+function watchThreads(id: string) {
+  const entry = agents.get(id);
+  if (!entry?.supportsThreads || entry.runner?.readyState !== WebSocket.OPEN) return;
+  const ids = new Set<string>();
+  for (const client of clients.values()) if (client.agent === id && client.thread) ids.add(client.thread);
+  entry.runner.send(JSON.stringify({ type: 'watchThreads', ids: [...ids] }));
+}
 
 // Typing is per live connection. Never send drafts or presence to a runner.
 const typing = new Map<WebSocket, NodeJS.Timeout>();
@@ -78,7 +89,7 @@ function showTyping(peer: WebSocket, agent: string, device: Device) {
   const others = new Map<string, string>();
   for (const socket of typing.keys()) {
     const client = clients.get(socket);
-    if (client?.agent === agent && client.device.id !== device.id) others.set(client.device.id, client.device.name);
+    if (client?.agent === agent && client.thread === clients.get(peer)?.thread && client.device.id !== device.id) others.set(client.device.id, client.device.name);
   }
   peer.send(JSON.stringify({ type: 'typing', names: [...others.values()] }));
 }
@@ -226,8 +237,9 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-type Request = { type: 'history'; before: number; tools?: number } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
-type Result = HistoryPage | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
+type Request = { type: 'history'; before: number; tools?: number; thread?: string }
+  | { type: 'threads'; automation: string } | { type: 'mcp'; request: McpRequest } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
+type Result = HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
 const requests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: Result) => void }>();
 
 function machineRequest(id: string, command?: Record<string, unknown>) {
@@ -254,6 +266,8 @@ function removeMachine(id: string) {
   publishAgents();
 }
 
+function requestRunner(agent: string, payload: Extract<Request, { type: 'threads' }>): Promise<{ threads: AutomationThread[] } | { error: string }>;
+function requestRunner(agent: string, payload: Extract<Request, { type: 'mcp' }>): Promise<McpResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'history' }>): Promise<HistoryPage | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'skills' }>): Promise<SkillResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'workspace' }>): Promise<WorkspaceResult>;
@@ -326,7 +340,7 @@ startHandoffs(id => agents.get(id)?.info.name, (agent, job) => {
 
 startAutomations((agent, job) => {
   const entry = agents.get(agent);
-  if (!entry || entry.runner?.readyState !== WebSocket.OPEN || !['idle', 'finished'].includes(entry.info.status)
+  if (!entry || job.fresh && !entry.supportsThreads || entry.runner?.readyState !== WebSocket.OPEN || !['idle', 'finished'].includes(entry.info.status)
       || entry.queued || entry.submitting.size || managing(agent) || entry.modelRequired) return false;
   entry.submitting.add(job.id);
   entry.runner.send(JSON.stringify({ type: 'submit', ...job }));
@@ -339,7 +353,9 @@ for (const port of [4310, 4312]) {
   if (port === 4310) http.requestTimeout = 24 * 60 * 60_000;
   http.on('upgrade', (req, socket, head) => {
     const list = req.url === '/agents';
-    const [, route, id] = req.url?.match(/^\/(runner|host|live|authorize|terminal|viewer\/browser|viewer\/device)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
+    const liveThread = req.url?.match(/^\/live\/([a-z0-9-]{1,32})\?thread=([a-f0-9-]{36})$/);
+    const thread = liveThread?.[2];
+    const [, route, id] = (liveThread ? '/live/' + liveThread[1] : req.url)?.match(/^\/(runner|host|live|authorize|terminal|viewer\/browser|viewer\/device)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
     const viewer = route === 'viewer/browser' || route === 'viewer/device';
     const browser = (list || route === 'live' || route === 'authorize' || route === 'terminal' || viewer) && sameOrigin(req);
     const runner = port === 4310 && route === 'runner' && !req.headers.origin && !agents.get(id)?.runner;
@@ -364,11 +380,16 @@ for (const port of [4310, 4312]) {
       }
       if (route === 'terminal') return openTerminal(peer, id, device);
       if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);
-      clients.set(peer, { device, agent: route === 'authorize' ? '/authorize' : id });
-      peer.on('close', () => clients.delete(peer));
+      clients.set(peer, { device, agent: route === 'authorize' ? '/authorize' : id, thread });
+      peer.on('close', () => {
+        clients.delete(peer);
+        if (thread) watchThreads(id);
+      });
       if (route === 'authorize') return authorize(peer, agents.get(id)?.runner);
       if (list) return sendDirectory(peer, device);
-      peer.send(agents.get(id)?.latest ?? offline);
+      if (!thread) peer.send(agents.get(id)?.latest ?? offline);
+      else if (agents.get(id)?.supportsThreads) watchThreads(id);
+      else peer.send(offline);
       if (typing.size) showTyping(peer, id, device);
       peer.on('close', () => setTyping(peer, id, false));
       peer.on('message', data => {
@@ -389,6 +410,7 @@ for (const port of [4310, 4312]) {
         }
         if (request?.type !== 'submit') return peer.close(1008);
         setTyping(peer, id, false);
+        if (thread && !agents.get(id)?.supportsThreads) return peer.send(offline);
         if (managing(id)) {
           return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'VM operation in progress' }));
         }
@@ -408,13 +430,13 @@ for (const port of [4310, 4312]) {
           let handoff;
           if (request.recipient !== undefined) {
             const recipient = agents.get(request.recipient);
-            if (!recipient || !authorizeHandoff(id, request.id, recipient.info.id, device.id)) {
+            if (thread || !recipient || !authorizeHandoff(id, request.id, recipient.info.id, device.id)) {
               return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Handoff access denied' }));
             }
             handoff = { name: recipient.info.name, step: 0 };
           }
           entry.submitting.add(request.id);
-          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options, handoff }));
+          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options, handoff, thread }));
         }
       });
     });
@@ -433,9 +455,10 @@ function register(peer: WebSocket, id: string) {
   entry.config = undefined;
   syncSettings();
 
-  function broadcast(message: string) {
+  function broadcast(message: string, thread?: string | null) {
     for (const [client, target] of clients) {
-      if (target.agent === id && client.readyState === WebSocket.OPEN) client.send(message);
+      if (target.agent !== id || client.readyState !== WebSocket.OPEN) continue;
+      if (thread === undefined || (target.thread ?? null) === thread) client.send(message);
     }
   }
   function setStatus(status: Agent['status'], finishedRunId?: string) {
@@ -457,7 +480,7 @@ function register(peer: WebSocket, id: string) {
       }
       return;
     }
-    if (parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
+    if (parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
       const pending = requests.get(parsed.id);
       if (pending?.runner === peer) pending.finish(parsed.type === 'image' ? { picture: parsed.picture } : parsed.result);
       return;
@@ -499,7 +522,13 @@ function register(peer: WebSocket, id: string) {
       }
       automationReply(parsed.id, parsed.type === 'error' ? parsed.message : undefined);
     }
+    if (parsed.type === 'threadError') return broadcast(message, parsed.thread);
     if (parsed.type === 'view') {
+      if (parsed.thread) return broadcast(message, parsed.thread);
+      if (parsed.supportsThreads && !entry.supportsThreads) {
+        entry.supportsThreads = true;
+        watchThreads(id);
+      }
       entry.modelRequired = parsed.view.modelRequired;
       entry.queued = parsed.view.queue.length > 0;
       if (job && job.status !== 'ready') {
@@ -508,9 +537,11 @@ function register(peer: WebSocket, id: string) {
       }
       const receipt = parsed.view.messages.findLast(row => row.run?.ended)?.run;
       entry.latest = message;
-      setStatus(parsed.view.status, parsed.view.status === 'finished' && receipt?.status === 'finished' ? receipt.id : undefined);
+      const finished = parsed.view.finishedRunId === undefined
+        ? receipt?.status === 'finished' ? receipt.id : undefined : parsed.view.finishedRunId;
+      setStatus(parsed.view.status, parsed.view.status === 'finished' && finished ? finished : undefined);
     }
-    broadcast(message);
+    broadcast(message, parsed.type === 'view' ? null : undefined);
   });
   peer.on('close', () => {
     for (const pending of requests.values()) {
@@ -526,6 +557,7 @@ function register(peer: WebSocket, id: string) {
     entry.queued = false;
     entry.submitting.clear();
     entry.runner = undefined;
+    entry.supportsThreads = false;
     entry.latest = offline;
     setStatus('offline');
     broadcast(offline);

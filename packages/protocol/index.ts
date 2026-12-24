@@ -2,16 +2,22 @@ import type { ViewerRequest, ViewerResponse } from './viewer.ts';
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
 import type { RunOptions, RunStats } from './runs.ts';
+import type { McpRequest, McpResult } from './mcp.ts';
 import type { SkillRequest, SkillResult } from './skills.ts';
 
 export type HistoryPage = { messages: View['messages']; firstEntry?: number; hasEarlier: boolean };
 
+export type ThreadSpec = { automation: string; name: string };
+export type AutomationThread = ThreadSpec & { id: string; started: number; status: RunStats['status'] };
 export type View = {
+  thread?: AutomationThread;
+  finishedRunId?: string | null;
+  threadUpdates?: { thread: AutomationThread; run?: RunStats }[];
   run?: RunStats;
   firstEntry?: number;
   hasEarlier?: boolean;
   status: 'idle' | 'running' | 'finished' | 'error';
-  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; author?: string; images?: ImageRef[]; activity?: WorkerActivity; groupable?: boolean; toolGroup?: { count: number; failed: number; lastEntry: number }; bash?: { command: string; label: string }; truncated?: boolean }[];
+  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; thread?: AutomationThread; author?: string; images?: ImageRef[]; activity?: WorkerActivity; groupable?: boolean; toolGroup?: { count: number; failed: number; lastEntry: number }; bash?: { command: string; label: string }; truncated?: boolean }[];
   queue: string[];
   queueIds?: (string | null)[];
   compacting?: boolean;
@@ -94,12 +100,15 @@ export type TerminalEvent =
   | { type: 'ready' }
   | { type: 'output'; data: string }
   | { type: 'exit'; error?: string };
-export type RunnerMessage = (ClientMessage & { handoff?: Handoff })
+export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec })
+  | { type: 'watchThreads'; ids: string[] }
+  | { type: 'threads'; id: string; automation: string }
   | ViewerRequest
   | TerminalRequest
   | { type: 'control'; id: string; action: RunAction }
   | { type: 'handoffResult'; id: string; error?: string }
-  | { type: 'history'; id: string; before: number; tools?: number }
+  | { type: 'history'; id: string; before: number; tools?: number; thread?: string }
+  | { type: 'mcp'; id: string; request: McpRequest }
   | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
   | { type: 'environment'; id: string; request: EnvironmentRequest }
@@ -115,13 +124,16 @@ export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'completion'; id: string }
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
+  | { type: 'mcp'; id: string; result: McpResult }
   | { type: 'skills'; id: string; result: SkillResult }
   | { type: 'image'; id: string; picture?: Picture }
   | { type: 'environment'; id: string; result: EnvironmentResult }
   | { type: 'workspace'; id: string; result: WorkspaceInfo | { error: string } }
   | { type: 'authorization'; id: string; event: ProviderEvent }
   | { type: 'catalog'; catalog: ModelCatalog }
-  | { type: 'view'; view: View }
+  | { type: 'view'; view: View; thread?: string; supportsThreads?: boolean }
+  | { type: 'threadError'; thread: string; message: string }
+  | { type: 'threads'; id: string; result: { threads: AutomationThread[] } | { error: string } }
   | { type: 'offline' }
   | { type: 'ack'; id: string }
   | { type: 'error'; id: string; message: string };

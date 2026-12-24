@@ -27,11 +27,13 @@ export type Automation = {
   name: string;
   prompt: string;
   enabled: boolean;
-  trigger: 'schedule' | 'webhook';
+  trigger: 'schedule' | 'once' | 'webhook';
   cron?: string;
   timezone?: string;
+  at?: number;
+  fresh?: boolean;
   options?: RunOptions;
 };
-export type AutomationInfo = Automation & { pending: number; last?: number; error?: string };
-export type AutomationList = { agents: { id: string; name: string }[]; automations: AutomationInfo[]; secret?: string; id?: string };
+export type AutomationInfo = Automation & { pending: number; triggered?: boolean; last?: number; error?: string };
+export type AutomationList = { agents: { id: string; name: string; slug: string }[]; automations: AutomationInfo[]; secret?: string; id?: string };
 export type AutomationRequest = { action: 'save'; automation: Omit<Automation, 'id'> & { id?: string } } | { action: 'delete' | 'rotate' | 'run'; id: string };

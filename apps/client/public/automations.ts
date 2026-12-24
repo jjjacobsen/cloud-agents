@@ -1,3 +1,4 @@
+import type { AutomationThread } from '../../../packages/protocol/index.ts';
 import type { Automation, AutomationInfo, AutomationList, AutomationRequest } from '../../../packages/protocol/runs.ts';
 import { enhanceSelect, refreshSelect } from './controls.ts';
 import { setupCopy } from './copy.ts';
@@ -8,6 +9,9 @@ const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const zones = [...new Set(['UTC', browserZone, ...Intl.supportedValuesOf('timeZone')])].sort();
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const localDate = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric', timeZoneName: 'short',
+});
 const cronPart = /^(?:\d+|(?:\*|\d+-\d+)(?:\/0*[1-9]\d*)?)$/;
 const hookURL = (id: string) => `${location.origin}/hooks/${encodeURIComponent(id)}`;
 type AutomationAgent = AutomationList['agents'][number];
@@ -40,6 +44,14 @@ function scheduleLabel(automation: Automation) {
   return `${schedule} (${automation.timezone})`;
 }
 
+function localDateTime(at: number) {
+  const value = new Date(at);
+  const year = String(value.getFullYear()).padStart(4, '0');
+  const [month, day, hour, minute] = [value.getMonth() + 1, value.getDate(), value.getHours(), value.getMinutes()]
+    .map(part => String(part).padStart(2, '0'));
+  return `${year}-${month}-${day}T${hour}:${minute}`;
+}
+
 function setStatus(element: HTMLElement, message = '', error = false) {
   element.toggleAttribute('data-error', error);
   element.textContent = message;
@@ -68,7 +80,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
       </div>
       <label>Prompt<textarea name="prompt" required maxlength="16000" rows="6"></textarea></label>
       <div class="automation-grid">
-        <label>Trigger<select name="trigger"><option value="schedule">Schedule</option><option value="webhook">Webhook</option></select></label>
+        <label>Trigger<select name="trigger"><option value="schedule">Schedule</option><option value="once">Once</option><option value="webhook">Webhook</option></select></label>
         <label class="choice"><input type="checkbox" name="enabled" checked>Enabled</label>
       </div>
       <div class="automation-grid" data-schedule>
@@ -79,7 +91,9 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
         <label data-cron>Cron expression<input name="cron" maxlength="256" placeholder="0 9 * * 1-5" aria-describedby="${cronHelp}" spellcheck="false" autocapitalize="none"></label>
         <p class="save-status automation-cron-format" id="${cronHelp}">Minute, hour, day of month, month, day of week (0 = Sunday)</p>
       </div>
+      <label data-once>Date and time (${browserZone})<input type="datetime-local" name="once"></label>
       <p class="save-status" data-hook-note>Save to get the webhook URL and secret</p>
+      <label class="choice"><input type="checkbox" name="fresh">Start each turn with fresh context</label>
       <div class="automation-run-fields"></div>
       <p class="save-status" data-form-status role="status"></p>
       <div class="save-actions">
@@ -99,6 +113,8 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
   const time = get<HTMLInputElement>('[name="time"]');
   const day = get<HTMLSelectElement>('[name="day"]');
   const cron = get<HTMLInputElement>('[name="cron"]');
+  const once = get<HTMLInputElement>('[name="once"]');
+  const fresh = get<HTMLInputElement>('[name="fresh"]');
   const run = get('.automation-run-fields');
   const status = get('[data-form-status]');
   const selects = [agent, trigger, preset, timezone, day];
@@ -115,7 +131,8 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     time.closest('label')!.hidden = !(time.required = scheduled && !custom);
     get('[data-weekly]').hidden = !scheduled || preset.value !== 'weekly';
     get('[data-cron]').hidden = get('.automation-cron-format').hidden = !(cron.required = custom);
-    get('[data-hook-note]').hidden = scheduled || editing?.trigger === 'webhook';
+    get('[data-once]').hidden = !(once.required = trigger.value === 'once');
+    get('[data-hook-note]').hidden = trigger.value !== 'webhook' || editing?.trigger === 'webhook';
   }
 
   function cronExpression() {
@@ -128,6 +145,13 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     }
     const [hour, minute] = time.value.split(':').map(Number);
     return `${minute} ${hour} * * ${preset.value === 'daily' ? '*' : preset.value === 'weekdays' ? '1-5' : day.value}`;
+  }
+
+  function onceInstant() {
+    if (editing?.at !== undefined && once.value === localDateTime(editing.at)) return editing.at;
+    const at = new Date(once.value).getTime();
+    if (!Number.isFinite(at) || localDateTime(at) !== once.value) throw new Error('Choose a valid local date and time');
+    return at;
   }
 
   function open(agents: AutomationAgent[], automation?: Automation, lockAgent = false) {
@@ -151,6 +175,8 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     time.value = schedule.time;
     day.value = schedule.day;
     cron.value = automation?.cron ?? '';
+    once.value = automation?.at === undefined ? '' : localDateTime(automation.at);
+    fresh.checked = automation?.fresh ?? false;
     run.replaceChildren();
     readRun = runFields(run, automation?.options);
     run.querySelectorAll('select').forEach(enhanceSelect);
@@ -169,7 +195,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     if (fields.disabled) return;
     try {
       if (!name.value.trim() || !prompt.value.trim()) throw new Error('Enter a name and prompt');
-      const schedule = trigger.value === 'schedule';
+      const kind = trigger.value as Automation['trigger'];
       const body: AutomationRequest = {
         action: 'save',
         automation: {
@@ -178,8 +204,10 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
           agent: agent.value,
           prompt: prompt.value,
           enabled: enabled.checked,
-          trigger: schedule ? 'schedule' : 'webhook',
-          ...(schedule ? { cron: cronExpression(), timezone: timezone.value } : {}),
+          trigger: kind,
+          ...(kind === 'schedule' ? { cron: cronExpression(), timezone: timezone.value } : {}),
+          ...(kind === 'once' ? { at: onceInstant() } : {}),
+          fresh: fresh.checked,
           options: readRun(),
         },
       };
@@ -251,6 +279,37 @@ function mountChatAutomation(dialog: HTMLDialogElement) {
   };
 }
 
+function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, automation: string) {
+  const status = details.querySelector<HTMLElement>('.save-status')!;
+  const list = details.querySelector('ul')!;
+  details.hidden = false;
+  let loading = false;
+  details.addEventListener('toggle', async () => {
+    if (!details.open || loading) return;
+    loading = true;
+    setStatus(status, 'Loading history…');
+    try {
+      const response = await fetch(`/api/threads/${encodeURIComponent(agent.id)}?automation=${encodeURIComponent(automation)}`);
+      const result: { threads: AutomationThread[] } | { error: string } = await response.json();
+      if ('error' in result) throw new Error(result.error);
+      if (!response.ok) throw new Error('Could not load history');
+      list.replaceChildren(...result.threads.map(({ id, started, status }) => {
+        const item = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = `/c/${encodeURIComponent(agent.slug)}?thread=${encodeURIComponent(id)}`;
+        link.textContent = `${date.format(started)} · ${status}`;
+        item.append(link);
+        return item;
+      }));
+      setStatus(status, result.threads.length ? '' : 'No automation threads');
+    } catch (error) {
+      setStatus(status, (error as Error).message, true);
+    } finally {
+      loading = false;
+    }
+  });
+}
+
 function mountAutomations() {
   const mount = document.querySelector<HTMLElement>('#automations')!;
   mount.setAttribute('aria-labelledby', 'automations-title');
@@ -287,6 +346,11 @@ function mountAutomations() {
           <div class="key-value"><code></code><button type="button" class="secondary" data-copy-url>Copy URL</button></div>
           <button type="button" class="secondary" data-rotate>Rotate secret</button>
         </div>
+        <details class="automation-history" hidden>
+          <summary>Thread history on this agent</summary>
+          <p class="save-status" role="status"></p>
+          <ul></ul>
+        </details>
       </li>
     </template>`;
   const get = <T extends HTMLElement = HTMLElement>(selector: string) => mount.querySelector<T>(selector)!;
@@ -334,7 +398,7 @@ function mountAutomations() {
   }
 
   function row(info: AutomationInfo) {
-    const { pending, last, error, ...automation } = info;
+    const { pending, triggered, last, error, ...automation } = info;
     const { id, name, enabled, trigger } = automation;
     const assignedAgent = agents.find(agent => agent.id === automation.agent);
     const fragment = template.content.cloneNode(true) as DocumentFragment;
@@ -342,7 +406,8 @@ function mountAutomations() {
     fragment.querySelector('.save-status')!.textContent = [
       assignedAgent?.name ?? 'Agent unavailable',
       enabled ? 'Enabled' : 'Disabled',
-      trigger === 'webhook' ? 'Webhook' : scheduleLabel(automation),
+      trigger === 'webhook' ? 'Webhook' : trigger === 'once' ? `Once: ${localDate.format(automation.at!)}` : scheduleLabel(automation),
+      triggered && !pending ? 'Triggered' : '',
       pending ? `${pending} queued` : '',
       last === undefined ? '' : `Last turn: ${date.format(last)}`,
     ].filter(Boolean).join(' · ');
@@ -360,7 +425,8 @@ function mountAutomations() {
     action('[data-toggle]', () => {
       void request({ action: 'save', automation: { ...automation, enabled: !enabled } }, enabled ? 'Automation disabled' : 'Automation enabled');
     }, enabled ? 'Disable' : 'Enable').disabled = !assignedAgent;
-    action('[data-run]', () => void request({ action: 'run', id }, 'Turn queued')).disabled = !enabled || !assignedAgent;
+    action('[data-run]', () => void request({ action: 'run', id }, 'Turn queued'), trigger === 'once' ? 'Run once now' : 'Run now')
+      .disabled = !enabled || !assignedAgent || Boolean(triggered);
     action('[data-delete]', () => {
       if (confirm(`Delete the automation “${name}”?`)) void request({ action: 'delete', id }, 'Automation deleted');
     });
@@ -377,6 +443,7 @@ function mountAutomations() {
         }
       });
     }
+    if (assignedAgent) mountHistory(fragment.querySelector('.automation-history')!, assignedAgent, id);
     return fragment;
   }
 

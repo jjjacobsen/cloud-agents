@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
-import type { HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
+import type { AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { deleteBackup } from './backups.ts';
@@ -216,7 +217,9 @@ export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
-    (agent: string, payload: { type: 'history'; before: number; tools?: number }): Promise<HistoryPage | { error: string }>;
+    (agent: string, payload: { type: 'threads'; automation: string }): Promise<{ threads: AutomationThread[] } | { error: string }>;
+    (agent: string, payload: { type: 'mcp'; request: McpRequest }): Promise<McpResult>;
+    (agent: string, payload: { type: 'history'; before: number; tools?: number; thread?: string }): Promise<HistoryPage | { error: string }>;
     (agent: string, payload: { type: 'skills'; request: SkillRequest }): Promise<SkillResult>;
     (agent: string, payload: { type: 'workspace'; request: WorkspaceRequest }): Promise<WorkspaceInfo | { error: string }>;
     (agent: string, payload: { type: 'environment'; request: EnvironmentRequest }): Promise<EnvironmentResult>;
@@ -227,13 +230,15 @@ export async function api(
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
   const history = path?.match(/^\/api\/history\/([a-z0-9-]{1,32})\/([1-9]\d{0,15})$/);
   const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
+  const mcp = path?.match(/^\/api\/mcp\/([a-z0-9-]{1,32})$/)?.[1];
+  const threads = path?.match(/^\/api\/threads\/([a-z0-9-]{1,32})$/)?.[1];
   const skills = path?.match(/^\/api\/skills\/([a-z0-9-]{1,32})$/)?.[1];
   const env = path?.match(/^\/api\/environment\/([a-z0-9-]{1,32})$/)?.[1];
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
   const method = vm || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : image || history || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
-    : skills || env || target || path === '/api/backups/delete' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
+    : image || history || threads || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
+    : mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
     res.setHeader('Allow', method);
@@ -245,12 +250,15 @@ export async function api(
     const [, agent, key] = resource;
     if (!device) return fail(res, 401, 'Pair this device first');
     if (!allowed(device, agent)) return fail(res, 403, 'Agent access required');
-    const tools = new URLSearchParams(req.url!.split('?')[1]).get('tools');
+    const query = new URLSearchParams(req.url!.split('?')[1]);
+    const tools = query.get('tools');
+    const thread = query.get('thread') ?? undefined;
+    if (thread !== undefined && !/^[a-f0-9-]{36}$/.test(thread)) return fail(res, 400, 'Invalid thread');
     if (history && tools !== null && (!/^[1-9]\d{0,15}$/.test(tools) || Number(tools) >= Number(key))) {
       return fail(res, 400, 'Invalid tool range');
     }
     const result = history
-      ? await requestRunner(agent, { type: 'history', before: Number(key), tools: tools === null ? undefined : Number(tools) })
+      ? await requestRunner(agent, { type: 'history', thread, before: Number(key), tools: tools === null ? undefined : Number(tools) })
       : await requestRunner(agent, { type: 'image', imageId: key });
     const current = identify(req);
     if (!current || !allowed(current, agent)) return fail(res, 403, 'Agent access required');
@@ -264,6 +272,13 @@ export async function api(
   }
   if (path !== '/api/pair' && !device?.admin) {
     return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
+  }
+  if (threads) {
+    const automation = new URLSearchParams(req.url!.split('?')[1]).get('automation');
+    if (!automation || !/^[a-f0-9-]{36}$/.test(automation)) return fail(res, 400, 'Invalid automation');
+    const result = await requestRunner(threads, { type: 'threads', automation });
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+    return json(res, 'error' in result ? 503 : 200, result);
   }
   if (path === '/api/devices') {
     return json(res, 200, store().prepare('SELECT id, name, admin, agents, last_active FROM devices ORDER BY last_active DESC')
@@ -305,6 +320,12 @@ export async function api(
     } catch (error) {
       return fail(res, 400, (error as Error).message);
     }
+  }
+  if (mcp) {
+    if (!['list', 'set', 'remove', 'test'].includes(String(body.action))) return fail(res, 400, 'Invalid MCP action');
+    const result = await requestRunner(mcp, { type: 'mcp', request: body as McpRequest });
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+    return json(res, 'error' in result ? 400 : 200, result);
   }
   if (skills) {
     if (!['list', 'install', 'github', 'remove'].includes(String(body.action))) return fail(res, 400, 'Invalid skill action');

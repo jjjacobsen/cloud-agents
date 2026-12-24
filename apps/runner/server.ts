@@ -76,14 +76,14 @@ function start(config: RunnerConfig) {
     model = { provider, modelId };
   }
   const database = join(state, model ? `${id}-real.sqlite` : `${id}.sqlite`);
-  return openSession(database, next => {
-    view = next;
-    if (socket) send(socket, { type: 'view', view });
+  return openSession(database, (next, thread) => {
+    if (!thread) view = next;
+    if (socket) send(socket, { type: 'view', view: next, thread, supportsThreads: true });
   }, model, guest, config, runId => {
     // Bind the alert to the connection that saw the settlement, not a later reconnect.
     const connection = socket;
     if (connection?.readyState === WebSocket.OPEN) return () => send(connection, { type: 'completion', id: runId });
-  }, sendHandoff);
+  }, sendHandoff, (thread, message) => send(socket, { type: 'threadError', thread, message }));
 }
 if (guest) startGitHub();
 let session = await start(initialConfig);
@@ -97,7 +97,7 @@ function connect() {
   socket = connection;
   connection.onopen = () => {
     send(connection, { type: 'catalog', catalog: session.catalog });
-    send(connection, { type: 'view', view });
+    send(connection, { type: 'view', view, supportsThreads: true });
   };
   const logins = new Map<string, { controller: AbortController; replies: Map<string, (answer: string) => void> }>();
   const browser = guestBrowser(message => send(connection, message));
@@ -123,6 +123,7 @@ function connect() {
   }
   connection.once('close', terminals.closeAll);
   connection.onclose = () => {
+    void session.watchThreads([]);
     for (const { controller } of logins.values()) controller.abort();
     setTimeout(connect, 1500);
   };
@@ -153,6 +154,21 @@ function connect() {
       if (request?.connection === connection) request.resolve(message);
       return;
     }
+    if (message.type === 'watchThreads') return session.watchThreads(message.ids);
+    if (message.type === 'threads') {
+      const { id, automation } = message;
+      try {
+        const threads = await session.threads(automation);
+        send(connection, { type: 'threads', id, result: { threads } });
+      } catch {
+        send(connection, { type: 'threads', id, result: { error: 'Could not load automation history' } });
+      }
+      return;
+    }
+    if (message.type === 'mcp') {
+      const result = session.mcp ? await session.mcp.manage(message.request) : { error: 'MCP requires an agent VM' };
+      return send(connection, { type: 'mcp', id: message.id, result });
+    }
     if (message.type === 'skills') {
       const result = await session.skills(message.request);
       return send(connection, { type: 'skills', id: message.id, result });
@@ -168,7 +184,7 @@ function connect() {
         return send(connection, { type: 'history', id, result: { error: 'Invalid history cursor' } });
       }
       try {
-        const page = await session.history(before, tools);
+        const page = await session.history(before, tools, message.thread);
         send(connection, { type: 'history', id, result: page });
       } catch {
         send(connection, { type: 'history', id, result: { error: 'Could not load history' } });
@@ -289,7 +305,7 @@ function connect() {
       return send(connection, { type: 'error', id, message: 'Invalid handoff recipient' });
     }
     try {
-      await session.submit(id, author, text, images, options, handoff);
+      await session.submit(id, author, text, images, options, handoff, message.thread, message.fresh);
       send(connection, { type: 'ack', id });
     } catch {
       const files = images?.some(picture => picture.mimeType === 'application/octet-stream');

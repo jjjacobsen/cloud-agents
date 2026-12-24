@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="/system.css">
     <link rel="stylesheet" href="/environment.css">
     <link rel="stylesheet" href="/skills.css">
+    <link rel="stylesheet" href="/mcp.css">
     <link rel="stylesheet" href="/runs.css">
     <link rel="stylesheet" href="/automations.css">
     <link rel="stylesheet" href="/images.css">
@@ -115,14 +116,29 @@
       <h1>Cloud Agents</h1>
     </main>
     <main id="conversation" hidden>
+      <header class="column" id="thread-header" hidden>
+        <a id="thread-back" href="/">← Back to agent</a>
+        <div>
+          <h1>Automation thread</h1>
+          <time hidden></time>
+        </div>
+      </header>
       <div class="timeline" id="timeline">
         <div class="thread column">
+          <p class="error" id="thread-error" role="alert" hidden></p>
           <button id="load-history" type="button" class="secondary" hidden>Load earlier messages</button>
           <div class="empty" id="empty" hidden>
             <span class="avatar agent-avatar" id="empty-avatar" aria-hidden="true"></span>
             <h2 id="empty-name"></h2>
           </div>
           <div id="messages" role="log" aria-label="Conversation"></div>
+          <template id="thread-card">
+            <a class="thread-card">
+              <strong></strong>
+              <time></time>
+              <span class="thread-status"></span>
+            </a>
+          </template>
         </div>
       </div>
       <footer class="column">
@@ -333,6 +349,7 @@
               <section class="settings-card environment-settings"></section>
               <hr class="agent-divider">
               <section class="settings-card skills-settings"></section>
+              <section class="settings-card mcp-settings"></section>
               <hr class="agent-divider">
               <section class="settings-card workspace-settings">
                 <h3>Workspace</h3>

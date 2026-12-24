@@ -22,6 +22,7 @@ import {
   type ToolTaskInput,
   type CompactionSettings,
   type ContextView,
+  type Conversation,
   type ConversationView,
   type EntryId,
   type EntryRecord,
@@ -32,9 +33,9 @@ import {
 } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { Handoff, HistoryPage, ProviderRequest, RunnerConfig, View } from '../../packages/protocol/index.ts';
+import type { Handoff, HistoryPage, ProviderRequest, RunnerConfig, ThreadSpec, View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
-import type { RunOptions } from '../../packages/protocol/runs.ts';
+import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
 import { saveAttachments } from './attachments.ts';
 import type { HandoffSend } from './handoffs.ts';
 import { makeImages, savePicture } from './images.ts';
@@ -44,8 +45,10 @@ import { search } from './search.ts';
 import { makeCodemodeSandbox } from './codemode.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
 import type { ProviderInteraction } from './providers.ts';
+import { makeMcp } from './mcp.ts';
 import { makeRunConfig } from './run-config.ts';
-import { budgetPrefix, earlyEnd, finishPrefix, makeRuns, Prompt, runText, type CompletionFor } from './runs.ts';
+import { budgetPrefix, earlyEnd, finishPrefix, makeRuns, Prompt, runText, type CompletionFor, type FinishedRun } from './runs.ts';
+import { ThreadCard, threadIdPattern, type ThreadRecord } from './threads.ts';
 import { bashLabel } from './tool-label.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
 
@@ -141,6 +144,7 @@ function groupable(name: string) {
 }
 
 function chatRow(entry: EntryRecord): ChatRow | undefined {
+  if (ThreadCard.is(entry)) return { entry };
   const message = entry.model?.[0];
   if (message?.role === 'user' && Prompt.is(entry)) return { entry };
   if (message?.role === 'assistant' && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
@@ -214,7 +218,7 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
   return { ...committed, status, messages, queue, compacting: Boolean(live.compactions?.length) };
 }
 
-export async function openSession(path: string, publish: (view: View) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, completionFor: CompletionFor, sendHandoff?: HandoffSend) {
+export async function openSession(path: string, publish: (view: View, thread?: string) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, completionFor: CompletionFor, sendHandoff?: HandoffSend, threadError?: (thread: string, message: string) => void) {
   if (guest && (process.platform !== 'linux' || userInfo().username !== 'cloud-runner')) {
     throw new Error('--guest requires the Linux guest cloud-runner account');
   }
@@ -225,7 +229,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
   const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
   const runConfig = makeRunConfig(initialConfig, select);
-  const runs = makeRuns(completionFor, sendHandoff);
+  const runs = makeRuns(completionFor, runConfig, sendHandoff);
   const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
   let skills = 'skills' in installed ? installed.skills : [];
   let repositories: string[] = [];
@@ -241,6 +245,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
     }],
   });
   const registry = createRegistry();
+  const mcp = guest ? makeMcp(registry) : undefined;
   const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
   const sandbox = modelConfig && makeCodemodeSandbox(workspace?.connection);
   let harness: Harness | undefined;
@@ -265,11 +270,13 @@ export async function openSession(path: string, publish: (view: View) => void, m
       })],
     });
     const extensions = [runConfig.extension, runs.handoffs.extension, runs.extension, primary,
+      ...(mcp ? [mcp.extension] : []),
       ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
       ...(workspace ? [workspace.extension] : []),
       ...(modelConfig && workspace ? [library, search, makeImages(models, () => runConfig.image, workspace)] : []),
     ];
     for (const extension of extensions) registry.install(extension);
+    await mcp?.load();
     harness = await Harness.open(await openNodeSqliteStorage(path), {
       models,
       registry,
@@ -287,23 +294,21 @@ export async function openSession(path: string, publish: (view: View) => void, m
     const cwd = workspace?.cwd ?? null;
     const root = await harness.root(context, { agent: { model, cwd } });
     await root.configure({ cwd }, context);
-    await runConfig.attach(harness, root);
-    const watch = await root.watch(context, { min: historyPageSize });
-    await runs.attach(harness, root, publishView);
+    await runs.attach(harness, root, cwd, updateRuns);
 
-    async function* entryPages(query: Parameters<typeof root.entries>[0]) {
-      let cursor: Parameters<typeof root.entries>[2];
+    async function* entryPages(conversation: Conversation, query: Parameters<Conversation['entries']>[0]) {
+      let cursor: Parameters<Conversation['entries']>[2];
       do {
-        const page = await root.entries(query, historyPageSize, cursor, context);
+        const page = await conversation.entries(query, historyPageSize, cursor, context);
         yield page.items;
         cursor = page.next;
       } while (cursor !== undefined);
     }
 
-    async function readRows(maxEntryId: EntryId, minEntryId?: EntryId) {
+    async function readRows(conversation: Conversation, maxEntryId: EntryId, minEntryId?: EntryId) {
       const rows: ChatRow[] = [];
       const expanding = minEntryId !== undefined;
-      for await (const entries of entryPages({ maxEntryId, minEntryId, order: expanding ? 'ascending' : 'descending' })) {
+      for await (const entries of entryPages(conversation, { maxEntryId, minEntryId, order: expanding ? 'ascending' : 'descending' })) {
         for (const entry of entries) {
           const row = chatRow(entry);
           if (!row) continue;
@@ -326,7 +331,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       return { rows: expanding ? rows : rows.reverse(), hasEarlier: false };
     }
 
-    async function resolveCommands(calls: BashCalls, rows: readonly ChatRow[], live?: LiveState) {
+    async function resolveCommands(conversation: Conversation, calls: BashCalls, rows: readonly ChatRow[], live?: LiveState) {
       const missing: { callId: string; taskId: TaskId; entryId?: EntryId }[] = [];
       function add(callId: string, taskId?: TaskId, entryId?: EntryId) {
         if (taskId !== undefined && !calls.has(callId)) missing.push({ callId, taskId, entryId });
@@ -341,7 +346,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       }
       if (!missing.length) return;
       const unstarted = new Map<TaskId, EntryId>();
-      await root.commit(async tx => {
+      await conversation.commit(async tx => {
         const seen = new Set<EntryId>();
         // The assistant that called bash can be outside this page or invisible.
         for (const { callId, taskId, entryId } of missing) {
@@ -358,7 +363,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
       }, context);
       // An aborted sequential round can have results for calls that had no tool task.
       for (const [taskId, entryId] of unstarted) {
-        for await (const entries of entryPages({ maxEntryId: (entryId - 1) as EntryId })) {
+        for await (const entries of entryPages(conversation, { maxEntryId: (entryId - 1) as EntryId })) {
           const assistant = entries.find(entry => entry.byTaskId === taskId && entry.model?.[0]?.role === 'assistant');
           if (!assistant) continue;
           addCommands(calls, assistant);
@@ -367,115 +372,224 @@ export async function openSession(path: string, publish: (view: View) => void, m
       }
     }
 
-    function chatPage(rows: readonly ChatRow[], hasEarlier: boolean, calls: BashCalls): HistoryPage {
-      return { messages: rows.map(row => row.message ??= rowMessage(row, calls)), firstEntry: rows[0]?.entry.id, hasEarlier };
+    function cardMessage(entryId: EntryId, record: ThreadRecord): Message {
+      const thread = runs.threadStatus(record);
+      return { id: `thread:${thread.id}`, entryId, role: 'tool', text: thread.name, thread, run: record.receipt };
     }
 
-    let tail = watch.value.entries.at(-1)?.id;
-    let hasEarlier = false;
-    const rows: ChatRow[] = [];
-    if (tail !== undefined) {
-      const initial = await readRows(tail);
-      rows.push(...initial.rows);
-      hasEarlier = initial.hasEarlier;
+    function chatPage(rows: readonly ChatRow[], hasEarlier: boolean, calls: BashCalls, cards: ReadonlyMap<string, ThreadRecord>): HistoryPage {
+      return { messages: rows.map(row => ThreadCard.is(row.entry)
+        ? cardMessage(row.entry.id, cards.get(row.entry.data.id)!) : (row.message ??= rowMessage(row, calls))),
+      firstEntry: rows[0]?.entry.id, hasEarlier };
     }
-    await runs.preload(rows.map(row => row.entry));
-    const live = watch.value.docs[LiveDoc.definition.kind] as LiveState;
-    const calls: BashCalls = new Map();
-    for (const entry of watch.value.entries) addCommands(calls, entry);
-    await resolveCommands(calls, rows, live);
-    let committed = chatPage(rows, hasEarlier, calls);
-    let current = makeView(watch.value, committed, calls);
-    let usedTokens = contextTokens(await root.context(context, { at: tail }));
-    let run = live.run;
 
-    function append(entries: readonly EntryRecord[]) {
-      for (const entry of entries) {
-        addCommands(calls, entry);
-        const row = chatRow(entry);
-        if (!row) continue;
-        const merged = mergeTools(rows.at(-1), row);
-        if (merged) rows[rows.length - 1] = merged;
-        else rows.push(row);
-      }
+    async function loadCards(rows: readonly ChatRow[], cards: Map<string, ThreadRecord>) {
+      const ids = new Set(rows.flatMap(({ entry }) => ThreadCard.is(entry) ? [entry.data.id] : []));
+      await Promise.all([...ids].map(async id => {
+        if (!cards.has(id)) cards.set(id, (await runs.thread(id))!);
+      }));
+      return ids;
     }
+
     let gitStatus: View['gitStatus'];
-    function publishView() {
+    let gitCheck = 0;
+    let closing = false;
+    let wanted = new Set<string>();
+    let watchUpdate = Promise.resolve();
+    const watched = new Map<string, Awaited<ReturnType<typeof track>>>();
+
+    function publishView(current: View, usedTokens: number, thread?: string) {
+      if (closing || (thread !== undefined && !wanted.has(thread))) return;
       const { model, thinkingLevel } = runConfig.orchestrator;
       const { provider, modelId } = model!;
       const contextWindow = models.getModel(provider, modelId)!.contextWindow;
-      publish({
+      const view: View = {
         ...current,
-        messages: current.messages.map(message => {
-          const run = message.entryId && runs.recent.get(message.entryId);
-          return run ? { ...message, run } : message;
-        }),
-        queue: [...current.queue, ...runs.queue.map(({ text }) => text)],
+        queue: [...current.queue, ...runs.queue.map(({ text, target }) =>
+          target?.thread === thread ? text : target?.name ?? 'Main chat')],
         queueIds: [...current.queue.map(() => null), ...runs.queue.map(({ id }) => id)],
-        ...(runs.current ? { run: runs.current } : {}),
-        status: runs.failed || current.status === 'error' ? 'error' : runs.current ? 'running' : current.status,
+        run: runs.currentFor(thread),
+        finishedRunId: runs.finishedRunId,
+        status: runs.failed ? 'error' : runs.busy ? 'running' : current.status,
+        compacting: current.compacting || runs.compacting,
         gitStatus,
         ...(guest && !modelConfig ? { modelRequired: true } : {
           context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
         }),
-      });
+      };
+      if (thread === undefined) publish(view);
+      else publish(view, thread);
     }
-    let gitCheck = 0;
+
+    async function track(conversation: Conversation, record?: ThreadRecord) {
+      const watch = await conversation.watch(context, { min: historyPageSize });
+      try {
+        const initial = watch.value;
+        let tail = initial.entries.at(-1)?.id;
+        const { rows, hasEarlier: earlier } = tail === undefined
+          ? { rows: [], hasEarlier: false } : await readRows(conversation, tail);
+        let hasEarlier = earlier;
+        const receipts = await runs.receipts(rows.map(row => row.entry));
+        const cards = new Map<string, ThreadRecord>();
+        await loadCards(rows, cards);
+        const calls: BashCalls = new Map();
+        for (const entry of initial.entries) addCommands(calls, entry);
+        await resolveCommands(conversation, calls, rows, initial.docs[LiveDoc.definition.kind] as LiveState);
+        let committed = chatPage(rows, hasEarlier, calls, cards);
+        let current = makeView(initial, committed, calls);
+        let usedTokens = contextTokens(await conversation.context(context, { at: tail }));
+        if (record) {
+          record = (await runs.thread(record.thread.id))!;
+          // A turn can settle while the initial watch loads.
+          for (const [id, receipt] of await runs.receipts(rows.map(row => row.entry))) receipts.set(id, receipt);
+        }
+
+        function emit(updates?: ReadonlyMap<string, ThreadRecord>) {
+          const thread = record && runs.threadStatus(record);
+          const threadUpdates = !thread && updates?.size ? [...updates.values()].map(item => ({
+            thread: runs.threadStatus(item), run: item.receipt,
+          })) : undefined;
+          publishView({ ...current, threadUpdates, ...(thread ? { thread } : {}), messages: current.messages.map(message => {
+            if (message.thread) return cardMessage(message.entryId as EntryId, cards.get(message.thread.id)!);
+            const run = message.entryId === undefined ? undefined : receipts.get(message.entryId);
+            return run ? { ...message, run } : message;
+          }) }, usedTokens, thread?.id);
+        }
+        function append(entries: readonly EntryRecord[]) {
+          for (const entry of entries) {
+            addCommands(calls, entry);
+            const row = chatRow(entry);
+            if (!row) continue;
+            const merged = mergeTools(rows.at(-1), row);
+            if (merged) rows[rows.length - 1] = merged;
+            else rows.push(row);
+          }
+        }
+        watch.start(async call => {
+          if (call.kind !== 'value') return;
+          const live = call.value.docs[LiveDoc.definition.kind] as LiveState;
+          const { entries, before } = call.value;
+          const last = entries.at(-1)?.id;
+          const previous = tail;
+          if (previous !== last) {
+            // A folded watch update can trim appends before this listener sees them.
+            if (before !== undefined && (previous === undefined || before > previous)) {
+              for await (const missed of entryPages(conversation, { minEntryId: previous === undefined ? undefined : (previous + 1) as EntryId,
+                maxEntryId: before, order: 'ascending' })) append(missed);
+            }
+            append(previous === undefined ? entries : entries.filter(entry => entry.id > previous));
+            if (rows.length > historyPageSize) {
+              rows.splice(0, rows.length - historyPageSize);
+              hasEarlier = true;
+            }
+            await resolveCommands(conversation, calls, rows, live);
+            usedTokens = contextTokens(await conversation.context(context, { at: last }));
+            // Keep records for the old page until the new page can be published.
+            const ids = await loadCards(rows, cards);
+            const added = rows.filter(row => previous === undefined || row.entry.id > previous);
+            for (const [id, receipt] of await runs.receipts(added.map(row => row.entry))) receipts.set(id, receipt);
+            for (const id of cards.keys()) if (!ids.has(id)) cards.delete(id);
+            committed = chatPage(rows, hasEarlier, calls, cards);
+            const liveIds = new Set(live.tools?.map(tool => tool.callId));
+            for (const id of calls.keys()) if (!liveIds.has(id)) calls.delete(id);
+            for (const id of receipts.keys()) if (id < committed.firstEntry!) receipts.delete(id);
+            tail = last;
+          }
+          current = makeView(call.value, committed, calls);
+          emit();
+        });
+        void watch.closed.then(end => {
+          if (end.kind !== 'failed') return;
+          current = { ...current, status: 'error' };
+          emit();
+        });
+        return {
+          emit,
+          stop: () => watch.stop(),
+          update(threads: ReadonlyMap<string, ThreadRecord>, finished?: FinishedRun) {
+            if (record) record = threads.get(record.thread.id) ?? record;
+            for (const [id, card] of threads) if (cards.has(id)) cards.set(id, card);
+            if (finished?.conversation === conversation.id && finished.entry !== undefined && finished.entry >= (current.firstEntry ?? 0)) {
+              receipts.set(finished.entry, finished.receipt);
+            }
+            emit(threads);
+          },
+        };
+      } catch (error) {
+        await watch.stop();
+        throw error;
+      }
+    }
+
+    const main = await track(root);
+    function emitViews() {
+      main.emit();
+      for (const watcher of watched.values()) watcher.emit();
+    }
+    function updateRuns(threads: ReadonlyMap<string, ThreadRecord>, finished?: FinishedRun) {
+      main.update(threads, finished);
+      for (const watcher of watched.values()) watcher.update(threads, finished);
+      if (finished && workspace) void refreshGit().catch(() => console.error('Could not refresh Git status'));
+    }
     async function refreshGit(names?: string[], publishUnchanged = false) {
       if (names) repositories = names;
       const check = ++gitCheck;
       const next = await workspace?.gitStatus();
-      const changed = check === gitCheck && next !== gitStatus;
-      if (changed) gitStatus = next;
-      if (changed || publishUnchanged) publishView();
+      if (check !== gitCheck) return;
+      const changed = next !== gitStatus;
+      gitStatus = next;
+      if (changed || publishUnchanged) emitViews();
     }
     await refreshGit(await workspace?.repositoryNames(), true);
-    watch.start(async call => {
-      if (call.kind !== 'value') return;
-      const live = call.value.docs[LiveDoc.definition.kind] as LiveState;
-      const finishedTurn = run && (!live.run || run.first !== live.run.first);
-      run = live.run;
-      const { entries, before } = call.value;
-      const last = entries.at(-1)?.id;
-      const previous = tail;
-      if (previous !== last) {
-        // A folded watch update can trim appends before this listener sees them.
-        if (before !== undefined && (previous === undefined || before > previous)) {
-          for await (const missed of entryPages({ minEntryId: previous === undefined ? undefined : (previous + 1) as EntryId,
-            maxEntryId: before, order: 'ascending' })) append(missed);
-        }
-        append(previous === undefined ? entries : entries.filter(entry => entry.id > previous));
-        if (rows.length > historyPageSize) {
-          rows.splice(0, rows.length - historyPageSize);
-          hasEarlier = true;
-        }
-        await resolveCommands(calls, rows, live);
-        committed = chatPage(rows, hasEarlier, calls);
-        const liveIds = new Set(live.tools?.map(tool => tool.callId));
-        for (const id of calls.keys()) if (!liveIds.has(id)) calls.delete(id);
-        usedTokens = contextTokens(await root.context(context, { at: last }));
-        tail = last;
-      }
-      current = makeView(call.value, committed, calls);
-      runs.prune(current.firstEntry);
-      if (finishedTurn) await refreshGit(undefined, true);
-      else publishView();
-    });
-    void watch.closed.then(end => {
-      if (end.kind !== 'failed') return;
-      current = { ...makeView(watch.value, committed, calls), status: 'error' };
-      publishView();
-    });
     await runs.resume();
     harness.resume();
 
+    async function lookupThread(id: string) {
+      if (typeof id === 'string' && threadIdPattern.test(id)) return runs.thread(id);
+    }
+
     return {
-      catalog: providerCatalog,
-      async history(before: number, tools?: number): Promise<HistoryPage> {
-        const { rows, hasEarlier } = await readRows((before - 1) as EntryId, tools as EntryId | undefined);
+      catalog: providerCatalog, mcp,
+      watchThreads(ids: string[]) {
+        const requested = wanted = new Set(ids);
+        const updated = watchUpdate.then(async () => {
+          if (closing || requested !== wanted) return;
+          for (const [id, watcher] of watched) {
+            if (requested.has(id)) continue;
+            watched.delete(id);
+            await watcher.stop();
+          }
+          await Promise.all([...requested].map(async id => {
+            if (wanted !== requested || closing) return;
+            const existing = watched.get(id);
+            if (existing) return existing.emit();
+            try {
+              const record = await lookupThread(id);
+              if (wanted !== requested || closing) return;
+              if (!record) return threadError?.(id, 'Unknown automation thread');
+              const watcher = await track(await runs.conversation(record.conversation), record);
+              if (wanted !== requested || closing) return await watcher.stop();
+              watched.set(id, watcher);
+              watcher.emit();
+            } catch {
+              if (wanted === requested && !closing) threadError?.(id, 'Could not load automation thread');
+            }
+          }));
+        });
+        watchUpdate = updated.catch(() => {});
+        return updated;
+      },
+      threads: (automation: string) => runs.threads(automation),
+      async history(before: number, tools?: number, thread?: string): Promise<HistoryPage> {
+        const record = thread === undefined ? undefined : await lookupThread(thread);
+        if (thread !== undefined && !record) throw new Error('Unknown automation thread');
+        const conversation = record ? await runs.conversation(record.conversation) : root;
+        const { rows, hasEarlier } = await readRows(conversation, (before - 1) as EntryId, tools as EntryId | undefined);
         const calls: BashCalls = new Map();
-        await resolveCommands(calls, rows);
-        const page = chatPage(rows, hasEarlier, calls);
+        await resolveCommands(conversation, calls, rows);
+        const cards = new Map<string, ThreadRecord>();
+        await loadCards(rows, cards);
+        const page = chatPage(rows, hasEarlier, calls, cards);
         if (tools !== undefined) return page;
         const receipts = await runs.receipts(rows.map(row => row.entry));
         return { ...page, messages: page.messages.map(message => {
@@ -494,7 +608,7 @@ export async function openSession(path: string, publish: (view: View) => void, m
         if ('skills' in result) skills = result.skills;
         return result;
       },
-      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff) {
+      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec) {
         const files = pictures.filter(picture => picture.mimeType === 'application/octet-stream');
         if (files.length && !guest) throw new Error('Files require an agent VM');
         if (files.some(file => file.fileName === undefined)) throw new Error('A file name is required');
@@ -512,19 +626,21 @@ export async function openSession(path: string, publish: (view: View) => void, m
             ...visual.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
           ] : input;
           return { content, images };
-        }, options, handoff);
+        }, options, handoff, thread, fresh);
       },
       control: runs.control,
       configure(config: RunnerConfig) {
         runConfig.configure(config);
-        if (current.status !== 'running') publishView();
+        if (!runs.busy) emitViews();
       },
       refreshGit,
       async close() {
+        closing = true;
         gitCheck++;
         runs.close();
         try {
-          await watch.stop();
+          await watchUpdate;
+          await Promise.all([main.stop(), ...[...watched.values()].map(watcher => watcher.stop())]);
         } finally {
           await closeHarness();
         }

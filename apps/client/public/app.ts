@@ -13,13 +13,15 @@ import { githubRepository, setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupScroll } from './scroll.ts';
 import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
+import { setupMcp } from './mcp.ts';
 import { setupSkills } from './skills.ts';
 import { setupEnvironment } from './environment.ts';
 import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, encodeImages, generatedImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
 import type { DraftImage } from './images.ts';
-import type { Agent, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
+import type { Agent, AutomationThread, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
+type Chat = Agent & { thread?: string };
 type Submission = Omit<ClientMessage, 'author' | 'images'> & { recipient?: string; images?: DraftImage[] };
 type Outbox = { recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
@@ -63,6 +65,13 @@ const inviteExpires = document.querySelector('#invite-expires')!;
 const inviteQr = document.querySelector<HTMLCanvasElement>('#invite-qr')!;
 const agentSidebar = setupSidebar(agentPath);
 const home = document.querySelector<HTMLElement>('#home')!;
+const threadHeader = document.querySelector<HTMLElement>('#thread-header')!;
+const threadBack = threadHeader.querySelector('a')!;
+const threadTitle = threadHeader.querySelector('h1')!;
+const threadTime = threadHeader.querySelector('time')!;
+const threadError = document.querySelector<HTMLElement>('#thread-error')!;
+const threadCard = document.querySelector<HTMLTemplateElement>('#thread-card')!;
+const threadDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const context = document.querySelector<HTMLElement>('#context')!;
 const modelInfo = document.querySelector('#model-info')!;
 const git = document.querySelector('#git')!;
@@ -93,7 +102,7 @@ preview.querySelector('button')!.addEventListener('click', () => preview.close()
 
 let agents: Agent[] = [];
 let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
-let selected: Agent | undefined;
+let selected: Chat | undefined;
 let currentDevice: Device | undefined;
 
 let settingsSection: string | undefined;
@@ -106,6 +115,7 @@ let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
 let view: View | undefined;
 let timelineMessages: TimelineMessage[] = [];
+const readingPositions = new Map<string, { id: string; offset: number }>();
 const outboxes = new Map<string, Outbox>();
 const pasting = new WeakSet<Outbox>();
 let outbox = loadOutbox();
@@ -123,7 +133,11 @@ const renderDraftImages = setupDraftImages(draftImages, id => {
 let voiceBusy = false;
 const voice = setupVoice(prompt, send, {
   captureDraft: captureVoiceDraft,
-  returnToAgent: id => navigate(agentPath(agents.find(agent => agent.id === id)!)),
+  returnToAgent: key => {
+    const [id, ...thread] = key.split(':');
+    const agent = agents.find(agent => agent.id === id);
+    if (agent) navigate(chatPath({ ...agent, thread: thread.join(':') || undefined }));
+  },
   onBusy(busy) {
     voiceBusy = busy;
     updateSend();
@@ -166,23 +180,42 @@ const runs = setupRuns(prompt, (options, recipient) => {
   outbox.options = options;
   outbox.recipient = recipient;
   saveOutbox();
-}, () => agents.filter(agent => agent.id !== selected?.id));
+}, () => selected?.thread ? [] : agents.filter(agent => agent.id !== selected?.id));
 
 function agentPath(agent: Agent) {
   return `/c/${encodeURIComponent(agent.slug)}`;
 }
 
-function outboxKey(agent: Agent) {
-  return `cloud-agents-outbox:${agent.id}`;
+function chatKey(chat: Chat) {
+  return chat.thread ? `${chat.id}:${chat.thread}` : chat.id;
 }
 
-function loadOutbox(agent?: Agent): Outbox {
-  const existing = agent && outboxes.get(agent.id);
+function chatPath(chat: Chat) {
+  return agentPath(chat) + (chat.thread ? `?thread=${encodeURIComponent(chat.thread)}` : '');
+}
+
+function livePath(chat: Chat) {
+  return `/live/${encodeURIComponent(chat.id)}` + (chat.thread ? `?thread=${encodeURIComponent(chat.thread)}` : '');
+}
+
+function historyPath(chat: Chat, before: number, tools?: number) {
+  const params = new URLSearchParams();
+  if (tools !== undefined) params.set('tools', String(tools));
+  if (chat.thread) params.set('thread', chat.thread);
+  return `/api/history/${encodeURIComponent(chat.id)}/${before}` + (params.size ? `?${params}` : '');
+}
+
+function outboxKey(chat: Chat) {
+  return `cloud-agents-outbox:${chatKey(chat)}`;
+}
+
+function loadOutbox(chat?: Chat): Outbox {
+  const existing = chat && outboxes.get(chatKey(chat));
   if (existing) return existing;
-  const saved = agent && sessionStorage.getItem(outboxKey(agent));
+  const saved = chat && sessionStorage.getItem(outboxKey(chat));
   const state: Outbox = saved ? JSON.parse(saved) : { draft: '', images: [], pending: [], error: '' };
   state.images ??= [];
-  if (agent) outboxes.set(agent.id, state);
+  if (chat) outboxes.set(chatKey(chat), state);
   return state;
 }
 
@@ -201,9 +234,9 @@ function captureVoiceDraft() {
   const prefix = prompt.value.slice(0, cursor);
   const suffix = prompt.value.slice(cursor);
   return {
-    agentId: agent.id,
+    agentId: chatKey(agent),
     insert(text: string, sendNow: boolean) {
-      if (currentDevice !== device || !agents.some(item => item.id === agent.id)) return;
+      if (currentDevice !== device || outboxes.get(chatKey(agent)) !== state || !agents.some(item => item.id === agent.id)) return;
       const loaded = outbox === state;
       const draft = loaded ? prompt.value : state.draft;
       // Keep the cursor anchored if either side still matches. Otherwise append without replacing edits.
@@ -236,6 +269,25 @@ function renderAgent() {
     row.querySelector('.avatar')!.textContent = initial;
     row.querySelector('h2')!.textContent = name;
   }
+  if (!selected) return;
+  threadBack.href = agentPath(selected);
+  for (const card of messages.querySelectorAll<HTMLAnchorElement>('.thread-card')) {
+    card.href = chatPath({ ...selected, thread: card.dataset.thread });
+  }
+}
+
+function updateThreadTime(time: HTMLTimeElement, started: number) {
+  const date = new Date(started);
+  time.dateTime = date.toISOString();
+  time.textContent = threadDate.format(date);
+}
+
+function renderThreadHeader(thread?: AutomationThread) {
+  threadHeader.hidden = !selected?.thread;
+  threadTitle.textContent = thread?.name ?? 'Automation thread';
+  threadTitle.title = threadTitle.textContent;
+  threadTime.hidden = !thread;
+  if (thread) updateThreadTime(threadTime, thread.started);
 }
 
 // Always measure against the compact row, even after the draft gets the full width.
@@ -302,6 +354,10 @@ function renderMessage(message: TimelineMessage) {
   // Keep one timeline child per display row, even when it has a receipt.
   const group = document.createElement('div');
   group.className = 'message-group';
+  if (message.thread) {
+    group.append(threadCard.content.cloneNode(true));
+    return group;
+  }
   const row = document.createElement('article');
   const avatar = document.createElement('span');
   const content = document.createElement('div');
@@ -362,7 +418,7 @@ function updateTool(details: Element, message: Message, previous?: Message) {
 
 const toolGroups = new WeakMap<Element, (message: TimelineMessage) => void>();
 
-function setupToolGroup(content: Element, agentId: string, previous?: Message) {
+function setupToolGroup(content: Element, chat: Chat, previous?: Message) {
   const details = document.createElement('details');
   details.className = 'tool-details';
   details.innerHTML = '<summary><span class="tool-name"></span><span class="tool-failed"></span><span class="tool-preview"></span></summary><div class="tool-group-items"><span class="tool-loading" role="status" hidden>Loading…</span><button type="button" hidden>Retry loading tool calls</button></div>';
@@ -394,7 +450,7 @@ function setupToolGroup(content: Element, agentId: string, previous?: Message) {
     const previous = calls.get(message.id);
     const node = previous?.node ?? renderTool();
     updateTool(node, message, previous?.message);
-    if (!sameImages(previous?.message.images, message.images)) renderMessageImages(node.querySelector('.tool-body')!, agentId, message.images);
+    if (!sameImages(previous?.message.images, message.images)) renderMessageImages(node.querySelector('.tool-body')!, chat.id, message.images);
     if (message.entryId === undefined) calls.set(message.id, { node, message });
     else calls.delete(message.id);
     return node;
@@ -434,7 +490,7 @@ function setupToolGroup(content: Element, agentId: string, previous?: Message) {
     if (from > end) return;
     pending = true;
     loading.hidden = Boolean(lastLoaded) || calls.size > 0;
-    const page = await api<HistoryPage>(`/api/history/${agentId}/${end + 1}?tools=${from}`).catch(() => undefined);
+    const page = await api<HistoryPage>(historyPath(chat, end + 1, from)).catch(() => undefined);
     if (!details.isConnected) return;
     pending = false;
     loading.hidden = true;
@@ -537,6 +593,21 @@ function activityParts(status: string, detail: string) {
 }
 
 function updateMessage(group: Element, message: TimelineMessage, image: MarkdownImage, previous?: TimelineMessage) {
+  const thread = message.thread;
+  if (thread) {
+    const card = group.querySelector<HTMLAnchorElement>('.thread-card')!;
+    if (thread.id !== previous?.thread?.id) {
+      card.dataset.thread = thread.id;
+      card.href = chatPath({ ...selected!, thread: thread.id });
+    }
+    if (thread.name !== previous?.thread?.name) {
+      const name = card.querySelector<HTMLElement>('strong')!;
+      name.textContent = name.title = thread.name;
+    }
+    if (thread.started !== previous?.thread?.started) updateThreadTime(card.querySelector('time')!, thread.started);
+    if (thread.status !== previous?.thread?.status) card.querySelector('.thread-status')!.textContent = thread.status;
+    return;
+  }
   if (message.run || previous?.run) renderRun(group, message.run);
   const row = group.firstElementChild!;
   if (message.role !== 'tool') {
@@ -552,7 +623,7 @@ function updateMessage(group: Element, message: TimelineMessage, image: Markdown
       const content = row.querySelector('.message-content')!;
       let update = toolGroups.get(content);
       if (!update) {
-        update = setupToolGroup(content, selected!.id, previous);
+        update = setupToolGroup(content, selected!, previous);
         toolGroups.set(content, update);
       }
       update(message);
@@ -599,6 +670,7 @@ function updateMessage(group: Element, message: TimelineMessage, image: Markdown
 }
 
 function renderMetadata(next: View) {
+  if (next.thread?.name !== view?.thread?.name || next.thread?.started !== view?.thread?.started) renderThreadHeader(next.thread);
   compacting.hidden = !live || !next.compacting;
   if (git.textContent !== (next.gitStatus ?? '')) git.textContent = next.gitStatus ?? '';
   if (next.modelRequired) {
@@ -629,7 +701,7 @@ earlier.addEventListener('click', async () => {
   earlier.disabled = true;
   earlier.textContent = 'Loading…';
   try {
-    const page = await api<HistoryPage>(`/api/history/${selected.id}/${before}`);
+    const page = await api<HistoryPage>(historyPath(selected, before));
     if (socket !== live || view?.firstEntry !== before) return;
     const anchor = messages.firstElementChild;
     const top = anchor?.getBoundingClientRect().top;
@@ -639,14 +711,14 @@ earlier.addEventListener('click', async () => {
       generated.add(message);
       const group = renderMessage(message);
       updateMessage(group, message, generated.render);
-      if (message.images) renderAttachments(group, message, selected.id);
+      if (!message.thread && message.images) renderAttachments(group, message, selected.id);
       fragment.append(group);
     }
     // An earlier tool result can resolve an image in an already visible reply.
     if (generated.hasImages) {
       for (const [index, message] of timelineMessages.entries()) {
         generated.add(message);
-        if (message.role === 'assistant' && message.text.includes('![')) {
+        if (message.role === 'assistant' && !message.thread && message.text.includes('![')) {
           renderMarkdown(messages.children[index].querySelector<HTMLElement>('.message-text')!, message.text, generated.render);
         }
       }
@@ -666,7 +738,22 @@ earlier.addEventListener('click', async () => {
   }
 });
 
+function rememberReadingPosition(chat: Chat) {
+  if (conversation.hidden) return;
+  const key = chatKey(chat);
+  if (scroll.isFollowing()) {
+    readingPositions.delete(key);
+    return;
+  }
+  const top = timeline.getBoundingClientRect().top;
+  const index = Array.from(messages.children).findIndex(row => row.getBoundingClientRect().bottom > top);
+  if (index !== -1) {
+    readingPositions.set(key, { id: timelineMessages[index].id, offset: messages.children[index].getBoundingClientRect().top - top });
+  }
+}
+
 function scheduleView(next: View) {
+  if (frame && latest.threadUpdates) next = { ...next, threadUpdates: [...latest.threadUpdates, ...next.threadUpdates ?? []] };
   latest = next;
   if (!frame) frame = requestAnimationFrame(() => {
     frame = 0;
@@ -680,7 +767,10 @@ function renderView(next: View) {
   const start = next.firstEntry;
   if (view && next.hasEarlier && start !== undefined && (!following || timelineMessages.length < 100 || earlier.disabled)
       && view.messages.some(row => row.entryId !== undefined && row.entryId >= start)) {
-    const prior = view.messages.filter(row => row.entryId !== undefined && row.entryId < start);
+    const prior = view.messages.filter(row => row.entryId !== undefined && row.entryId < start).map(row => {
+      const update = row.thread && next.threadUpdates?.findLast(item => item.thread.id === row.thread!.id);
+      return update ? { ...row, ...update } : row;
+    });
     next = { ...next, firstEntry: view.firstEntry, hasEarlier: view.hasEarlier, messages: [...prior, ...next.messages] };
   }
   earlier.hidden = !next.hasEarlier;
@@ -695,6 +785,7 @@ function renderView(next: View) {
     if (!a || a.id !== b.id || a.text !== b.text || a.author !== b.author || !sameImages(a.images, b.images) ||
         a.role !== b.role || a.bash?.command !== b.bash?.command || a.bash?.label !== b.bash?.label || a.truncated !== b.truncated ||
         a.toolCalls || b.toolCalls || a.toolGroup?.lastEntry !== b.toolGroup?.lastEntry || a.toolGroup && a.entryId !== b.entryId ||
+        a.thread?.id !== b.thread?.id || a.thread?.name !== b.thread?.name || a.thread?.started !== b.thread?.started || a.thread?.status !== b.thread?.status ||
         (a.run || b.run) && JSON.stringify(a.run) !== JSON.stringify(b.run) ||
         (a.activity || b.activity) && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) break;
     generated.add(b);
@@ -725,13 +816,14 @@ function renderView(next: View) {
     const grouped = message.toolGroup || message.toolCalls;
     const previous = groups.get(message.id)?.shift() ?? (grouped ? takeLiveGroup(message) : undefined);
     const reuse = previous && previous.message.role === message.role && previous.message.author === message.author &&
-      Boolean(previous.message.activity) === Boolean(message.activity) && (!previous.message.toolCalls || grouped) &&
+      Boolean(previous.message.thread) === Boolean(message.thread) && Boolean(previous.message.activity) === Boolean(message.activity) &&
+      (!previous.message.toolCalls || grouped) &&
       (!previous.message.toolGroup || message.toolGroup && previous.message.entryId === message.entryId &&
         previous.message.toolGroup.lastEntry <= message.toolGroup.lastEntry);
     const group = reuse ? previous.group : renderMessage(message);
     generated.add(message);
     updateMessage(group, message, generated.render, reuse ? previous.message : undefined);
-    if (!grouped && !sameImages(reuse ? previous.message.images : undefined, message.images)) {
+    if (!message.thread && !grouped && !sameImages(reuse ? previous.message.images : undefined, message.images)) {
       renderAttachments(group, message, selected!.id);
     }
     if (messages.children[index] !== group) {
@@ -766,13 +858,21 @@ function renderView(next: View) {
   const last = next.messages.at(-1);
   const previous = view?.messages.at(-1);
   // The runner appends live text without an entry ID, then commits it with the same message ID.
-  const response = last?.role === 'assistant' &&
+  const response = last?.role === 'assistant' && !last.thread &&
     (last.entryId === undefined || previous?.id === last.id && previous.entryId === undefined)
     ? messages.lastElementChild : null;
   const initial = !view;
   view = next;
   updateSend();
   scroll.followResponse(response, initial);
+  const position = initial && readingPositions.get(chatKey(selected!));
+  if (position) {
+    const index = rows.findIndex(message => message.id === position.id);
+    if (index !== -1) {
+      timeline.scrollTop += messages.children[index].getBoundingClientRect().top - timeline.getBoundingClientRect().top - position.offset;
+      scroll.update();
+    }
+  }
   markFinishedRead();
 }
 
@@ -855,7 +955,7 @@ function completeSubmission(id: string, error?: string, agent = selected!, state
 }
 
 function sendSubmission(request: Submission, socket: WebSocket, agent = selected!, state = outbox) {
-  const ready = () => outboxes.get(agent.id) === state && socket.readyState === WebSocket.OPEN && state.pending.includes(request);
+  const ready = () => outboxes.get(chatKey(agent)) === state && socket.readyState === WebSocket.OPEN && state.pending.includes(request);
   sending = sending.then(async () => {
     if (!ready()) return;
     const { images, ...submission } = request;
@@ -870,6 +970,15 @@ function sendSubmission(request: Submission, socket: WebSocket, agent = selected
   });
 }
 
+function disconnectLive() {
+  live = undefined;
+  stopTyping();
+  typing.textContent = '';
+  earlier.disabled = true;
+  compacting.hidden = true;
+  updateSend();
+}
+
 function receiveLive(data: string, socket: WebSocket) {
   const message: ServerMessage | { type: 'typing'; names: string[] } = JSON.parse(data);
   switch (message.type) {
@@ -880,8 +989,10 @@ function receiveLive(data: string, socket: WebSocket) {
       break;
     }
     case 'view': {
+      if (message.view.thread?.id !== selected?.thread) return;
       const retry = !live;
       live = socket;
+      threadError.hidden = true;
       if (retry) {
         earlier.disabled = false;
         earlier.textContent = 'Load earlier messages';
@@ -896,11 +1007,16 @@ function receiveLive(data: string, socket: WebSocket) {
         renderFeedback();
       }
       break;
+    case 'threadError':
+      if (message.thread !== selected?.thread) return;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      threadError.textContent = message.message;
+      threadError.hidden = false;
+      disconnectLive();
+      break;
     case 'offline':
-      earlier.disabled = true;
-      live = undefined;
-      compacting.hidden = true;
-      updateSend();
+      disconnectLive();
       break;
     case 'ack':
     case 'error':
@@ -909,14 +1025,14 @@ function receiveLive(data: string, socket: WebSocket) {
   }
 }
 
-function selectAgent(agent: Agent | undefined) {
+function selectChat(agent: Chat | undefined) {
   const previous = selected;
   selected = agent;
   automationButton.hidden = !agent || !currentDevice?.admin;
   deviceButton.hidden = !agent?.android;
   terminalButton.disabled = browserButton.disabled = !agent || agent.status === 'offline';
-  if (previous?.id === agent?.id) {
-    if (previous?.name !== agent?.name) renderAgent();
+  if (previous?.id === agent?.id && previous?.thread === agent?.thread) {
+    if (previous?.name !== agent?.name || previous?.slug !== agent?.slug) renderAgent();
     return;
   }
 
@@ -934,7 +1050,8 @@ function selectAgent(agent: Agent | undefined) {
   frame = 0;
   view = undefined;
   timelineMessages = [];
-  earlier.hidden = true;
+  earlier.hidden = threadError.hidden = true;
+  renderThreadHeader();
   scroll.followResponse(null, true);
   git.textContent = context.textContent = modelInfo.textContent = '';
   messages.replaceChildren();
@@ -947,18 +1064,13 @@ function selectAgent(agent: Agent | undefined) {
   renderAgent();
   updateDraftImages();
   if (agent) {
-    stopLive = connect(`/live/${encodeURIComponent(agent.id)}`, receiveLive, code => {
+    stopLive = connect(livePath(agent), receiveLive, code => {
       if (code === 4003) {
         agents = agents.filter(item => item.id !== agent.id);
         syncAgents();
         return;
       }
-      live = undefined;
-      earlier.disabled = true;
-      stopTyping();
-      compacting.hidden = true;
-      typing.textContent = '';
-      updateSend();
+      disconnectLive();
     });
   }
 }
@@ -987,20 +1099,23 @@ function markFinishedRead() {
   return true;
 }
 
-function syncAgents(navigate = false) {
-  if (voice.agentId && !agents.some(agent => agent.id === voice.agentId)) voice.cancel();
+function syncAgents(fromRoute = false) {
+  const recordingAgent = voice.agentId?.split(':')[0];
+  if (recordingAgent && !agents.some(agent => agent.id === recordingAgent)) voice.cancel();
   const current = agents.find(agent => agent.id === selected?.id);
   const requested = agents.find(agent => agentPath(agent) === location.pathname);
-  const next = settingsSection ? current : navigate ? requested : current ?? requested;
+  const agent = settingsSection ? current : fromRoute ? requested : current ?? requested;
+  const thread = settingsSection || !fromRoute && current ? selected?.thread
+    : new URLSearchParams(location.search).get('thread') || undefined;
+  const next = agent && { ...agent, thread };
+  if (selected && (settingsSection || selected.id !== next?.id || selected.thread !== next?.thread)) rememberReadingPosition(selected);
   home.hidden = Boolean(settingsSection || next);
   conversation.hidden = Boolean(settingsSection || !next);
-  selectAgent(next);
-  voice.showAgent(settingsSection ? undefined : next?.id);
-  if (!settingsSection && !listState) {
-    const path = next ? agentPath(next) : '/';
-    if (location.pathname !== path) history.replaceState(null, '', path);
-  }
-  settingsBack.href = next ? agentPath(next) : '/';
+  selectChat(next);
+  voice.showAgent(!settingsSection && next ? chatKey(next) : undefined);
+  const path = next ? chatPath(next) : '/';
+  if (!settingsSection && !listState && location.pathname + location.search !== path) history.replaceState(null, '', path);
+  settingsBack.href = path;
   if (!markFinishedRead()) renderSidebar();
 }
 
@@ -1013,7 +1128,7 @@ function syncRoute() {
   const previous = settingsSection;
   settingsSection = (currentDevice?.admin || section === 'voice' || section === 'notifications') ? section : undefined;
   if (settingsSection) stopTyping();
-  sidebar.hidden = conversation.hidden = Boolean(settingsSection);
+  sidebar.hidden = Boolean(settingsSection);
   settingsPage.hidden = !settingsSection;
   syncAgents(true);
   if (!settingsSection) {
@@ -1080,10 +1195,11 @@ function showPairing(error = '') {
     if (key.startsWith('cloud-agents-')) sessionStorage.removeItem(key);
   }
   outboxes.clear();
+  readingPositions.clear();
   agents = [];
   listState = 'connecting';
   settingsSection = undefined;
-  selectAgent(undefined);
+  selectChat(undefined);
   agentSidebar.render(undefined, agents, undefined, listState);
   clearSettings();
   loadingSettings = savingSettings = false;
@@ -1224,6 +1340,7 @@ function showEditor(fromRoute = false) {
   updateSettingsSave(form);
   form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
   agentEditors.append(editor);
+  setupMcp(editor.querySelector<HTMLElement>('.mcp-settings')!, id);
   setupSkills(editor.querySelector<HTMLElement>('.skills-settings')!, id);
   setupEnvironment(editor.querySelector<HTMLElement>('.environment-settings')!, id);
   setupWorkspace(editor, id);
@@ -1782,7 +1899,7 @@ async function attachFiles(files: File[]) {
   updateSend();
   try {
     const images = await saveImages(files);
-    if (outboxes.get(agent.id) !== state) {
+    if (outboxes.get(chatKey(agent)) !== state) {
       void deleteImages(images);
       return;
     }
@@ -1791,7 +1908,7 @@ async function attachFiles(files: File[]) {
     state.error = error instanceof Error ? error.message : 'Could not save attachments';
   } finally {
     pasting.delete(state);
-    if (outboxes.get(agent.id) === state) saveOutbox(agent, state);
+    if (outboxes.get(chatKey(agent)) === state) saveOutbox(agent, state);
     if (outbox === state) updateDraftImages();
   }
 }
@@ -1813,7 +1930,7 @@ composer.addEventListener('submit', event => {
   submitDraft(selected!, outbox);
 });
 
-function submitDraft(agent: Agent, state: Outbox) {
+function submitDraft(agent: Chat, state: Outbox) {
   const text = state.draft.trim();
   if (!text && !state.images.length) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: state.options, recipient: state.recipient };
@@ -1833,14 +1950,17 @@ function submitDraft(agent: Agent, state: Outbox) {
   saveOutbox(agent, state);
   if (state === outbox && live) return sendSubmission(request, live);
 
-  // Send was pressed before switching chats. Only the original agent can receive this draft.
+  // A voice send can finish after navigation. Deliver it only to the original chat.
   let sent = false;
-  const close = connect(`/live/${encodeURIComponent(agent.id)}`, (data, socket) => {
+  const close = connect(livePath(agent), (data, socket) => {
     const message: ServerMessage = JSON.parse(data);
-    if (outboxes.get(agent.id) !== state || !state.pending.includes(request)) return close();
-    if (message.type === 'view' && !sent) {
+    if (outboxes.get(chatKey(agent)) !== state || !state.pending.includes(request)) return close();
+    if (message.type === 'view' && message.view.thread?.id === agent.thread && !sent) {
       sent = true;
       sendSubmission(request, socket, agent, state);
+    } else if (message.type === 'threadError' && message.thread === agent.thread) {
+      completeSubmission(request.id, message.message, agent, state);
+      close();
     } else if ((message.type === 'ack' || message.type === 'error') && message.id === request.id) {
       completeSubmission(request.id, message.type === 'error' ? message.message : undefined, agent, state);
       close();
@@ -1854,8 +1974,10 @@ function navigate(path: string) {
 }
 
 document.addEventListener('click', event => {
-  if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const link = (event.target as Element).closest<HTMLAnchorElement>('#brand, #agents a, #settings-nav a, #settings-back, #open-settings, #machine a, #model-info a');
+  if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = (event.target as Element).closest<HTMLAnchorElement>(
+    '#brand, #agents a, #thread-back, .thread-card, #settings a[href^="/c/"], #settings-nav a, #settings-back, #open-settings, #machine a, #model-info a',
+  );
   if (!link) return;
   event.preventDefault();
   navigate(link.pathname + link.search);

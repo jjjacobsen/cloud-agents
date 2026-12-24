@@ -4,7 +4,7 @@
 
 # Cloud Agents
 
-A self-hosted web app for working with Pi agents from a phone or computer. Each agent runs in its own virtual machine and keeps one conversation. People with access can join at any time, send prompts, and follow tool calls and replies together
+A self-hosted web app for working with Pi agents from a phone or computer. Each agent runs in its own virtual machine and keeps one main conversation. People with access can join at any time, send prompts, and follow tool calls and replies together
 
 **Prototype:** Select an agent in the sidebar to open its shared conversation. Each agent has its own Pi model and history. The standalone runner has a sample counter. The [ARM64 development VM](docs/arm64.md) adds shell and file tools. Pair each browser profile and grant access to specific agents
 
@@ -82,9 +82,15 @@ Use **+ → Target and handoff** to set a time or token target for the next mess
 
 Each turn ends with a short chat message showing elapsed time and token usage across the agent, workers and compaction. The token count matches the target: input, output and cache writes. Repeated cache reads appear separately. Elapsed time starts when execution begins and includes interruptions
 
-As an administrator, use **+ → New automation** in a chat or **Settings → Automations** to choose an agent. Enter a prompt and select a schedule or webhook. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending turn. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a turn already accepted by the VM. Automations use the shared chat, workspace and credentials. Use a separate agent for independent work
+As an administrator, use **+ → New automation** in a chat or **Settings → Automations** to choose an agent. Enter a prompt and select **Schedule**, **Once** or **Webhook**. **Once** uses your browser’s local date and time. **Run once now** replaces the scheduled occurrence. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending turn. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a turn already accepted by the VM. Automations use the main chat by default
+
+Select **Start each turn with fresh context** to give each occurrence its own thread. Open its card in the main chat to read the result or follow up. The main model does not see the thread transcript. All threads share one queue, VM, instructions, files and credentials. Use a separate agent for a different trust boundary
 
 For webhooks, copy the URL and one-time secret. Send a JSON POST (up to 128 KiB) with `Authorization: Bearer SECRET` and a unique `Idempotency-Key` per event. GitHub can use its standard webhook secret and delivery ID. The sender must be able to reach the web host. Keep the UI and runner ports private. Only connect trusted senders. Event data goes to the model and shared conversation. The web host stores automation prompts, webhook secrets and pending deliveries outside VM backups
+
+## Remote MCP servers
+
+Under **Settings → Agents → MCP servers**, enter a name, an HTTPS Streamable HTTP endpoint and an optional bearer token. Save, then select **Test** to refresh the tools. Use only trusted servers. URLs are visible in Settings, so keep secrets in the token field. The VM stores tokens and includes them in backups and duplicates. Agents and their workers can call the tools. Local processes and OAuth sign-in are not supported
 
 ## Configure agents
 

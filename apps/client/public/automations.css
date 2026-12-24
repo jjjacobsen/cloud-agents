@@ -31,8 +31,10 @@
 .automation-hook > .key-value { flex: 1 1 17rem; }
 .automation-hook button, .automation-receipt .key-value button { flex: none; }
 :is(#automations, #automation-dialog) code { font: 13px var(--mono); overflow-wrap: anywhere; }
-.automation-help summary { width: fit-content; font-weight: 600; cursor: pointer; }
-.automation-help p { margin-top: 8px; overflow-wrap: anywhere; }
+:is(.automation-help, .automation-history) summary { width: fit-content; font-weight: 600; cursor: pointer; }
+:is(.automation-help, .automation-history) p { margin-top: 8px; overflow-wrap: anywhere; }
+.automation-history ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.automation-history a { display: block; width: fit-content; padding-block: 6px; }
 .automation-receipt { border-color: var(--accent); }
 .automation-receipt > button, .automation-retry { justify-self: start; }
 .automation-delete.secondary:not(:disabled) { color: var(--error); }
