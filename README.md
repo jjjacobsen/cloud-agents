@@ -125,6 +125,8 @@ Anyone with agent access can select **+ → VM terminal** in chat on a running V
 
 Select **Close** to end the shell. Terminal output does not enter the conversation. CLI credentials stay in the VM and are available to anyone who can prompt the agent
 
+For Apple Messages, [connect an agent to BubbleTerm](docs/bubbleterm.md) through a restricted SSH command instead of giving the VM a Mac login
+
 ## Connect GitHub CLI
 
 After entering a primary GitHub HTTPS URL or cloning over SSH, open **Settings → Agents → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**

@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+
+# The operator sets the mode in authorized_keys, never in the SSH request.
+mode=$1
+request=${SSH_ORIGINAL_COMMAND:-}
+if [[ ! $request =~ ^[A-Za-z0-9+/]+=*$ || ${#request} -gt 32768 ]]; then
+  echo 'Invalid BubbleTerm request' >&2
+  exit 2
+fi
+mapfile -d '' -t args < <(printf %s "$request" | base64 -d)
+case "$mode:${args[0]:-}" in
+  *:help|*: ) args=(help) ;;
+  read:chats|read:unread|read:history|read:search) ;;
+  send:chats|send:unread|send:history|send:search|send:send) ;;
+  *) echo 'BubbleTerm operation not permitted' >&2; exit 2 ;;
+esac
+exec "$HOME/.local/bin/bubbleterm" -host mac "${args[@]}"

@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+
+# Keep stdin free for the exact message body. SSH passes one opaque argument.
+args=$(printf '%s\0' "$@" | base64 -w0)
+exec ssh -T -o BatchMode=yes -o ClearAllForwardings=yes bubbleterm-relay "$args"
