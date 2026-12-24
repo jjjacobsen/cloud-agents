@@ -2,7 +2,7 @@
 # Package and tool maintenance shared by provisioning and guest upgrades.
 set -euo pipefail
 
-mise_version=2026.12.15 node_version=24.24.0 mise_data=/opt/mise
+mise_version=2026.12.17 node_version=24.24.0 mise_data=/opt/mise
 node_bin=$mise_data/installs/node/$node_version/bin
 
 check_guest() {
@@ -47,7 +47,7 @@ install_mise() (
   trap 'rm -rf -- "$tmp"' EXIT
   cd "$tmp"
   wget -q --timeout=30 --tries=3 "https://github.com/jdx/mise/releases/download/v$mise_version/mise-v$mise_version-linux-arm64.tar.gz" -O mise.tar.gz
-  echo '325f3dc74db7a37945af0468d0a37b08af5fa30f29c81b765c53e1d4e812488b  mise.tar.gz' | sha256sum -c -
+  echo 'c7d8159bbfa8539d91153066784d19de8f7c204f870dd2ad11f1bb12590dfb6a  mise.tar.gz' | sha256sum -c -
   tar -xzf mise.tar.gz mise/bin/mise
   install -m 755 mise/bin/mise /usr/local/bin/mise
 )
