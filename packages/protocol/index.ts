@@ -113,8 +113,8 @@ export type TerminalEvent =
   | { type: 'ready' }
   | { type: 'output'; data: string }
   | { type: 'exit'; error?: string };
-export type FeedbackRequest = { type: 'feedback'; kind: 'browser' | 'device'; text: string; history: string[] };
-export type FeedbackResult = { note?: string; message?: string; error?: string };
+export type FeedbackRequest = { type: 'feedback'; kind: 'browser' | 'device' | 'terminal'; text: string; history: string[] };
+export type FeedbackResult = { command?: string; incomplete?: boolean; note?: string; message?: string; error?: string };
 
 export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec; adminGrant?: string })
   | { type: 'watchThreads'; ids: string[] }
@@ -145,6 +145,7 @@ export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'adminTool'; id: string; runId: string; grant: string; request: AdminToolRequest }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
+  | { type: 'feedbackProgress'; id: string; progress: string }
   | { type: 'feedback'; id: string; result: FeedbackResult }
   | { type: 'usage'; id: string; result: UsageResult | { error: string } }
   | { type: 'mcp'; id: string; result: McpResult }

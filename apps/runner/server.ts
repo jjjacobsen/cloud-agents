@@ -255,7 +255,8 @@ function connect() {
       const controller = new AbortController();
       reviewing = { id, controller };
       try {
-        const result = await session.feedback(message, controller.signal, view.messages.findLast(row => row.role === 'assistant')?.text.slice(-3500) ?? '');
+        const result = await session.feedback(message, controller.signal, view.messages,
+          progress => send(connection, { type: 'feedbackProgress', id, progress }));
         send(connection, { type: 'feedback', id, result });
       } finally {
         reviewing = undefined;

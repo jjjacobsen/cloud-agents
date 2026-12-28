@@ -133,11 +133,11 @@ Anyone with access to the agent can select **+ → Browser** to watch the VM's d
 
 ## Interactive feedback
 
-As an administrator, open **+ → Interactive feedback** in main chat with the agent idle. Use an existing test environment and synthetic accounts. This uses the actual VM browser or assigned Android emulator, not an isolated copy. Navigation can change application state. Use **Take control** for manual browser steps. The terminal accepts manual commands only
+As an administrator, open **+ → Interactive feedback** in main chat with the agent idle. Use an existing test environment and synthetic accounts. This uses the actual VM browser or assigned Android emulator, not an isolated copy. Navigation can change application state. Use **Take control** for manual browser steps. In Terminal, ask for a command or enter `command: git status`. Review the proposal and select **Run command** at an empty shell prompt. The agent does not read terminal output
 
-Type a direction or select **Start mic** and pause between requests. Start with a full test URL or open the correct page first. Try “Click Dashboard”, then “The totals should align on the right”. The configured classifier or chat model separates feedback from directions. More complex navigation uses the chat model with the latest assistant reply and current control labels. Each direction can run up to six steps. **Add note** skips model calls
+Use **Ask agent** for a typed request, or select **Start mic** and pause between requests. You can switch views while recording. Check **Direction activity** for transcripts, progress and retries. Start with a full test URL or open the correct page first. Try “Click Dashboard”, then “The totals should align on the right”. Simple requests such as “Hit Next” can use the current controls directly. The classifier or chat model separates observations from directions. More complex requests use the chat model with recent main chat, environment references from instructions and recent directions. Navigation can use current control labels for up to six steps. **Save note** skips model calls
 
-Review the notes before you finish. **Exit to draft** puts them in the composer without sending. **End and submit** sends a single implementation request without sending an existing chat draft. Closing the tab can lose unsaved notes
+Review the notes before you finish. **Exit to draft** puts them in the composer without sending. **End and send notes** sends a single implementation request without sending an existing chat draft. Unfinished directions stay in the feedback window for review. Closing the tab can lose unsaved notes
 
 ## Sign in to a CLI
 

@@ -98,7 +98,15 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super();
     this.#remaining = processorOptions.maxSamples;
-    this.port.onmessage = () => this.#finish('done');
+    this.port.onmessage = ({ data }) => {
+      if (this.#stopped) return;
+      if (data === 'split') {
+        this.#flush();
+        this.port.postMessage('split');
+      } else if (data === 'flush') {
+        this.#finish('done');
+      }
+    };
   }
 
   #emit() {
@@ -110,20 +118,30 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
     this.#speechEnd = 0;
   }
 
-  #finish(reason) {
-    if (this.#stopped) return;
-    this.#stopped = true;
+  #flush() {
     if (this.#speaking) {
       const partial = this.#used % this.#frame;
       if (partial && this.#power > partial * speechPower) this.#speechEnd = this.#used;
-      this.#emit();
     }
+    this.#emit();
+    this.#power = 0;
+    this.#onset = 0;
+    this.#quiet = 0;
+    this.#speaking = false;
+  }
+
+  #finish(reason) {
+    if (this.#stopped) return;
+    this.#stopped = true;
+    this.#flush();
     this.port.postMessage(reason);
   }
 
   #readFrame() {
-    const voiced = this.#power > this.#frame * speechPower;
+    const power = this.#power / this.#frame;
+    const voiced = power > speechPower;
     this.#power = 0;
+    this.port.postMessage(Math.min(1, 4 * Math.sqrt(power)));
     if (!this.#speaking) {
       // Require 60 ms of energy to reject a brief click. Keep the sound before it.
       this.#onset = voiced ? this.#onset + 1 : 0;
@@ -140,8 +158,8 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
     if (voiced) {
       this.#speechEnd = this.#used;
       this.#quiet = 0;
-    } else if (++this.#quiet === 40) {
-      // After 800 ms of quiet, send the phrase. Keep only 200 ms of trailing quiet in it.
+    } else if (++this.#quiet === 60) {
+      // After 1200 ms of quiet, send the phrase. Keep only 200 ms of trailing quiet in it.
       const end = this.#used;
       this.#emit();
       this.#used = Math.min(end, this.#preRoll);

@@ -245,7 +245,15 @@ function connectTerminal(id: string, panel: HTMLElement, active: () => boolean, 
     socket.onmessage = socket.onclose = null;
     socket.close();
   }
-  return { disconnect, focus, input };
+  function run(command: string) {
+    // Do not append a proposal to a partially typed command or a running program's input.
+    if (!active() || paste.disabled || socket.readyState !== WebSocket.OPEN || screen.lastElementChild?.textContent !== 'agent$ ' ||
+        !command.trim() || command.length > 4000 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(command)) return false;
+    send(command + '\r');
+    focus();
+    return true;
+  }
+  return { disconnect, focus, input, run };
 }
 
 export function mountTerminal(host: HTMLElement, id: string) {
@@ -256,11 +264,11 @@ export function mountTerminal(host: HTMLElement, id: string) {
   panel.querySelector('header')!.remove();
   panel.querySelector('textarea')!.removeAttribute('autofocus');
   host.append(panel);
-  const { disconnect } = connectTerminal(id, panel, () => !host.inert);
-  return () => {
+  const { disconnect, run } = connectTerminal(id, panel, () => !host.inert);
+  return Object.assign(() => {
     disconnect();
     panel.remove();
-  };
+  }, { run });
 }
 
 function createTerminal(id: string, name: string, chat = false) {

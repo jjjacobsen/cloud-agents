@@ -1,13 +1,18 @@
 import { checkModel, loadProcessor, maxDuration, openVoiceMicrophone, requestTranscript, stopTracks, withDeadline } from './voice.ts';
 
+export type View = 'browser' | 'device' | 'terminal';
+
 export async function startFeedbackVoice(
-  onText: (text: string) => void,
+  onText: (text: string, kind: View) => void,
   onStatus: (message: string) => void,
   onError: (message: string) => void,
-): Promise<{ stop: () => Promise<void>; cancel: () => void }> {
+  getView: () => View,
+  onLevel: (level: number) => void,
+): Promise<{ stop: () => Promise<void>; cancel: () => void; split: () => void }> {
   const controller = new AbortController();
   const { signal } = controller;
-  const queue: Float32Array<ArrayBuffer>[] = [];
+  const queue: { clip: Float32Array<ArrayBuffer>; kind: View }[] = [];
+  const pendingSplits: View[] = [];
   let stream: MediaStream | undefined;
   let audio: AudioContext | undefined;
   let source: MediaStreamAudioSourceNode | undefined;
@@ -36,7 +41,15 @@ export async function startFeedbackVoice(
     stream = undefined;
     const context = audio;
     audio = undefined;
-    return closing = context && context.state !== 'closed' ? context.close() : Promise.resolve();
+    closing = context && context.state !== 'closed' ? context.close() : Promise.resolve();
+    onLevel(0);
+    return closing;
+  }
+
+  function split() {
+    if (!node || done) return;
+    pendingSplits.push(getView());
+    node.port.postMessage('split');
   }
 
   function cancel() {
@@ -56,8 +69,11 @@ export async function startFeedbackVoice(
   async function drain() {
     try {
       while (queue.length) {
-        const text = await requestTranscript(signal, mime, queue.shift()!);
-        if (text && !signal.aborted) onText(text);
+        const { clip, kind } = queue.shift()!;
+        if (!stopping) onStatus('Transcribing…');
+        const text = await requestTranscript(signal, mime, clip);
+        if (!stopping && !signal.aborted) onStatus('Listening…');
+        if (text && !signal.aborted) onText(text, kind);
       }
     } catch (error) {
       fail(error);
@@ -108,17 +124,22 @@ export async function startFeedbackVoice(
       channelCountMode: 'explicit',
       processorOptions: { maxSamples: context.sampleRate * maxDuration / 1000 },
     });
-    node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | 'done' | 'gap' | 'limit'>) => {
+    node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | number | 'done' | 'gap' | 'limit' | 'split'>) => {
       if (data === 'done' || data === 'limit') {
         done = true;
         resolveFlush(true);
         if (data === 'limit') void finish(true);
       } else if (data === 'gap') {
         fail(new Error('Feedback audio was interrupted'));
+      } else if (data === 'split') {
+        pendingSplits.shift();
+      } else if (typeof data === 'number') {
+        onLevel(data);
       } else if (queue.length >= 6) {
         fail(new Error('Feedback transcription could not keep up'));
       } else {
-        queue.push(data);
+        // The worklet sends all clips for the old view before its split acknowledgment.
+        queue.push({ clip: data, kind: pendingSplits[0] ?? getView() });
         draining ??= drain();
       }
     };
@@ -139,7 +160,7 @@ export async function startFeedbackVoice(
       if (Math.max(performance.now() - started, Date.now() - wallStarted) >= maxDuration) void finish(true);
     }, 1000);
     onStatus('Listening…');
-    return { stop: () => finish(), cancel };
+    return { stop: () => finish(), cancel, split };
   } catch (error) {
     fail(error);
     throw error;

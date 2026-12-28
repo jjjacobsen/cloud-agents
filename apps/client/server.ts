@@ -285,7 +285,8 @@ type WorkspaceResult = WorkspaceInfo | { error: string };
 type Request = FeedbackRequest | UsageRequest | { type: 'history'; before: number; tools?: number; thread?: string }
   | { type: 'threads'; automation: string } | { type: 'mcp'; request: McpRequest } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
 type Result = FeedbackResult | UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
-const requests = new Map<string, { runner: WebSocket; write: boolean; device?: string; cancel?: () => void; finish: (value: Result) => void }>();
+type FeedbackSession = { signal: AbortSignal; device: string; progress: (stage: string) => void };
+const requests = new Map<string, { runner: WebSocket; write: boolean; progress?: FeedbackSession['progress']; device?: string; cancel?: () => void; finish: (value: Result) => void }>();
 
 function machineWorking(entry: Registration) {
   return entry.queued || entry.compacting || entry.submitting.size > 0 || (entry.runner !== undefined && (
@@ -313,7 +314,7 @@ function removeMachine(id: string) {
   publishAgents();
 }
 
-function requestRunner(agent: string, payload: FeedbackRequest, session: { signal: AbortSignal; device: string }): Promise<FeedbackResult>;
+function requestRunner(agent: string, payload: FeedbackRequest, session: FeedbackSession): Promise<FeedbackResult>;
 function requestRunner(agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'threads' }>): Promise<{ threads: AutomationThread[] } | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'mcp' }>): Promise<McpResult>;
@@ -322,13 +323,15 @@ function requestRunner(agent: string, payload: Extract<Request, { type: 'skills'
 function requestRunner(agent: string, payload: Extract<Request, { type: 'workspace' }>): Promise<WorkspaceResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'environment' }>): Promise<EnvironmentResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'image' }>): Promise<{ picture?: Picture } | { error: string }>;
-function requestRunner(agent: string, payload: Request, session?: { signal: AbortSignal; device: string }): Promise<Result> {
+function requestRunner(agent: string, payload: Request, session?: FeedbackSession): Promise<Result> {
   if (managing(agent)) return Promise.resolve({ error: 'VM operation in progress' });
   const runner = agents.get(agent)?.runner;
   if (runner?.readyState !== WebSocket.OPEN) return Promise.resolve({ error: 'Agent offline' });
   return new Promise(resolve => {
     const id = randomUUID();
-    const viewer = payload.type === 'feedback' && session ? activeViewer(agent, session.device, payload.kind) : undefined;
+    const viewer = payload.type !== 'feedback' || !session ? undefined : payload.kind === 'terminal'
+      ? [...terminals.values()].find(t => t.agent === agent && t.device === session.device && !t.closing && t.peer.readyState === WebSocket.OPEN)?.peer
+      : activeViewer(agent, session.device, payload.kind);
     if (session && (!viewer || session.signal.aborted)) return resolve({ error: 'Reconnect the live view before running directions' });
     viewer?.once('close', cancel);
     function cancel() {
@@ -348,7 +351,7 @@ function requestRunner(agent: string, payload: Request, session?: { signal: Abor
       if (write) resolve(error);
       else finish(error);
     }, payload.type === 'usage' ? 13_000 : 80_000);
-    requests.set(id, { runner, write, finish, device: session?.device, cancel: session && cancel });
+    requests.set(id, { runner, write, finish, progress: session?.progress, device: session?.device, cancel: session && cancel });
     runner.send(JSON.stringify({ ...payload, id }));
   });
 }
@@ -379,6 +382,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     }
     api(req, res, identify(req), revoke, syncSettings, machineRequest, requestRunner).catch(error => {
       console.error(error);
+      if (res.headersSent) return res.end();
       if (backupApi) return fail(res, 500, 'Could not access backups');
       res.writeHead(500).end();
     });
@@ -613,6 +617,11 @@ function register(peer: WebSocket, id: string) {
         // No result: the runner retries the same send after a timeout.
         console.error('Could not confirm handoff enqueue');
       }
+      return;
+    }
+    if (parsed.type === 'feedbackProgress') {
+      const pending = requests.get(parsed.id);
+      if (pending?.runner === peer) pending.progress?.(parsed.progress);
       return;
     }
     if (parsed.type === 'feedback' || parsed.type === 'usage' || parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {

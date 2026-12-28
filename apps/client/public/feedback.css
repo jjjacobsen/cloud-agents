@@ -16,13 +16,13 @@
 }
 .feedback-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .feedback-dialog::backdrop { background: #141715b8; }
-.feedback-header, .feedback-footer, .feedback-stage-bar, .feedback-voice-bar, .feedback-actions, .feedback-views {
+.feedback-header, .feedback-footer, .feedback-stage-bar, .feedback-actions, .feedback-views {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.feedback-header { justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--line); }
-.feedback-kicker, .feedback-manual {
+.feedback-header { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.feedback-kicker {
   color: var(--muted);
   font-size: 11px;
   font-weight: 700;
@@ -33,6 +33,7 @@
 .feedback-agent {
   flex: 0 1 auto;
   min-width: 0;
+  margin-inline-start: auto;
   padding: 4px 10px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -62,14 +63,35 @@
 .feedback-stage-bar { flex-wrap: wrap; justify-content: space-between; padding: 8px; border-bottom: 1px solid var(--line); }
 .feedback-views { flex-wrap: wrap; gap: 4px; }
 .feedback-views button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-wash); color: var(--accent); }
-.feedback-manual { margin-inline-end: 5px; }
 .feedback-view-host, .feedback-terminal-host { grid-area: 2 / 1; min-height: 0; min-width: 0; }
 .feedback-terminal-host[inert] { visibility: hidden; }
 .feedback-view-host .viewer footer span { display: flex; align-items: center; }
 .feedback-controls { display: flex; flex-direction: column; overflow: auto; scrollbar-gutter: stable; }
-.feedback-directions, .feedback-voice, .feedback-notes { padding: 12px; }
-.feedback-voice, .feedback-notes { border-top: 1px solid var(--line); }
-.feedback-voice { background: var(--canvas); }
+.feedback-directions, .feedback-activity, .feedback-notes { padding: 12px; }
+.feedback-activity, .feedback-notes { border-top: 1px solid var(--line); }
+.feedback-activity { background: var(--canvas); }
+.feedback-entries {
+  max-height: 17rem;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  list-style: none;
+}
+.feedback-entries li { padding: 8px 4px 8px 0; border-top: 1px solid var(--line); }
+.feedback-entries strong { font-size: 12px; }
+.feedback-transcript, .feedback-entries pre {
+  margin: 4px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.feedback-entries pre {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--subtle);
+  font-family: var(--mono);
+}
 .feedback-notes { display: flex; flex: 1 0 9rem; flex-direction: column; min-height: 0; }
 .feedback-controls h3, .feedback-controls label { display: block; font-size: 14px; font-weight: 700; }
 .feedback-controls textarea {
@@ -88,19 +110,17 @@
 .feedback-controls textarea:focus { outline: none; border-color: var(--muted); }
 .feedback-notes textarea { flex: 1; min-height: 5rem; }
 .feedback-actions { flex-wrap: wrap; margin-block-start: 8px; }
-.feedback-voice-bar { justify-content: space-between; align-items: start; }
-.feedback-mic { flex: none; min-width: 6.6rem; }
+.feedback-recording { flex: none; width: 10rem; }
+.feedback-mic { width: 100%; white-space: nowrap; }
+.feedback-mic meter { width: 3rem; height: 14px; margin-inline-start: auto; }
 .feedback-mic[aria-pressed="true"] { border: 1px solid var(--error); background: var(--error-wash); color: var(--error); }
-.feedback-mic-status, .feedback-status, .feedback-finish-status, .feedback-voice-count {
+.feedback-mic-status, .feedback-entry-status, .feedback-finish-status {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
-.feedback-status, .feedback-mic-status { height: 2.7em; overflow: auto; }
-.feedback-status { margin-top: 6px; }
-.feedback-mic-status { margin-top: 3px; }
-.feedback-voice-pending { margin-top: 7px; }
+.feedback-mic-status { height: 2.7em; margin-top: 3px; overflow: auto; }
 .feedback-dialog [data-error] { color: var(--error); }
 .feedback-footer { justify-content: end; padding: 10px 16px; border-top: 1px solid var(--line); }
 .feedback-footer button { flex: none; }
@@ -110,6 +130,8 @@
   .feedback-dialog { width: 98vw; height: 97dvh; border-radius: 12px; }
   .feedback-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(17rem, 48dvh) auto; overflow: auto; }
   .feedback-controls { overflow: visible; scrollbar-gutter: auto; }
+  .feedback-header h2 { font-size: 18px; }
+  .feedback-header .feedback-agent { padding-inline: 6px; }
   .feedback-notes { min-height: 12rem; }
   .feedback-controls textarea { font-size: 16px; }
   .feedback-footer { flex-wrap: wrap; }

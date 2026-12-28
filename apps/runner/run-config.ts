@@ -42,6 +42,7 @@ export function makeRunConfig(initialConfig: RunnerConfig, selectModel: (choice?
     get orchestrator() { return (pinned ?? next).orchestrator; },
     get worker() { return (pinned ?? next).worker; },
     get image() { return (pinned ?? next).config.image; },
+    get instructions() { return (pinned ?? next).config.instructions; },
     get classifier() { return (pinned ?? next).config.classifier; },
     async restore(harness: Harness, target: Conversation, first?: EntryId) {
       const saved = await harness.snapshot(RunConfig, target.id, context);

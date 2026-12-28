@@ -61,6 +61,13 @@ export { loadModelConfig } from './models.ts';
 const demoModel = { provider: 'faux', modelId: 'faux-1' };
 const historyPageSize = 50;
 
+function feedbackContext(messages: View['messages'], instructions: string) {
+  const recent = messages.filter(row => !row.thread && (row.role === 'assistant' || row.role === 'user')).slice(-8);
+  const chat = recent.map(row => row.role + ': ' + row.text).join('\n').slice(-12000);
+  const environments = instructions.split('\n').filter(line => /https?:\/\/|\b(?:demo|staging|stage|dev|preview)\b/i.test(line));
+  return 'Recent main chat:\n' + chat + '\nEnvironment references:\n' + environments.join('\n').slice(-5000);
+}
+
 const count = defineTool({
   name: 'sample_count',
   description: 'Count from one to five',
@@ -621,10 +628,10 @@ export async function openSession(path: string, publish: (view: View, thread?: s
           return run ? { ...message, run } : message;
         }) };
       },
-      feedback(request: FeedbackRequest, signal: AbortSignal, summary: string) {
+      feedback(request: FeedbackRequest, signal: AbortSignal, messages: View['messages'], progress: (stage: string) => void) {
         const { provider, modelId } = runConfig.orchestrator.model!;
         return guideFeedback(models, { orchestrator: { provider, modelId, thinking: '' }, classifier: runConfig.classifier },
-          request, signal, summary);
+          request, signal, feedbackContext(messages, runConfig.instructions), progress);
       },
       async authorize(request: AuthorizationRequest, interaction: ProviderInteraction) {
         if (request.method === 'local-save' || request.method === 'local-remove') {

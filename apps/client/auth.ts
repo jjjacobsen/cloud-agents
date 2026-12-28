@@ -221,7 +221,7 @@ export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
-    (agent: string, payload: FeedbackRequest, session: { signal: AbortSignal; device: string }): Promise<FeedbackResult>;
+    (agent: string, payload: FeedbackRequest, session: { signal: AbortSignal; device: string; progress: (stage: string) => void }): Promise<FeedbackResult>;
     (agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
     (agent: string, payload: { type: 'threads'; automation: string }): Promise<{ threads: AutomationThread[] } | { error: string }>;
     (agent: string, payload: { type: 'mcp'; request: McpRequest }): Promise<McpResult>;
@@ -287,16 +287,21 @@ export async function api(
     const body = await readBody(req, res);
     if (!body) return;
     const { kind, text, history } = body;
-    if ((kind !== 'browser' && kind !== 'device') || typeof text !== 'string' || !text.trim() || text.length > 4000 ||
+    if ((kind !== 'browser' && kind !== 'device' && kind !== 'terminal') || typeof text !== 'string' || !text.trim() || text.length > 4000 ||
       !Array.isArray(history) || history.length > 4 || history.some(line => typeof line !== 'string' || line.length > 4000)) {
       return fail(res, 400, 'Invalid feedback direction');
     }
     if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
     const controller = new AbortController();
     res.once('close', () => controller.abort());
-    const result = await requestRunner(feedback, { type: 'feedback', kind, text, history }, { signal: controller.signal, device: device!.id });
-    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
-    return json(res, result.error ? 409 : 200, result);
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+    const progress = (stage: string) => {
+      if (!controller.signal.aborted) res.write(JSON.stringify({ progress: stage }) + '\n');
+    };
+    progress('Connecting to agent…');
+    const result = await requestRunner(feedback, { type: 'feedback', kind, text, history }, { signal: controller.signal, device: device!.id, progress });
+    res.end(JSON.stringify(identify(req)?.admin ? result : { error: 'Admin access required' }) + '\n');
+    return;
   }
   if (path === '/api/usage') return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })) });
   if (usage) {
