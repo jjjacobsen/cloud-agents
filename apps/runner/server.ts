@@ -16,6 +16,8 @@ import { guestBrowser } from './browser.ts';
 import { guestTerminals } from './terminal.ts';
 import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
+import type { AdminToolResult } from '../../packages/protocol/admin-tools.ts';
+import type { AdminSend } from './admin-tools.ts';
 
 const { values } = parseArgs({ options: { guest: { type: 'boolean' }, agent: { type: 'string' } } });
 const guest = Boolean(values.guest);
@@ -67,6 +69,31 @@ async function sendHandoff(runId: string, text: string, signal?: AbortSignal) {
   return 'No handoff confirmation from the web server';
 }
 
+const adminRequests = new Map<string, { connection: WebSocket; resolve: (result: AdminToolResult) => void }>();
+const sendAdmin: AdminSend = async ({ id: runId, grant }, request, signal) => {
+  signal?.throwIfAborted();
+  const connection = socket;
+  if (connection?.readyState !== WebSocket.OPEN) return { error: 'Web server is offline' };
+  const id = randomUUID();
+  const { promise, resolve } = Promise.withResolvers<AdminToolResult>();
+  const unconfirmed = () => resolve({ error: 'No confirmation from the web server. The change may have applied. Do not retry blindly' });
+  const timer = setTimeout(unconfirmed, 15_000);
+  connection.once('close', unconfirmed);
+  signal?.addEventListener('abort', unconfirmed, { once: true });
+  adminRequests.set(id, { connection, resolve });
+  try {
+    connection.send(JSON.stringify({ type: 'adminTool', id, runId, grant, request } satisfies ServerMessage), error => {
+      if (error) unconfirmed();
+    });
+    return await promise;
+  } finally {
+    adminRequests.delete(id);
+    clearTimeout(timer);
+    connection.off('close', unconfirmed);
+    signal?.removeEventListener('abort', unconfirmed);
+  }
+};
+
 let model = await loadModelConfig();
 const configPath = join(state, `${id}-profile.json`);
 const initialConfig: RunnerConfig = existsSync(configPath)
@@ -85,7 +112,7 @@ function start(config: RunnerConfig) {
     // Bind the alert to the connection that saw the settlement, not a later reconnect.
     const connection = socket;
     if (connection?.readyState === WebSocket.OPEN) return () => send(connection, { type: 'completion', id: runId });
-  }, sendHandoff, (thread, message) => send(socket, { type: 'threadError', thread, message }));
+  }, sendAdmin, sendHandoff, (thread, message) => send(socket, { type: 'threadError', thread, message }));
 }
 if (guest) startGitHub();
 let session = await start(initialConfig);
@@ -191,6 +218,11 @@ function connect() {
     if (message.type === 'handoffResult') {
       const request = handoffs.get(message.id);
       if (request?.connection === connection) request.resolve(message);
+      return;
+    }
+    if (message.type === 'adminToolResult') {
+      const request = adminRequests.get(message.id);
+      if (request?.connection === connection) request.resolve(message.result);
       return;
     }
     if (message.type === 'watchThreads') return session.watchThreads(message.ids);
@@ -346,8 +378,12 @@ function connect() {
         || !Number.isInteger(handoff.step) || handoff.step < 0 || handoff.step > 2 * handoffLimit)) {
       return send(connection, { type: 'error', id, message: 'Invalid handoff recipient' });
     }
+    const { adminGrant } = message;
+    if (adminGrant !== undefined && (typeof adminGrant !== 'string' || !/^[a-f0-9-]{36}$/.test(adminGrant) || handoff || message.thread !== undefined || message.fresh !== undefined)) {
+      return send(connection, { type: 'error', id, message: 'Invalid admin permission' });
+    }
     try {
-      await session.submit(id, author, text, images, options, handoff, message.thread, message.fresh);
+      await session.submit(id, author, text, images, options, handoff, message.thread, message.fresh, adminGrant);
       send(connection, { type: 'ack', id });
     } catch {
       const files = images?.some(picture => picture.mimeType === 'application/octet-stream');

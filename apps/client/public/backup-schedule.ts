@@ -2,7 +2,7 @@ import type { BackupSchedule as Schedule, BackupScheduleStatus as BackupStatus }
 
 type Draft = Omit<Schedule, 'days'> & { days: string };
 
-const editors = new WeakMap<HTMLElement, { id: string; refresh: () => Promise<void> }>();
+const editors = new WeakMap<HTMLElement, { id?: string; refresh: () => Promise<void> }>();
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const zones = [...new Set(['UTC', localZone, ...Intl.supportedValuesOf('timeZone')])].sort();
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -18,15 +18,15 @@ function text(node: HTMLElement, value: string) {
   if (node.textContent !== value) node.textContent = value;
 }
 
-export function setupBackupSchedule(section: HTMLElement, id: string) {
+export function setupBackupSchedule(section: HTMLElement, id?: string) {
   const editor = editors.get(section);
-  if (editor?.id === id) {
+  if (editor && editor.id === id) {
     void editor.refresh();
     return;
   }
 
-  const key = `cloud-agents-backup-schedule:${id}`;
-  const path = `/api/backup-schedule/${encodeURIComponent(id)}`;
+  const key = `cloud-agents-backup-schedule:${id ?? '@installation'}`;
+  const path = id === undefined ? '/api/installation-backups/schedule' : `/api/backup-schedule/${encodeURIComponent(id)}`;
   const list = `backup-schedule-zones-${++listId}`;
   const title = `backup-schedule-title-${listId}`;
   const now = new Date();
@@ -39,9 +39,9 @@ export function setupBackupSchedule(section: HTMLElement, id: string) {
   section.classList.add('settings-card', 'backup-schedule');
   section.setAttribute('aria-labelledby', title);
   section.innerHTML = `
-    <header><h3 id="${title}">Backups</h3><a href="/settings/backups">View archives</a></header>
+    <header><h3 id="${title}">${id === undefined ? 'Installation backup schedule' : 'Backups'}</h3>${id === undefined ? '' : '<a href="/settings/backups">View archives</a>'}</header>
     <form method="post">
-      <label class="backup-schedule-toggle"><input type="checkbox" name="enabled" disabled>Schedule VM backups</label>
+      <label class="backup-schedule-toggle"><input type="checkbox" name="enabled" disabled>${id === undefined ? 'Schedule installation backups' : 'Schedule VM backups'}</label>
       <fieldset disabled>
         <label>Frequency<select name="frequency"><option value="days">Every N days</option><option value="weekly">Weekly</option></select></label>
         <label>Retention<select name="mode"><option value="replace">Replace rolling backup only</option><option value="keep">Keep all scheduled backups</option></select></label>

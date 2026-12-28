@@ -3,8 +3,8 @@ import { WebSocket } from 'ws';
 import { viewerResponse } from './viewers.ts';
 import { maintenanceLimit } from '../../packages/protocol/revision.ts';
 import type { Agent } from '../../packages/protocol/index.ts';
-import { backupDirectory, finishTransfer, listBackups, prepareBackup, prepareRestore, readBackup, type BackupMetadata } from './backups.ts';
-import { backupMetadata, restoreAgent, machineRecord, provisionJobs, rememberMachine, retireAgent, saveProvisionJob, slugFor, settings } from './settings.ts';
+import { finishTransfer, listBackups, prepareBackup, prepareInstallationVmBackup, prepareRestore, readBackup, type BackupMetadata } from './backups.ts';
+import { agentNameConflict, backupMetadata, managedMachines, machineRecord, newAgentName, provisionJobs, rememberMachine, reserveRestoreName, restoreAgent, retireAgent, saveProvisionJob, settings } from './settings.ts';
 
 type Size = { cpus: number; memory: number; disk: number };
 type Vm = Size & { revision: string; id: string; arch: string; status: 'running' | 'stopped' | 'unknown' };
@@ -14,20 +14,31 @@ type Inventory = Capacity & { revision: string; vms: Vm[]; android?: Android };
 export type Maintenance = 'update' | 'upgrade';
 type Operation = {
   id: string; requestId: string; action: string; done?: (error?: string, rebooted?: boolean) => void;
-  backupDone?: (error?: string) => void; restore?: BackupMetadata; settled?: boolean;
+  backupDone?: (error?: string) => void; installationDone?: (error?: string) => void; restore?: BackupMetadata; settled?: boolean;
 };
 type Progress = { id: string; name: string; action: 'backup' | 'restore' | 'start'; done?: boolean; error?: string };
 const progress = new Map<string, Progress>();
-type Host = { socket: WebSocket; inventory?: Inventory; updated: number; operations: Map<string, Operation> };
+type Host = { id: string; socket: WebSocket; inventory?: Inventory; updated: number; operations: Map<string, Operation> };
 const hosts = new Map<string, Host>();
+const finishingTransfers = new Map<string, Operation>();
 const errors = new Map<string, string>();
+let installationLocked = false;
+
+export function installationBackupActive() {
+  return installationLocked;
+}
+
+export function lockInstallationBackup() {
+  installationLocked = true;
+  return () => { installationLocked = false; };
+}
 
 function provisioningBusy(id: string) {
   return provisionJobs().some(job => job.host === id && (job.status === 'creating' || job.status === 'connecting'));
 }
 
 function busy(id: string) {
-  return Boolean(hosts.get(id)?.operations.size) || provisioningBusy(id);
+  return installationLocked || finishingTransfers.has(id) || Boolean(hosts.get(id)?.operations.size) || provisioningBusy(id);
 }
 
 function live(host: Host | undefined) {
@@ -46,7 +57,8 @@ export function liveInventory(id: string) {
 }
 
 export function hostInventory() {
-  return new Map([...hosts].map(([id, host]) => [id, { inventory: live(host), busy: busy(id) }]));
+  return new Map([...new Set([...hosts.keys(), ...finishingTransfers.keys()])].map(id =>
+    [id, { inventory: live(hosts.get(id)), busy: busy(id) }]));
 }
 
 function hostCapacity({ cpus, memory, availableMemory, disk, availableDisk }: Inventory): Capacity {
@@ -75,10 +87,9 @@ function sendCreate(socket: WebSocket, id: string, { cpus, memory, disk }: Size,
 }
 
 export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
-  const { host, name, source } = body;
-  if (typeof host !== 'string' || typeof name !== 'string' || !slugFor(name) || name.trim().length > 64) {
-    throw new Error('Choose a host and enter a name with letters or numbers');
-  }
+  const { host, group, source } = body;
+  if (typeof host !== 'string') throw new Error('Choose a host');
+  const name = newAgentName(body.name, group);
   const entry = hosts.get(host);
   const capacity = live(entry);
   if (!entry || !capacity) throw new Error('Host offline');
@@ -95,10 +106,8 @@ export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
     if (vm.status !== 'stopped' || current.runner !== 'offline') throw new Error('The source VM must be stopped');
     sizes = vm;
   }
-  const pending = provisionJobs().filter(job => job.status === 'creating' || job.status === 'connecting');
-  if ([...settings().agents, ...pending].some(agent => slugFor(agent.name) === slugFor(name))) {
-    throw new Error('That agent URL is already in use');
-  }
+  const conflict = agentNameConflict(name);
+  if (conflict) throw new Error(conflict);
   const id = 'ca-' + randomBytes(6).toString('hex');
   const vm = {
     id, cpus: size(sizes.cpus, 1, Math.min(64, capacity.cpus)),
@@ -106,29 +115,29 @@ export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
     disk: size(sizes.disk, 8, Math.min(4096, capacity.availableDisk)),
   };
   rememberMachine(host, vm);
-  saveProvisionJob({ id, host, name: name.trim(), status: 'creating', source });
+  saveProvisionJob({ id, host, name, status: 'creating', source, group_id: typeof group === 'string' && group ? group : null });
   sendCreate(entry.socket, id, vm, source);
-  return { id };
+  return { id, name };
 }
 
 export function managing(id: string) {
-  return [...hosts.values()].some(host => host.operations.has(id));
+  return installationLocked || [...finishingTransfers.values()].some(operation => operation.id === id) || [...hosts.values()].some(host => host.operations.has(id));
 }
 
-function run(host: Host, id: string, action: string, options?: Pick<Operation, 'restore' | 'done' | 'backupDone'> & { requestId?: string; resources?: Size }) {
+function run(host: Host, id: string, action: string, options?: Pick<Operation, 'restore' | 'done' | 'backupDone' | 'installationDone'> & { requestId?: string; resources?: Size }) {
   const requestId = options?.requestId ?? randomUUID();
-  const operation = { id, requestId, action, restore: options?.restore, done: options?.done, backupDone: options?.backupDone };
+  const operation = { id, requestId, action, restore: options?.restore, done: options?.done, backupDone: options?.backupDone, installationDone: options?.installationDone };
   errors.delete(id);
   host.operations.set(id, operation);
   host.socket.send(JSON.stringify({ type: 'manage', id, action, requestId, ...options?.resources }), error => {
-    if (error && host.operations.get(id) === operation) complete(host, operation, 'Could not send VM operation to host');
+    if (error && host.operations.get(id) === operation) void complete(host, operation, 'Could not send VM operation to host');
   });
 }
 
 export async function maintain(owner: string, id: string, action: Maintenance, reconnect: () => Promise<boolean>) {
   const host = hosts.get(owner);
   if (!host || !live(host)) throw new Error('Host offline');
-  if (provisioningBusy(owner) || managing(id) || host.operations.size >= maintenanceLimit ||
+  if (provisioningBusy(owner) || finishingTransfers.has(owner) || managing(id) || host.operations.size >= maintenanceLimit ||
       [...host.operations.values()].some(operation => !operation.done)) throw new Error('Host busy');
   try {
     const rebooted = await new Promise<boolean>((resolve, reject) => {
@@ -145,21 +154,28 @@ export async function maintain(owner: string, id: string, action: Maintenance, r
   }
 }
 
-function complete(host: Host, operation: Operation, error?: string, rebooted?: boolean) {
+async function complete(host: Host, operation: Operation, error?: string, rebooted?: boolean) {
   if (operation.settled) return false;
   operation.settled = true;
-  // Maintenance holds its slot until the runner check finishes.
-  if (!operation.done) host.operations.delete(operation.id);
-  operation.done?.(error, rebooted);
-  const { id, requestId, action } = operation;
+  const { id, requestId, action, installationDone } = operation;
   if (action === 'restore' || action === 'backup') {
+    // Publication and cleanup can outlast the host connection. Keep its slot until they finish.
+    finishingTransfers.set(host.id, operation);
     try {
-      if (!finishTransfer(requestId, !error)) error ??= 'The archive transfer did not complete';
+      if (!await finishTransfer(requestId, !error)) error ??= 'The archive transfer did not complete';
     } catch {
-      error ??= 'Could not publish the backup';
-    }
+      error ??= 'Could not finish the backup transfer';
+    } finally { finishingTransfers.delete(host.id); }
   }
+  // Maintenance holds its slot until the runner check finishes.
+  if (!operation.done) host.operations.delete(id);
+  operation.done?.(error, rebooted);
+  if (action === 'restore') reserveRestoreName(id);
   if (error) errors.set(id, error);
+  if (installationDone) {
+    installationDone(error);
+    return !error;
+  }
   const item = progress.get(id);
   if (item && !item.done && (action !== 'restore' || error)) {
     item.done = true;
@@ -185,36 +201,75 @@ function restoreInfo(data: BackupMetadata, lookup: Lookup) {
   else if (busy(host) || managing(id)) reason = 'Host busy';
   else if (inventory.android?.assigned === id) reason = 'Detach the Android device first';
   else if (vm && vm.status !== 'stopped' || current && current.runner !== 'offline') reason = 'Stop the VM first';
-  else if (settings().agents.some(agent => agent.id !== id && slugFor(agent.name) === slugFor(name))) reason = 'Agent name already in use';
+  else if (!current) reason = agentNameConflict(name, id) ?? '';
   return { existing, canRestore: !reason, reason };
 }
 
 export async function backupStatus(lookup: Lookup) {
-  const archives = await listBackups();
-  const backups = archives.map(({ file, metadata, bytes, version }) => {
-    const { id, host, name, created } = metadata;
-    return { file, version, id, host, name, created, bytes, ...restoreInfo(metadata, lookup) };
-  });
-  return { backups, directory: backupDirectory, operations: [...progress.values()] };
+  const { backups: archives, storage } = await listBackups();
+  const backups = archives.map(({ metadata, ...archive }) => metadata
+    ? { ...archive, id: metadata.id, name: metadata.name, host: metadata.host, ...restoreInfo(metadata, lookup) }
+    : { ...archive, canRestore: false, existing: false });
+  return { backups, storage, operations: [...progress.values()] };
 }
 
 export async function restoreBackup(body: Record<string, unknown>, lookup: Lookup, authorized: () => boolean) {
-  const { file, version } = body;
-  if (typeof file !== 'string' || typeof version !== 'string') throw new Error('Choose a backup');
-  const { metadata: data, version: current } = await readBackup(file);
+  const { directory, file, version } = body;
+  if (typeof directory !== 'string' || typeof file !== 'string' || typeof version !== 'string') throw new Error('Choose a backup');
+  const { metadata: data, version: current } = await readBackup(directory, file);
   if (!authorized()) throw new Error('Administrator access required');
   if (version !== current) throw new Error('The backup changed');
   if (body.confirmation !== data.name) throw new Error('Enter the exact agent name');
   const { reason } = restoreInfo(data, lookup);
   if (reason) throw new Error(reason);
   const requestId = randomUUID();
-  prepareRestore(requestId, file, version);
-  progress.set(data.id, { id: data.id, name: data.name, action: 'restore' });
+  prepareRestore(requestId, directory, file, version);
+  const currentName = settings().agents.find(agent => agent.id === data.id)?.name;
+  if (!currentName) reserveRestoreName(data.id, data.name);
+  progress.set(data.id, { id: data.id, name: currentName ?? data.name, action: 'restore' });
   run(hosts.get(data.host)!, data.id, 'restore', { requestId, restore: data });
 }
 
 function readyForBackup(status: string, runner: Agent['status']) {
   return status === 'stopped' && runner === 'offline' || status === 'running' && (runner === 'idle' || runner === 'finished');
+}
+
+type InstallationVm = Pick<Vm, 'id' | 'arch' | 'status'> & { host: string };
+
+export function installationVmPlan(ready: (id: string, status: string) => boolean) {
+  const jobs = provisionJobs();
+  if (installationLocked || finishingTransfers.size || [...hosts.keys()].some(busy) || jobs.some(job => ['creating', 'connecting'].includes(job.status))) return;
+  const machines = managedMachines();
+  const registered = new Set(settings().agents.map(agent => agent.id));
+  const owners = new Map(machines.map(vm => [vm.id, vm.host]));
+  for (const [host, entry] of hosts) {
+    const inventory = live(entry);
+    if (!inventory || inventory.vms.some(vm => owners.get(vm.id) !== host)) return;
+  }
+  const plan: InstallationVm[] = [];
+  for (const { id, host } of machines) {
+    const inventory = live(hosts.get(host));
+    if (!inventory) return;
+    const vm = inventory.vms.find(vm => vm.id === id);
+    // Failed creates leave a reservation even after the next job replaces the failed one.
+    if (!vm && !registered.has(id)) continue;
+    if (!vm || !ready(id, vm.status)) return;
+    plan.push({ id, host, arch: vm.arch, status: vm.status });
+  }
+  return plan;
+}
+
+export async function captureInstallationVm(vm: InstallationVm, destination: string) {
+  const { id, host: owner, status } = vm;
+  const host = hosts.get(owner);
+  if (!host || live(host)?.vms.find(vm => vm.id === id)?.status !== status) {
+    throw new Error('A host or VM changed state during the backup');
+  }
+  const requestId = randomUUID();
+  prepareInstallationVmBackup(requestId, backupMetadata(id, true), destination);
+  await new Promise<void>((resolve, reject) => {
+    run(host, id, 'backup', { requestId, installationDone: error => error ? reject(new Error(error)) : resolve() });
+  });
 }
 
 function startBackup(host: Host, { id, name }: Agent, rolling?: string, backupDone?: Operation['backupDone']) {
@@ -300,7 +355,7 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
 
 export function registerHost(socket: WebSocket, id: string, removed: (id: string) => void, sync: () => void) {
   if (hosts.has(id)) return socket.close(4003);
-  const host: Host = { socket, updated: 0, operations: new Map() };
+  const host: Host = { id, socket, updated: 0, operations: new Map() };
   hosts.set(id, host);
   const pending = provisionJobs().find(job => job.host === id && job.status === 'creating');
   if (pending) {
@@ -310,12 +365,12 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
   }
   socket.on('close', () => {
     for (const operation of host.operations.values()) {
-      complete(host, operation, 'Host disconnected. Check the VM state before retrying');
+      void complete(host, operation, 'Host disconnected. Check the VM state before retrying');
     }
     hosts.delete(id);
     if (host.inventory?.android?.ready) sync();
   });
-  socket.on('message', data => {
+  socket.on('message', async data => {
     let message;
     try { message = JSON.parse(data.toString()); } catch { return socket.close(1007); }
     if (message?.type === 'viewerFrame' || message?.type === 'viewerExit') return viewerResponse(socket, message);
@@ -338,7 +393,7 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
     if (message?.type === 'managed') {
       const operation = host.operations.get(message.id);
       if (!operation || operation.requestId !== message.requestId || operation.action !== message.action) return;
-      if (!complete(host, operation, message.ok === true ? undefined : message.error || 'VM operation failed', message.rebooted)) return;
+      if (!await complete(host, operation, message.ok === true ? undefined : message.error || 'VM operation failed', message.rebooted)) return;
       if (operation.restore) {
         restoreAgent(operation.restore);
         sync();

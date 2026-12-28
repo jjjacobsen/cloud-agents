@@ -1,9 +1,10 @@
-import type { Agent } from '../../../packages/protocol/index.ts';
+import type { Agent, AgentGroup, AgentLayout } from '../../../packages/protocol/index.ts';
 import { enhanceSelect } from './controls.ts';
 
-type Group = { id: string; name: string; collapsed: boolean; agents: string[] };
-type Item = Group | string;
-type SavedLayout = Item[] | { groups: Group[]; ungrouped: string[] };
+type Item = AgentLayout[number];
+type Group = AgentGroup;
+type LocalGroup = Group & { collapsed: boolean };
+type SavedLayout = (LocalGroup | string)[] | { groups: LocalGroup[]; ungrouped: string[] };
 type ListState = 'connecting' | 'reconnecting';
 
 const statusLabels = { idle: 'Idle', running: 'Running', finished: 'Finished', error: 'Error', offline: 'Offline', connecting: 'Connecting', reconnecting: 'Reconnecting' };
@@ -25,7 +26,7 @@ function insert<T>(items: T[], item: T, target?: T, after = false) {
   items.splice(index === -1 ? items.length : index + Number(after), 0, item);
 }
 
-export function setupSidebar(agentPath: (agent: Agent) => string) {
+export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (body: { previous?: AgentLayout; layout: AgentLayout; names: Record<string, string> }) => Promise<unknown>) {
   const nav = document.querySelector<HTMLElement>('#agents')!;
   const navLinks = document.querySelector<HTMLElement>('#agent-links')!;
   const template = document.querySelector<HTMLTemplateElement>('#agent-link')!;
@@ -36,7 +37,8 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
   const noMatches = document.querySelector<HTMLElement>('#agent-search-empty')!;
   const edit = document.querySelector<HTMLButtonElement>('#edit-sidebar')!;
   const dialog = document.querySelector<HTMLDialogElement>('#sidebar-organizer')!;
-  const done = document.querySelector<HTMLButtonElement>('#sidebar-done')!;
+  const cancel = document.querySelector<HTMLButtonElement>('#sidebar-cancel')!;
+  const save = document.querySelector<HTMLButtonElement>('#sidebar-save')!;
   const create = document.querySelector<HTMLButtonElement>('#sidebar-new-group')!;
   const form = document.querySelector<HTMLFormElement>('#sidebar-group-form')!;
   const nameInput = form.querySelector('input')!;
@@ -46,29 +48,48 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
   const links = new Map<string, HTMLAnchorElement>();
   let agents = new Map<string, Agent>();
   let key = '';
-  let layout: Item[] = [];
+  let admin = false;
+  let legacy: AgentLayout = [];
+  let shared: AgentLayout | undefined;
+  let sharedKey: string | undefined;
+  let previousLayout: AgentLayout | undefined;
+  let collapsed = new Set<string>();
+  let layout: AgentLayout = [];
+  const draftedNames = new Map<string, string>();
   let renaming: Group | undefined;
   let formTrigger: HTMLButtonElement;
+  let saving = false;
 
   function groups() { return layout.filter((item): item is Group => typeof item !== 'string'); }
-  function group(id: string) { return layout.find((item): item is Group => typeof item !== 'string' && item.id === id)!; }
+  function group(id: string) { return groups().find(item => item.id === id)!; }
 
-  function topLevel() {
-    const assigned = new Set(layout.flatMap(item => typeof item === 'string' ? [item] : item.agents));
-    return [...layout, ...Array.from(agents.keys()).filter(id => !assigned.has(id))];
+  function topLevel(items = layout) {
+    const assigned = new Set(items.flatMap(item => typeof item === 'string' ? [item] : item.agents));
+    return [...items, ...Array.from(agents.keys()).filter(id => !assigned.has(id))];
   }
 
-  function visibleTopLevel() {
-    return topLevel().filter(item => typeof item !== 'string' || agents.has(item));
+  function visibleTopLevel(items = layout) {
+    return topLevel(items).filter(item => typeof item === 'string' ? agents.has(item) : admin || item.agents.some(id => agents.has(id)));
   }
 
-  function save(message = '') {
-    try {
-      localStorage.setItem(key, JSON.stringify(layout));
-    } catch {
-      message = 'Cannot save agent groups in this browser';
-    }
+  function shortName(id: string, items?: AgentLayout) {
+    const name = agents.get(id)!.name;
+    const entry = items?.find((item): item is Group => typeof item !== 'string' && item.agents.includes(id));
+    const prefix = entry && `${entry.name} - `;
+    return prefix && name.startsWith(prefix) ? name.slice(prefix.length) : name;
+  }
+
+  function editorName(id: string, group?: Group) {
+    return draftedNames.get(id) ?? shortName(id, shared ?? (group ? [group] : undefined));
+  }
+
+  function report(message: string, error = false) {
     status.textContent = message;
+    status.toggleAttribute('data-error', error);
+  }
+
+  function updateSave() {
+    save.disabled = saving || !form.hidden;
   }
 
   function fitSearch() {
@@ -87,10 +108,10 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
       if (!link.hidden) count++;
     }
     for (const element of navLinks.querySelectorAll<HTMLElement>('.agent-group')) {
-      const info = group(element.dataset.group!);
+      const id = element.dataset.group!;
       const toggle = element.querySelector('button')!;
       const children = element.querySelector<HTMLElement>('.agent-group-links')!;
-      const expanded = Boolean(query) || !info.collapsed;
+      const expanded = Boolean(query) || !collapsed.has(id);
       element.hidden = Boolean(query) && !children.querySelector('a:not([hidden])');
       toggle.disabled = Boolean(query);
       toggle.setAttribute('aria-expanded', String(expanded));
@@ -140,7 +161,8 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
       if (link === active) focus = link;
       return link;
     };
-    navLinks.replaceChildren(...visibleTopLevel().map(entry => {
+    const scroll = nav.scrollTop;
+    navLinks.replaceChildren(...visibleTopLevel(shared ?? legacy).map(entry => {
       if (typeof entry === 'string') return agentLink(entry);
       const section = document.createElement('div');
       section.className = 'agent-group';
@@ -158,8 +180,12 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
       list.append(...entry.agents.filter(id => agents.has(id)).map(agentLink));
       toggle.setAttribute('aria-controls', list.id);
       toggle.addEventListener('click', () => {
-        entry.collapsed = !entry.collapsed;
-        save();
+        if (!collapsed.delete(entry.id)) collapsed.add(entry.id);
+        try {
+          localStorage.setItem(`${key}:collapsed`, JSON.stringify([...collapsed]));
+        } catch {
+          // Keep the current collapse state when storage is unavailable.
+        }
         filterNavigation();
       });
       if (activeGroup === entry.id) focus = toggle;
@@ -167,6 +193,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
       return section;
     }));
     filterNavigation();
+    nav.scrollTop = scroll;
     focus?.focus({ preventScroll: true });
   }
 
@@ -178,8 +205,9 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
       link.title = agent.name;
       link.setAttribute('aria-label', `${agent.name}: ${statusLabels[current]}`);
       link.setAttribute('aria-current', String(id === selected));
-      link.querySelector('.avatar')!.textContent = agent.name.charAt(0).toUpperCase();
-      link.querySelector('strong')!.textContent = agent.name;
+      const name = shortName(id, shared);
+      link.querySelector('.avatar')!.textContent = name.charAt(0).toUpperCase();
+      link.querySelector('strong')!.textContent = name;
       link.querySelector('.agent-status')!.textContent = statusLabels[current];
       link.querySelector<HTMLElement>('.dot')!.dataset.state = current;
     }
@@ -195,6 +223,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
     nameInput.value = entry?.name ?? '';
     nameInput.setCustomValidity('');
     form.hidden = false;
+    updateSave();
     nameInput.select();
     nameInput.focus();
   }
@@ -202,6 +231,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
   function hideForm() {
     form.hidden = true;
     renaming = undefined;
+    updateSave();
   }
 
   nameInput.addEventListener('input', () => nameInput.setCustomValidity(''));
@@ -219,7 +249,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
       nameInput.reportValidity();
       return;
     }
-    const entry = renaming ?? { id: crypto.randomUUID(), name, collapsed: false, agents: [] };
+    const entry = renaming ?? { id: crypto.randomUUID(), name, agents: [] };
     const action = renaming ? 'Renamed' : 'Created';
     if (!renaming) {
       const lastGroup = groups().at(-1);
@@ -231,8 +261,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
   });
 
   function commit(message: string, focus?: string) {
-    save(message);
-    renderNavigation();
+    report(message);
     renderEditor(focus);
   }
 
@@ -283,6 +312,8 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
 
   function renderEditor(focus?: string) {
     const active = document.activeElement as HTMLElement | null;
+    const selection = active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] as const : undefined;
+    const scroll = editor.scrollTop;
     focus ??= active?.dataset.focus ?? active?.closest('.select-control')?.querySelector<HTMLElement>('.select-trigger')?.dataset.focus;
     closeGroupPicker();
     stopDrag();
@@ -290,9 +321,20 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
     const groupOptions = items.filter((item): item is Group => typeof item !== 'string');
 
     function agentRow(id: string, siblings: Item[], from?: Group) {
-      const name = agents.get(id)!.name;
+      const name = editorName(id, from);
       const entry = row(name);
       entry.dataset.editAgent = id;
+      const input = document.createElement('input');
+      input.className = 'sidebar-row-name';
+      input.value = name;
+      input.maxLength = 64;
+      input.setAttribute('aria-label', `Name for ${agents.get(id)!.name}`);
+      input.dataset.focus = `name:${id}`;
+      input.addEventListener('input', () => {
+        draftedNames.set(id, input.value);
+        report('');
+      });
+      entry.querySelector('.sidebar-row-name')!.replaceWith(input);
       directions(entry, id, siblings, name, (target, after) => move(id, from, from, target, after));
       if (groupOptions.length) {
         const select = document.createElement('select');
@@ -331,11 +373,13 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
       section.append(head, ...ids.map(agentId => agentRow(agentId, ids, item)));
       return section;
     }));
+    editor.scrollTop = scroll;
     if (focus) {
       const controls = [...editor.querySelectorAll<HTMLElement>('[data-focus]')];
       const previous = controls.find(control => control.dataset.focus === focus);
       const next = previous?.matches(':disabled') ? previous.parentElement!.querySelector<HTMLElement>('[data-focus]:not(:disabled)') : previous;
-      (next ?? create).focus();
+      (next ?? create).focus({ preventScroll: true });
+      if (next instanceof HTMLInputElement && selection) next.setSelectionRange(...selection);
     }
   }
 
@@ -434,13 +478,40 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
   }
 
   edit.addEventListener('click', () => {
+    if (!admin || saving) return;
     closePicker();
+    previousLayout = shared;
+    layout = structuredClone(visibleTopLevel(shared ?? legacy)).map(item => typeof item === 'string' ? item : {
+      ...item, agents: item.agents.filter(id => agents.has(id)),
+    });
+    draftedNames.clear();
     renderEditor();
     dialog.showModal();
   });
-  done.addEventListener('click', () => dialog.close());
+  cancel.addEventListener('click', () => dialog.close());
+  save.addEventListener('click', async () => {
+    const entries = visibleTopLevel();
+    const next = entries.map(item => typeof item === 'string' ? item : { ...item, agents: item.agents.filter(id => agents.has(id)) });
+    const names = Object.fromEntries(next.flatMap(item => typeof item === 'string'
+      ? [[item, editorName(item)] as const] : item.agents.map(id => [id, editorName(id, item)] as const)));
+    saving = true;
+    updateSave();
+    create.disabled = cancel.disabled = editor.inert = true;
+    report('Saving…');
+    try {
+      await saveLayout({ previous: previousLayout, layout: next, names });
+      dialog.close();
+    } catch (error) {
+      if (dialog.open) report(error instanceof Error ? error.message : 'Could not save agent groups', true);
+    } finally {
+      saving = false;
+      create.disabled = cancel.disabled = editor.inert = false;
+      updateSave();
+      if (dialog.open) save.focus({ preventScroll: true });
+    }
+  });
   dialog.addEventListener('cancel', event => {
-    if (!drag) return;
+    if (!drag && !saving) return;
     event.preventDefault();
     stopDrag();
   });
@@ -448,7 +519,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
     closeGroupPicker();
     stopDrag();
     hideForm();
-    status.textContent = '';
+    report('');
   });
 
   function close() {
@@ -458,30 +529,51 @@ export function setupSidebar(agentPath: (agent: Agent) => string) {
 
   return {
     close,
-    render(deviceId: string | undefined, entries: Agent[], selected: string | undefined, state?: ListState) {
-      const nextKey = deviceId ? `cloud-agents-sidebar:${deviceId}` : '';
+    render(device: { id: string; admin: boolean } | undefined, entries: Agent[], nextLayout: AgentLayout | undefined, selected: string | undefined, state?: ListState) {
+      const nextKey = device ? `cloud-agents-sidebar:${device.id}` : '';
       const newDevice = nextKey !== key;
+      admin = Boolean(device?.admin);
+      edit.hidden = !admin;
+      edit.disabled = Boolean(state);
       if (newDevice) {
         close();
         key = nextKey;
-        layout = [];
+        legacy = [];
+        collapsed = new Set();
         try {
           const saved = key && localStorage.getItem(key);
           if (saved) {
             const stored: SavedLayout = JSON.parse(saved);
-            layout = Array.isArray(stored) ? stored : [...stored.groups, ...stored.ungrouped];
+            const items = Array.isArray(stored) ? stored : [...stored.groups, ...stored.ungrouped];
+            legacy = items;
+            for (const item of items) if (typeof item !== 'string' && item.collapsed) collapsed.add(item.id);
           }
+          const savedCollapse = key && localStorage.getItem(`${key}:collapsed`);
+          if (savedCollapse) collapsed = new Set(JSON.parse(savedCollapse));
         } catch {
           // Storage can be unavailable. Use the default layout for this session.
         }
       }
-      const previous = [...agents.values()];
-      const changed = newDevice || previous.length !== entries.length || entries.some((entry, index) =>
-        entry.id !== previous[index].id || entry.name !== previous[index].name);
+      const nextSharedKey = nextLayout && JSON.stringify(nextLayout);
+      const layoutChanged = nextSharedKey !== sharedKey;
+      if (layoutChanged) {
+        shared = nextLayout;
+        sharedKey = nextSharedKey;
+      }
+      const previous = agents;
+      const changed = previous.size !== entries.length || entries.some(entry => previous.get(entry.id)?.name !== entry.name);
       agents = new Map(entries.map(agent => [agent.id, agent]));
-      if (changed) {
-        renderNavigation();
-        if (dialog.open) renderEditor();
+      if (newDevice || changed || layoutChanged) renderNavigation();
+      if (changed && dialog.open) {
+        for (const group of groups()) group.agents = group.agents.filter(id => agents.has(id));
+        layout = layout.filter(item => typeof item !== 'string' || agents.has(item));
+        for (const entry of entries) {
+          if (previous.has(entry.id)) continue;
+          const group = shared?.find((item): item is Group => typeof item !== 'string' && item.agents.includes(entry.id));
+          const target = group && groups().find(item => item.id === group.id);
+          if (target) target.agents.push(entry.id);
+        }
+        renderEditor();
       }
       updateLabels(selected, state);
     },

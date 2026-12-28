@@ -103,12 +103,15 @@
     <dialog id="sidebar-organizer" aria-labelledby="sidebar-organizer-title">
       <header>
         <h2 id="sidebar-organizer-title">Edit agent groups</h2>
-        <button type="button" id="sidebar-done" autofocus>Done</button>
+        <div class="sidebar-save-actions">
+          <button type="button" class="secondary" id="sidebar-cancel" autofocus>Cancel</button>
+          <button type="button" id="sidebar-save">Save</button>
+        </div>
       </header>
       <div><button type="button" class="secondary" id="sidebar-new-group">New group</button></div>
       <form id="sidebar-group-form" hidden>
         <label>Group name<input required maxlength="64" autocomplete="off"></label>
-        <button type="submit">Save</button>
+        <button type="submit">Apply</button>
         <button type="button" class="secondary">Cancel</button>
       </form>
       <div id="sidebar-editor"></div>
@@ -377,7 +380,7 @@
           <template id="agent-editor">
             <div class="agent-settings-editor">
               <form class="settings-card" data-agent-tab="general" data-scope="agent" method="post" hidden>
-                <label>Display name<input name="name" required maxlength="64"></label>
+                <label>Display name<input name="name" required maxlength="131"></label>
                 <label>Agent instructions<textarea name="instructions" rows="5"></textarea></label>
                 <div class="save-actions">
                   <button type="submit">Save</button>

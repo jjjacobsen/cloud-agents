@@ -5,6 +5,7 @@ import type { RunOptions, RunStats } from './runs.ts';
 import type { UsageResult } from './usage.ts';
 import type { McpRequest, McpResult } from './mcp.ts';
 import type { SkillRequest, SkillResult } from './skills.ts';
+import type { AdminToolRequest, AdminToolResult } from './admin-tools.ts';
 
 export type HistoryPage = { messages: View['messages']; firstEntry?: number; hasEarlier: boolean };
 
@@ -38,8 +39,10 @@ export type WorkerActivity = {
   model?: { provider: string; modelId: string; thinking: string };
 };
 export type ModelChoice = { provider?: string; modelId: string; thinking: string };
+export type ClassifierChoice = { provider: string; modelId: string };
 export type ModelCatalog = {
   imageModels?: ImageModel[];
+  classifierModels?: ClassifierChoice[];
   provider: string;
   defaultModel: string;
   models: { provider: string; id: string; levels: string[]; contextWindow: number }[];
@@ -57,7 +60,7 @@ export type ProviderEvent =
   | { status: 'dismiss'; promptId: string }
   | { status: 'done'; catalog?: ModelCatalog; message?: string }
   | { status: 'error'; error: string };
-type Choices = { image?: ImageModel; orchestrator?: ModelChoice; worker?: ModelChoice };
+type Choices = { image?: ImageModel; classifier?: ClassifierChoice; orchestrator?: ModelChoice; worker?: ModelChoice };
 export type GitHubInfo = {
   repository: string; slug: string; status: 'install' | 'connected' | 'error'; message?: string;
 } | null;
@@ -78,6 +81,8 @@ export type WorkspaceInfo = {
   directory: string; name: string; email: string; publicKey: string; remote: string; occupied: boolean;
 };
 export type Agent = { android?: boolean; id: string; slug: string; name: string; status: View['status'] | 'offline'; finishedRunId?: string };
+export type AgentGroup = { id: string; name: string; agents: string[] };
+export type AgentLayout = (AgentGroup | string)[];
 
 export type Settings = {
   system: string;
@@ -102,13 +107,14 @@ export type TerminalEvent =
   | { type: 'ready' }
   | { type: 'output'; data: string }
   | { type: 'exit'; error?: string };
-export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec })
+export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec; adminGrant?: string })
   | { type: 'watchThreads'; ids: string[] }
   | { type: 'threads'; id: string; automation: string }
   | ViewerRequest
   | TerminalRequest
   | { type: 'control'; id: string; action: RunAction }
   | { type: 'handoffResult'; id: string; error?: string }
+  | { type: 'adminToolResult'; id: string; result: AdminToolResult }
   | { type: 'history'; id: string; before: number; tools?: number; thread?: string }
   | { type: 'usage'; id: string }
   | { type: 'mcp'; id: string; request: McpRequest }
@@ -126,6 +132,7 @@ export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'controlError'; id: string; message: string }
   | { type: 'completion'; id: string }
   | { type: 'handoff'; id: string; runId: string; text: string }
+  | { type: 'adminTool'; id: string; runId: string; grant: string; request: AdminToolRequest }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
   | { type: 'usage'; id: string; result: UsageResult }
   | { type: 'mcp'; id: string; result: McpResult }

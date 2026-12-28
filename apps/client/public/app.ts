@@ -20,11 +20,11 @@ import { setupSkills } from './skills.ts';
 import { setupEnvironment } from './environment.ts';
 import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, encodeImages, generatedImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
 import type { DraftImage } from './images.ts';
-import type { Agent, AutomationThread, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
+import type { Agent, AgentLayout, AutomationThread, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 type Chat = Agent & { thread?: string };
-type Submission = Omit<ClientMessage, 'author' | 'images'> & { recipient?: string; images?: DraftImage[] };
+type Submission = Omit<ClientMessage, 'author' | 'images'> & { recipient?: string; images?: DraftImage[]; adminTools?: true };
 type Outbox = { recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
 type TimelineMessage = Message & { toolCalls?: Message[] };
@@ -76,7 +76,7 @@ const inviteUrl = document.querySelector<HTMLInputElement>('#invite-url')!;
 const copyInvite = document.querySelector<HTMLButtonElement>('#copy-invite')!;
 const inviteExpires = document.querySelector('#invite-expires')!;
 const inviteQr = document.querySelector<HTMLCanvasElement>('#invite-qr')!;
-const agentSidebar = setupSidebar(agentPath);
+const agentSidebar = setupSidebar(agentPath, body => api('/api/agent-groups', body));
 const home = document.querySelector<HTMLElement>('#home')!;
 const threadHeader = document.querySelector<HTMLElement>('#thread-header')!;
 const threadBack = threadHeader.querySelector('a')!;
@@ -112,6 +112,8 @@ const preview = document.querySelector<HTMLDialogElement>('.instruction-preview'
 preview.querySelector('button')!.addEventListener('click', () => preview.close());
 
 let agents: Agent[] = [];
+let agentLayout: AgentLayout | undefined;
+const getAgentLayout = () => agentLayout;
 let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
 let selected: Chat | undefined;
 let currentDevice: Device | undefined;
@@ -130,6 +132,7 @@ let timelineMessages: TimelineMessage[] = [];
 const readingPositions = new Map<string, { id: string; offset: number }>();
 const outboxes = new Map<string, Outbox>();
 const pasting = new WeakSet<Outbox>();
+const adminDrafts = new WeakSet<Outbox>();
 let outbox = loadOutbox();
 let sending = Promise.resolve();
 const renderDraftImages = setupDraftImages(draftImages, id => {
@@ -189,11 +192,14 @@ browserButton.onclick = () => openTool('browser');
 deviceButton.onclick = () => openTool('device');
 
 const attach = setupAttachments(composer, prompt, attachFiles);
-const runs = setupRuns(prompt, (options, recipient) => {
+const runs = setupRuns(prompt, (options, recipient, admin) => {
   outbox.options = options;
   outbox.recipient = recipient;
+  if (admin) adminDrafts.add(outbox);
+  else adminDrafts.delete(outbox);
   saveOutbox();
-}, () => selected?.thread ? [] : agents.filter(agent => agent.id !== selected?.id));
+}, () => selected?.thread ? [] : agents.filter(agent => agent.id !== selected?.id),
+() => Boolean(currentDevice?.admin && selected && !selected.thread));
 
 function agentPath(agent: Agent) {
   return `/c/${encodeURIComponent(agent.slug)}`;
@@ -235,7 +241,9 @@ function loadOutbox(chat?: Chat): Outbox {
 function saveOutbox(agent = selected!, state = outbox) {
   if (state === outbox) state.draft = prompt.value;
   const key = outboxKey(agent);
-  if (state.recipient || state.options || state.draft || state.images.length || state.pending.length || state.error) sessionStorage.setItem(key, JSON.stringify(state));
+  if (state.recipient || state.options || state.draft || state.images.length || state.pending.length || state.error) {
+    sessionStorage.setItem(key, JSON.stringify(state, (key, value) => key === 'adminTools' ? undefined : value));
+  }
   else sessionStorage.removeItem(key);
 }
 
@@ -984,6 +992,7 @@ function completeSubmission(id: string, error?: string, agent = selected!, state
       state.draft = request.text;
       state.options = request.options;
       state.recipient = request.recipient;
+      adminDrafts.delete(state);
       if (state === outbox) {
         prompt.value = state.draft;
         runs.restore(state.options, state.recipient);
@@ -1101,7 +1110,7 @@ function selectChat(agent: Chat | undefined) {
   queue.open = false;
   compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
-  runs.restore(outbox.options, outbox.recipient);
+  runs.restore(outbox.options, outbox.recipient, adminDrafts.has(outbox));
   prompt.value = outbox.draft;
   prompt.disabled = !agent;
   renderAgent();
@@ -1126,7 +1135,7 @@ function renderSidebar() {
   const entries = !currentDevice || listState ? agents : agents.map<Agent>(agent =>
     agent.status === 'finished' && (!agent.finishedRunId || localStorage.getItem(readRunPrefix() + agent.id) === agent.finishedRunId)
       ? { ...agent, status: 'idle' } : agent);
-  agentSidebar.render(currentDevice?.id, entries, selected?.id, listState);
+  agentSidebar.render(currentDevice, entries, agentLayout, selected?.id, listState);
 }
 
 function markFinishedRead() {
@@ -1198,12 +1207,12 @@ function syncRoute() {
       if (previous !== settingsSection || !settings || id && !settings.agents.some(agent => agent.id === id)) void loadSettings(currentDevice!);
     }
     renderAgentSettings(changed);
-    setupProvisioning(syncRoute);
+    setupProvisioning(syncRoute, getAgentLayout);
   } else if (previous === 'agents') {
     agentSettingsRoute = '';
     showAgentNavigation();
     setupMachine(machine, '', returnToAgents);
-    setupProvisioning(syncRoute);
+    setupProvisioning(syncRoute, getAgentLayout);
   }
   if (!settingsSection) {
     if (previous) renderAgent();
@@ -1256,12 +1265,13 @@ function showPairing(error = '') {
   outboxes.clear();
   readingPositions.clear();
   agents = [];
+  agentLayout = undefined;
   listState = 'connecting';
   settingsSection = undefined;
   agentSettingsRoute = '';
   selectChat(undefined);
   syncChatTerminals(undefined, []);
-  agentSidebar.render(undefined, agents, undefined, listState);
+  renderSidebar();
   clearSettings();
   loadingSettings = savingSettings = false;
   refreshDeviceRows.clear();
@@ -1291,7 +1301,7 @@ function startSession(profile: Device) {
   for (const link of settingsNav.querySelectorAll('a')) link.hidden = !profile.admin && !['/settings/voice', '/settings/notifications'].includes(link.pathname);
   syncRoute();
   stopDirectory = connect('/agents', data => {
-    const message: { type: 'agents'; agents: Agent[]; completed?: string } = JSON.parse(data);
+    const message: { type: 'agents'; agents: Agent[]; completed?: string; layout?: AgentLayout } = JSON.parse(data);
     if (message.completed) void completionAlert(message.completed);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
@@ -1300,8 +1310,10 @@ function startSession(profile: Device) {
     const reconnected = active && !agents.some(agent => agent.id === active && agent.status !== 'offline') &&
       message.agents.some(agent => agent.id === active && agent.status !== 'offline');
     agents = message.agents;
+    agentLayout = message.layout;
     listState = undefined;
     syncAgents();
+    if (changed) runs.refreshNames();
     if ((changed || wasLoading) && settingsSection === 'devices') {
       renderInviteAgents();
       for (const refresh of refreshDeviceRows.values()) refresh();
@@ -1732,7 +1744,7 @@ async function loadSettings(device: Device) {
       if (settingsSection === 'agents') {
         const wasHidden = agentOverview.hidden;
         renderAgentSettings();
-        if (wasHidden && !agentOverview.hidden) setupProvisioning(syncRoute);
+        if (wasHidden && !agentOverview.hidden) setupProvisioning(syncRoute, getAgentLayout);
       }
     }
   }
@@ -1895,9 +1907,12 @@ settingsPage.addEventListener('submit', async event => {
   const submittedName = name?.value;
   const submittedInstructions = instructions?.value;
   const choices = changedModelChoices(form);
-  const current = settings!.agents.find(agent => agent.id === id);
   const body = scope === 'global' ? { scope, instructions: submittedInstructions }
-    : { scope: 'agent', id, instructions: submittedInstructions ?? current!.instructions, name: submittedName ?? current!.name, ...choices };
+    : {
+      scope: 'agent', id, ...choices,
+      name: submittedName?.trim() !== name?.defaultValue ? submittedName : undefined,
+      instructions: submittedInstructions !== instructions?.defaultValue ? submittedInstructions : undefined,
+    };
   const forms = settingsPage.querySelectorAll<HTMLFormElement>('form[data-scope]');
   const status = form.querySelector('.save-status')!;
   savingSettings = true;
@@ -2072,6 +2087,8 @@ function submitDraft(agent: Chat, state: Outbox) {
   const text = state.draft.trim();
   if (!text && !state.images.length) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: state.options, recipient: state.recipient };
+  if (adminDrafts.has(state) && currentDevice?.admin && !agent.thread && !state.recipient) request.adminTools = true;
+  adminDrafts.delete(state);
   state.recipient = undefined;
   state.options = undefined;
   if (state.images.length) request.images = state.images;

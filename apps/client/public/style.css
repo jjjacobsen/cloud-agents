@@ -599,7 +599,7 @@ body.pairing { display: block; height: auto; }
 }
 .pair-card form, #invite-form { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
 .pair-card label { width: 100%; }
-:where(.pair-card input, #invite-url, .settings-card :is(input, select, textarea), #agent-search, #sidebar-group-form input) {
+:where(.pair-card input, #invite-url, .settings-card :is(input, select, textarea), #agent-search, #sidebar-group-form input, #sidebar-editor input.sidebar-row-name) {
   display: block;
   width: 100%;
   min-width: 0;
@@ -631,6 +631,7 @@ body.pairing { display: block; height: auto; }
 #sidebar-organizer::backdrop { background: #0007; }
 #sidebar-organizer > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 #sidebar-organizer h2 { font-size: 18px; }
+.sidebar-save-actions { display: flex; gap: 6px; }
 #sidebar-group-form { display: flex; align-items: end; gap: 6px; }
 #sidebar-group-form label { flex: 1; min-width: 0; font-size: 13px; }
 #sidebar-editor { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px; }
@@ -657,6 +658,7 @@ body.pairing { display: block; height: auto; }
 [data-drop="after"] { box-shadow: 0 2px var(--accent); }
 [data-drop="into"] { outline: 2px solid var(--accent); outline-offset: -1px; }
 .sidebar-status { color: var(--muted); font-size: 13px; }
+.sidebar-status[data-error] { color: var(--error); overflow-wrap: anywhere; }
 .sidebar-status:empty { display: none; }
 .settings {
   grid-area: 1 / 1 / -1 / -1;

@@ -58,7 +58,10 @@
 .provisioning-hosts { padding-inline-start: 20px; }
 .provisioning-hosts li + li { margin-top: 6px; }
 #backups { display: grid; gap: 12px; }
-.backup-storage { display: grid; gap: 6px; }
+.backup-storage, .backup-destinations, .backup-add { display: grid; gap: 6px; }
+.backup-add button { justify-self: start; }
+.backup-destinations label.choice { display: flex; }
+.backup-destinations label.choice input { width: 1rem; height: 1rem; min-height: 0; padding: 0; }
 .backup-list, .backup-operations { margin: 0; padding: 0; list-style: none; }
 .backup-operations { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .backup-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }

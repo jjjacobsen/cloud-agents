@@ -26,9 +26,11 @@ async function describeProvider(models: Models, provider: Provider) {
   const available = await models.getAllAvailable(id);
   const chat = available.filter(model => isModelType(model, 'chat')).filter(supportsIsolatedAuth);
   const images = provider.generateImages ? available.filter(model => isModelType(model, 'image')) : [];
+  const classifiers = provider.classify ? available.filter(model => isModelType(model, 'classifier')) : [];
   return {
-    provider: { id, name, ...providerMethods(provider), connected: chat.length > 0 || images.length > 0 || Boolean(await models.checkAuth(id)) },
+    provider: { id, name, ...providerMethods(provider), connected: available.length > 0 || Boolean(await models.checkAuth(id)) },
     imageModels: images.map(model => ({ provider: id, modelId: model.id })),
+    classifierModels: classifiers.map(model => ({ provider: id, modelId: model.id })),
     models: chat.map(model => ({
       provider: id,
       id: model.id,
@@ -41,13 +43,15 @@ async function describeProvider(models: Models, provider: Provider) {
 export async function makeModelSelection(models: Models, { provider, modelId: defaultModel }: ModelRef) {
   const entries = await Promise.all(models.getProviders()
     .filter(item => item.auth.oauth?.login || item.refreshModels || item.getModels().some(supportsIsolatedAuth)
-      || item.generateImages && models.getModelsOfType('image', item.id).length > 0)
+      || item.generateImages && models.getModelsOfType('image', item.id).length > 0
+      || item.classify && models.getModelsOfType('classifier', item.id).length > 0)
     .map(item => describeProvider(models, item)));
   const catalog: ModelCatalog = {
     provider,
     defaultModel,
     models: entries.flatMap(entry => entry.models),
     imageModels: entries.flatMap(entry => entry.imageModels),
+    classifierModels: entries.flatMap(entry => entry.classifierModels),
     providers: entries.map(entry => entry.provider).filter(p => p.apiKey || p.oauth || p.connected),
   };
 
@@ -77,10 +81,11 @@ export async function authorize(models: Models, catalog: ModelCatalog, request: 
   const signal = AbortSignal.any([interaction.signal, AbortSignal.timeout(15_000)]);
   const { errors, aborted } = await models.refresh({ providers, force: true, signal });
   const entries = await Promise.all(providers.map(id => describeProvider(models, models.getProvider(id)!)));
-  for (const { provider, models: chat, imageModels } of entries) {
+  for (const { provider, models: chat, imageModels, classifierModels } of entries) {
     catalog.providers[catalog.providers.findIndex(p => p.id === provider.id)] = provider;
     catalog.models = [...catalog.models.filter(model => model.provider !== provider.id), ...chat];
     catalog.imageModels = [...(catalog.imageModels ?? []).filter(model => model.provider !== provider.id), ...imageModels];
+    catalog.classifierModels = [...(catalog.classifierModels ?? []).filter(model => model.provider !== provider.id), ...classifierModels];
   }
   const failed = entries.filter(entry => errors.has(entry.provider.id)).map(entry => entry.provider.name);
   if (aborted || failed.length) {

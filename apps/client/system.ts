@@ -4,8 +4,14 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { maintenanceLimit, revision } from '../../packages/protocol/revision.ts';
-import { hostInventory, liveInventory, maintain, type Maintenance } from './provisioning.ts';
+import { hostInventory, installationBackupActive, liveInventory, maintain, type Maintenance } from './provisioning.ts';
 import { machineRecord, provisionJobs, settings } from './settings.ts';
+
+let operatorBusy = false;
+
+export function maintenanceActive() {
+  return operatorBusy;
+}
 
 export function systemStatus() {
   const current = hostInventory();
@@ -68,7 +74,7 @@ async function maintainVm(host: string, { id, name }: { id: string; name: string
 }
 
 async function maintenance(action: string, runner: Runner, log: (line: string) => void) {
-  if ([...hostInventory().values()].some(host => host.busy) || provisionJobs().some(job => ['creating', 'connecting'].includes(job.status))) {
+  if (installationBackupActive() || [...hostInventory().values()].some(host => host.busy) || provisionJobs().some(job => ['creating', 'connecting'].includes(job.status))) {
     throw new Error('Wait for VM operations to finish');
   }
   if (action === 'check') return;
@@ -108,19 +114,18 @@ async function maintenance(action: string, runner: Runner, log: (line: string) =
 export function listenOperator(runner: Runner) {
   const path = join(homedir(), '.local/state/cloud-agents-client/operator.sock');
   rmSync(path, { force: true });
-  let busy = false;
   createServer(socket => {
     socket.on('error', () => socket.destroy());
     socket.once('data', async data => {
-      if (busy) return socket.end('ERROR Maintenance in progress\n');
-      busy = true;
+      if (operatorBusy) return socket.end('ERROR Maintenance in progress\n');
+      operatorBusy = true;
       try {
         await maintenance(data.toString().trim(), runner, line => socket.write(line + '\n'));
         socket.end('OK\n');
       } catch (error) {
         socket.end(`ERROR ${(error as Error).message}\n`);
       } finally {
-        busy = false;
+        operatorBusy = false;
       }
     });
   }).listen(path, () => chmodSync(path, 0o600));

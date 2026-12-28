@@ -250,8 +250,6 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   if (!catalog) return;
   let primary = agent.orchestrator;
   let secondary = agent.worker;
-  let imageChoice = agent.image;
-  let imageEnabled = Boolean(imageChoice);
   const container = form.querySelector<HTMLElement>('.model-settings')!;
   const sections = document.createElement('fieldset');
   const notice = document.createElement('p');
@@ -284,48 +282,55 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   }
   const orchestrator = textRole('Orchestrator', 'orchestrator');
   const worker = textRole('Subagents', 'worker');
-  const image = role('Image generation', 'image', container);
-  image.section.className = 'image-model-settings';
-  const imageNotice = document.createElement('p');
-  imageNotice.className = 'model-selection-status';
-  imageNotice.setAttribute('role', 'status');
-  image.section.append(imageNotice);
+  function optionalRole(title: string, name: 'image' | 'classifier') {
+    const fields = role(title, name, container);
+    fields.section.className = 'optional-model-settings';
+    const status = document.createElement('p');
+    status.className = 'model-selection-status';
+    status.setAttribute('role', 'status');
+    fields.section.append(status);
+    let selected = agent[name];
+    let shown = Boolean(selected);
 
-  function renderImage() {
-    const { imageModels = [], providers } = catalog!;
-    imageEnabled ||= Boolean(imageModels.length);
-    image.section.hidden = image.provider.disabled = !imageEnabled;
-    const provider = imageChoice?.provider ?? '';
-    const available = new Set(imageModels.map(model => model.provider));
-    if (provider) available.add(provider);
-    const names = new Map(providers.map(item => [item.id, item.name]));
-    setOptions(image.provider, [new Option('None', ''), ...[...available].map(id => new Option(names.get(id) ?? id, id))], provider);
+    function render() {
+      const availableModels = catalog![`${name}Models`] ?? [];
+      shown ||= Boolean(availableModels.length);
+      fields.section.hidden = fields.provider.disabled = !shown;
+      const provider = selected?.provider ?? '';
+      const available = new Set(availableModels.map(model => model.provider));
+      if (provider) available.add(provider);
+      const names = new Map(catalog!.providers.map(item => [item.id, item.name]));
+      setOptions(fields.provider, [new Option('None', ''), ...[...available].map(id => new Option(names.get(id) ?? id, id))], provider);
 
-    const modelId = imageChoice?.modelId ?? '';
-    const options = imageModels.filter(model => model.provider === provider).map(model => new Option(model.modelId, model.modelId));
-    if (modelId && !options.some(option => option.value === modelId)) {
-      const unavailable = new Option(`${modelId} (unavailable)`, modelId);
-      unavailable.disabled = true;
-      options.unshift(unavailable);
+      const modelId = selected?.modelId ?? '';
+      const options = availableModels.filter(model => model.provider === provider).map(model => new Option(model.modelId, model.modelId));
+      if (modelId && !options.some(option => option.value === modelId)) {
+        const unavailable = new Option(`${modelId} (unavailable)`, modelId);
+        unavailable.disabled = true;
+        options.unshift(unavailable);
+      }
+      fields.model.disabled = !provider;
+      setOptions(fields.model, [placeholder(provider ? 'Choose a model' : `No ${name} model`), ...options], modelId);
+      status.textContent = provider && !modelId ? 'Choose a model, then save' : '';
     }
-    image.model.disabled = !provider;
-    setOptions(image.model, [placeholder(provider ? 'Choose a model' : 'No image model'), ...options], modelId);
-    imageNotice.textContent = provider && !modelId ? 'Choose an image model, then save' : '';
+    fields.provider.addEventListener('change', () => {
+      selected = fields.provider.value ? { provider: fields.provider.value, modelId: '' } : undefined;
+      render();
+    });
+    fields.model.addEventListener('change', () => {
+      selected = { provider: fields.provider.value, modelId: fields.model.value };
+      render();
+    });
+    return render;
   }
-  image.provider.addEventListener('change', () => {
-    imageChoice = image.provider.value ? { provider: image.provider.value, modelId: '' } : undefined;
-    renderImage();
-  });
-  image.model.addEventListener('change', () => {
-    imageChoice = { provider: image.provider.value, modelId: image.model.value };
-    renderImage();
-  });
+  const renderImage = optionalRole('Image generation', 'image');
+  const renderClassifier = optionalRole('Classifier', 'classifier');
 
   function renderModels() {
     const { provider: defaultProvider, defaultModel, providers, models } = catalog!;
     sections.hidden = sections.disabled = !models.length;
     if (!models.length) {
-      showNotice(providers.some(provider => provider.connected) ? 'No models available' : 'Connect a provider to choose a model');
+      showNotice(providers.some(provider => provider.connected) ? 'No chat models available' : 'Connect a provider to choose a model');
       return;
     }
     const names = new Map(providers.map(provider => [provider.id, provider.name]));
@@ -389,8 +394,9 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   });
   onChange(worker, choice => { secondary = choice; });
   renderImage();
+  renderClassifier();
   renderModels();
-  savedModels.set(form, { ...modelChoices(new FormData(form)), image: agent.image ?? null });
+  savedModels.set(form, { ...modelChoices(new FormData(form)), image: agent.image ?? null, classifier: agent.classifier ?? null });
   if (catalog.providers.length) form.append(providerLogin(agent.id, catalog, next => {
     const saved = savedModels.get(form)!;
     const textChanged = textChoicesChanged(modelChoices(new FormData(form)), saved);
@@ -401,6 +407,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
     }
     catalog = next;
     renderImage();
+    renderClassifier();
     renderModels();
     if (!textChanged) {
       const { orchestrator, worker } = modelChoices(new FormData(form));
@@ -414,20 +421,25 @@ type ModelChoices = {
   orchestrator?: ModelChoice;
   worker?: ModelChoice;
   image?: Settings['agents'][number]['image'] | null;
+  classifier?: Settings['agents'][number]['classifier'] | null;
 };
 
 function modelChoices(data: FormData): ModelChoices {
-  const provider = data.get('imageProvider');
-  const modelId = data.get('image');
-  const image = provider === '' ? { image: null } : provider && modelId ? { image: { provider: String(provider), modelId: String(modelId) } } : {};
+  const optional: ModelChoices = {};
+  for (const name of ['image', 'classifier'] as const) {
+    const provider = data.get(`${name}Provider`);
+    const modelId = data.get(name);
+    if (provider === '') optional[name] = null;
+    else if (provider && modelId) optional[name] = { provider: String(provider), modelId: String(modelId) };
+  }
   const workerProvider = data.get('workerProvider');
-  if (!data.get('orchestrator') || (workerProvider && workerProvider !== data.get('orchestratorProvider') && !data.get('worker'))) return image;
+  if (!data.get('orchestrator') || (workerProvider && workerProvider !== data.get('orchestratorProvider') && !data.get('worker'))) return optional;
   const choice = (role: string): ModelChoice => ({
     provider: data.get(role) ? String(data.get(`${role}Provider`) || data.get('orchestratorProvider')) : '',
     modelId: String(data.get(role) ?? ''),
     thinking: String(data.get(`${role}Thinking`) ?? ''),
   });
-  return { ...image, orchestrator: choice('orchestrator'), worker: choice('worker') };
+  return { ...optional, orchestrator: choice('orchestrator'), worker: choice('worker') };
 }
 
 const savedModels = new WeakMap<HTMLFormElement, ModelChoices>();
@@ -443,11 +455,13 @@ export function changedModelChoices(form: HTMLFormElement): ModelChoices {
   const saved = savedModels.get(form);
   if (!saved) return {};
   const choices = modelChoices(new FormData(form));
-  const { orchestrator, worker, image } = choices;
-  return {
-    ...(textChoicesChanged(choices, saved) && { orchestrator, worker }),
-    ...(image !== undefined && (image?.provider !== saved.image?.provider || image?.modelId !== saved.image?.modelId) && { image }),
-  };
+  const { orchestrator, worker } = choices;
+  const changed: ModelChoices = textChoicesChanged(choices, saved) ? { orchestrator, worker } : {};
+  for (const name of ['image', 'classifier'] as const) {
+    const choice = choices[name];
+    if (choice !== undefined && (choice?.provider !== saved[name]?.provider || choice?.modelId !== saved[name]?.modelId)) changed[name] = choice;
+  }
+  return changed;
 }
 
 export function saveModelChoices(form: HTMLFormElement, choices: ModelChoices) {

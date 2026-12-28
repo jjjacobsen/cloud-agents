@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ThreadSpec } from '../../packages/protocol/index.ts';
 import { validateOptions, type Automation, type AutomationList, type RunOptions } from '../../packages/protocol/runs.ts';
+import type { AdminToolRequest, AutomationSummary } from '../../packages/protocol/admin-tools.ts';
 import { parseCron } from './cron.ts';
 import { settings, slugFor } from './settings.ts';
 
@@ -85,12 +86,16 @@ export function hasPendingAutomation(agent: string) {
     WHERE a.agent = ? AND a.enabled = 1 LIMIT 1`).get(agent);
 }
 
+function automationRows(agent?: string) {
+  const query = store().prepare(`SELECT a.*, (SELECT count(*) FROM automation_jobs WHERE automation = a.id) AS pending
+    FROM automations a ${agent === undefined ? '' : 'WHERE a.agent = ?'} ORDER BY a.name, a.id`);
+  return (agent === undefined ? query.all() : query.all(agent)) as (Stored & { pending: number })[];
+}
+
 export function automationList(): AutomationList {
-  const rows = store().prepare(`SELECT a.*, (SELECT count(*) FROM automation_jobs WHERE automation = a.id) AS pending
-    FROM automations a ORDER BY a.name, a.id`).all() as (Stored & { pending: number })[];
   return {
     agents: activeAgents(),
-    automations: rows.map(({ id, agent, name, prompt, enabled, trigger, cron, timezone, at, fresh, due, options, pending, last, error }) => ({
+    automations: automationRows().map(({ id, agent, name, prompt, enabled, trigger, cron, timezone, at, fresh, due, options, pending, last, error }) => ({
       id, agent, name, prompt, enabled: Boolean(enabled), trigger, pending, fresh: Boolean(fresh),
       cron: cron ?? undefined, timezone: timezone ?? undefined, at: at ?? undefined,
       triggered: trigger === 'once' ? due === null : undefined, options: options ? JSON.parse(options) : undefined,
@@ -131,7 +136,7 @@ function enqueueOnce(db: DatabaseSync, row: JobSource) {
   return true;
 }
 
-function save(value: unknown): AutomationList {
+function save(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid automation');
   const input = value as Record<string, unknown>;
   let previous: Stored | undefined;
@@ -174,17 +179,28 @@ function save(value: unknown): AutomationList {
         options ? JSON.stringify(options) : null, trigger === 'webhook' ? secret ?? previous!.secret : null, due);
     if (!enabled || changed) discard(db, id);
   });
-  const list = automationList();
-  return secret ? { ...list, id, secret } : list;
+  return { id, secret };
+}
+
+function requiredAutomation(id: unknown, agent?: string) {
+  const row = typeof id === 'string' && uuid.test(id) ? automation(id) : undefined;
+  if (!row || agent !== undefined && row.agent !== agent) throw new Error('Unknown automation');
+  return row;
+}
+
+function remove(id: string) {
+  store().prepare('DELETE FROM automations WHERE id = ?').run(id);
 }
 
 export function manageAutomation(body: Record<string, unknown>): AutomationList {
-  if (body.action === 'save') return save(body.automation);
+  if (body.action === 'save') {
+    const { id, secret } = save(body.automation);
+    return secret ? { ...automationList(), id, secret } : automationList();
+  }
   if (body.action !== 'delete' && body.action !== 'rotate' && body.action !== 'run') throw new Error('Invalid automation action');
-  const row = typeof body.id === 'string' && uuid.test(body.id) ? automation(body.id) : undefined;
-  if (!row) throw new Error('Unknown automation');
+  const row = requiredAutomation(body.id);
   const db = store();
-  if (body.action === 'delete') db.prepare('DELETE FROM automations WHERE id = ?').run(row.id);
+  if (body.action === 'delete') remove(row.id);
   if (body.action === 'rotate') {
     if (row.trigger !== 'webhook') throw new Error('Only webhooks have a secret');
     const secret = randomBytes(32).toString('base64url');
@@ -199,6 +215,45 @@ export function manageAutomation(body: Record<string, unknown>): AutomationList 
     if (!queued) throw new Error('Automation queue is full');
   }
   return automationList();
+}
+
+export function manageAgentAutomations(agent: string, request: Exclude<AdminToolRequest, { action: 'instructions' }>) {
+  if (request.action === 'list') {
+    const automations: AutomationSummary[] = automationRows(agent).map(({ id, name, enabled, trigger, cron, timezone, at, fresh, due, options, pending, last }) => {
+      const run = options ? JSON.parse(options) as RunOptions : undefined;
+      return {
+        id, name, enabled: Boolean(enabled), trigger, pending, fresh: Boolean(fresh),
+        cron: cron ?? undefined, timezone: timezone ?? undefined, at: at === null ? undefined : new Date(at).toISOString(),
+        triggered: trigger === 'once' ? due === null : undefined, last: last ?? undefined,
+        options: run && { minutes: run.minutes, tokens: run.tokens },
+      };
+    });
+    return { automations };
+  }
+  if (request.action === 'delete') {
+    const row = requiredAutomation(request.id, agent);
+    remove(row.id);
+    return { message: `Deleted automation ${row.id}` };
+  }
+  if (request.action !== 'update' && request.action !== 'create') throw new Error('Invalid automation action');
+  const row = request.action === 'update' ? requiredAutomation(request.id, agent) : undefined;
+  const fields = request.fields;
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields) || !Object.keys(fields).length ||
+    Object.keys(fields).some(key => !['name', 'prompt', 'trigger', 'cron', 'timezone', 'at', 'enabled', 'fresh', 'options'].includes(key))) {
+    throw new Error('Invalid automation fields');
+  }
+  const { at, ...patch } = fields;
+  if (at !== undefined && (typeof at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(at) ||
+    new Date(at.slice(0, 10) + 'T00:00:00Z').toJSON()?.slice(0, 10) !== at.slice(0, 10))) {
+    throw new Error('Use an ISO 8601 date and time with Z or a UTC offset');
+  }
+  const { id, secret } = save({
+    enabled: true, ...(row && { ...row, enabled: Boolean(row.enabled), fresh: Boolean(row.fresh),
+      options: row.options ? JSON.parse(row.options) : undefined }),
+    ...patch, ...(at !== undefined && { at: Date.parse(at) }), agent, id: row?.id,
+  });
+  const note = secret ? '. Use Settings → Automations to issue a webhook secret' : '';
+  return { message: `${row ? 'Updated' : 'Created'} automation ${id}${note}` };
 }
 
 function status(res: ServerResponse, code: number) {

@@ -3,8 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BackupMetadata } from './backups.ts';
-import type { Settings, ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
-import type { ImageModel } from '../../packages/protocol/media.ts';
+import type { AgentGroup, AgentLayout, Settings, ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
 
 const system = readFileSync(new URL('../../packages/protocol/system.md', import.meta.url), 'utf8').trim();
 let database: DatabaseSync | undefined;
@@ -14,10 +13,63 @@ export function slugFor(name: string) {
   return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
 }
 
-function checkedSlug(name: string) {
+function checkedName(name: unknown, label: string) {
+  const title = typeof name === 'string' ? name.trim() : '';
+  if (title.length > 64 || !slugFor(title)) throw new Error(`${label} must have letters or numbers and at most 64 characters`);
+  return title;
+}
+
+function shortName(name: string, group?: AgentGroup) {
+  const prefix = group && `${group.name} - `;
+  return prefix && name.startsWith(prefix) ? name.slice(prefix.length) : name;
+}
+
+function qualifiedName(name: string, group?: AgentGroup) {
+  return group ? `${group.name} - ${name}` : name;
+}
+
+function groupFor(id: string, layout: AgentLayout | undefined) {
+  return layout?.find((item): item is AgentGroup => typeof item !== 'string' && item.agents.includes(id));
+}
+
+type NamedAgent = { id: string; name: string };
+const restoring = new Map<string, string>();
+
+export function reserveRestoreName(id: string, name?: string) {
+  if (name === undefined) restoring.delete(id);
+  else restoring.set(id, name);
+}
+
+function namedAgents() {
+  return store().prepare('SELECT id, name FROM agents ORDER BY id').all() as NamedAgent[];
+}
+
+function pendingAgents() {
+  return provisionJobs().filter(job => job.status === 'creating' || job.status === 'connecting');
+}
+
+function reservedNames() {
+  return [...pendingAgents(), ...Array.from(restoring, ([id, name]) => ({ id, name }))];
+}
+
+function nameConflict(name: string, candidates: NamedAgent[]) {
   const slug = slugFor(name);
-  if (!slug || name.length > 64) throw new Error('Use a name with letters or numbers and at most 64 characters');
-  return slug;
+  const conflict = candidates.find(agent => slugFor(agent.name) === slug);
+  if (conflict) return name.toLowerCase() === conflict.name.toLowerCase()
+    ? `The agent name “${name}” is already in use`
+    : `“${name}” and “${conflict.name}” use the same agent URL (/c/${encodeURIComponent(slug)})`;
+}
+
+export function agentNameConflict(name: string, id?: string) {
+  return nameConflict(name, [...namedAgents(), ...reservedNames()].filter(agent => agent.id !== id));
+}
+
+export function newAgentName(name: unknown, groupId: unknown) {
+  const short = checkedName(name, 'Agent name');
+  if (groupId === undefined || groupId === '') return short;
+  const group = agentLayout()?.find((item): item is AgentGroup => typeof item !== 'string' && item.id === groupId);
+  if (!group) throw new Error('Choose an existing group');
+  return qualifiedName(short, group);
 }
 
 function choice(value: unknown, catalog: ModelCatalog, parent?: ModelChoice): ModelChoice | undefined {
@@ -31,12 +83,13 @@ function choice(value: unknown, catalog: ModelCatalog, parent?: ModelChoice): Mo
   return { provider, modelId, thinking };
 }
 
-function imageChoice(value: unknown, catalog: ModelCatalog): ImageModel {
+function optionalChoice(value: unknown, catalog: ModelCatalog, role: 'image' | 'classifier') {
+  if (value === null) return;
   if (!value || typeof value !== 'object' || Object.keys(value).length !== 2 ||
     !('provider' in value) || typeof value.provider !== 'string' || !value.provider ||
     !('modelId' in value) || typeof value.modelId !== 'string' || !value.modelId ||
-    !catalog.imageModels?.some(model => model.provider === value.provider && model.modelId === value.modelId)) {
-    throw new Error('Unsupported image model');
+    !catalog[`${role}Models`]?.some(model => model.provider === value.provider && model.modelId === value.modelId)) {
+    throw new Error(`Unsupported ${role} model`);
   }
   return { provider: value.provider, modelId: value.modelId };
 }
@@ -61,7 +114,7 @@ function store() {
         retired INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS provisioning (
-        host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, source TEXT
+        host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, source TEXT, group_id TEXT
       );
       CREATE TABLE IF NOT EXISTS backup_schedules (
         id TEXT PRIMARY KEY, config TEXT NOT NULL, rolling TEXT NOT NULL, due INTEGER,
@@ -74,10 +127,17 @@ function store() {
       CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL, choices TEXT NOT NULL DEFAULT '{}'
       );
+      CREATE TABLE IF NOT EXISTS agent_layout (
+        id INTEGER PRIMARY KEY CHECK (id = 1), layout TEXT NOT NULL
+      );
       INSERT INTO global_settings VALUES (1, '') ON CONFLICT(id) DO NOTHING;
     `);
-    if (!db.prepare('PRAGMA table_info(provisioning)').all().some(row => row.name === 'source')) {
+    const jobColumns = db.prepare('PRAGMA table_info(provisioning)').all();
+    if (!jobColumns.some(row => row.name === 'source')) {
       db.exec('ALTER TABLE provisioning ADD COLUMN source TEXT');
+    }
+    if (!jobColumns.some(row => row.name === 'group_id')) {
+      db.exec('ALTER TABLE provisioning ADD COLUMN group_id TEXT');
     }
     if (legacy) {
       const choices = columns.some(row => row.name === 'choices') ? 'a.choices' : "'{}'";
@@ -104,6 +164,95 @@ function store() {
 
 export { store as settingsStore };
 
+export function agentLayout(): AgentLayout | undefined {
+  const row = store().prepare('SELECT layout FROM agent_layout WHERE id = 1').get();
+  if (row) return JSON.parse(row.layout as string);
+}
+
+function writeLayout(layout: AgentLayout) {
+  store().prepare('INSERT INTO agent_layout VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET layout = excluded.layout').run(JSON.stringify(layout));
+}
+
+export function saveAgentLayout(body: Record<string, unknown>) {
+  const { layout, names } = body;
+  if (!Array.isArray(layout) || !names || typeof names !== 'object' || Array.isArray(names)) throw new Error('Invalid agent groups');
+  const current = namedAgents();
+  const previous = agentLayout();
+  if (JSON.stringify(body.previous) !== JSON.stringify(previous)) throw new Error('Groups changed on another device. Reopen the organizer before saving');
+  const requestedNames = new Map(Object.entries(names));
+  const ids = new Set(current.map(agent => agent.id));
+  const groupIds = new Set<string>();
+  const groupNames = new Set<string>();
+  const assigned = new Set<string>();
+  const next: AgentLayout = [];
+  function assign(id: unknown) {
+    if (typeof id !== 'string' || !ids.has(id)) throw new Error('An agent no longer exists. Remove it from the group and save again');
+    if (assigned.has(id)) throw new Error('Each agent can only appear once');
+    assigned.add(id);
+    return id;
+  }
+  for (const item of layout) {
+    if (typeof item === 'string') {
+      next.push(assign(item));
+    } else {
+      if (!item || typeof item.id !== 'string' || !/^[\w-]{1,64}$/.test(item.id) || !Array.isArray(item.agents) || groupIds.has(item.id)) {
+        throw new Error('Invalid group');
+      }
+      const name = checkedName(item.name, 'Group name');
+      const slug = slugFor(name);
+      if (slug === 'ungrouped') throw new Error('“Ungrouped” is reserved');
+      if (groupNames.has(slug)) throw new Error(`The group name “${name}” conflicts with another group name`);
+      groupIds.add(item.id);
+      groupNames.add(slug);
+      next.push({ id: item.id, name, agents: item.agents.map(assign) });
+    }
+  }
+  const nextGroups = next.filter((item): item is AgentGroup => typeof item !== 'string');
+  for (const pending of pendingAgents()) {
+    if (!pending.group_id) continue;
+    const group = nextGroups.find(item => item.id === pending.group_id);
+    const oldGroup = previous?.find(item => typeof item !== 'string' && item.id === pending.group_id);
+    if (!group || typeof oldGroup !== 'object' || group.name !== oldGroup.name) {
+      throw new Error(`Wait for “${pending.name}” to finish creating before renaming or deleting its group`);
+    }
+  }
+  for (const id of ids) {
+    if (assigned.has(id)) continue;
+    const group = nextGroups.find(item => item.id === groupFor(id, previous)?.id);
+    if (group) group.agents.push(id);
+    else next.push(id);
+  }
+  const reserved = reservedNames();
+  const updates: NamedAgent[] = [];
+  for (const agent of current) {
+    const group = groupFor(agent.id, next);
+    const oldGroup = groupFor(agent.id, previous);
+    const short = requestedNames.has(agent.id) ? requestedNames.get(agent.id) : shortName(agent.name, oldGroup);
+    // A restored archive can have a qualified name even if its group no longer exists.
+    const name = !group && !oldGroup && short === agent.name ? agent.name
+      : qualifiedName(checkedName(short, `Name for “${agent.name}”`), group);
+    const conflict = nameConflict(name, [...updates, ...reserved].filter(item => item.id !== agent.id));
+    if (conflict) {
+      const other = updates.find(entry => slugFor(entry.name) === slugFor(name));
+      const original = current.find(entry => entry.id === other?.id);
+      throw new Error(original ? `“${original.name}” and “${agent.name}” conflict. ${conflict}` : conflict);
+    }
+    updates.push({ id: agent.id, name });
+  }
+  const db = store();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const rename = db.prepare('UPDATE agents SET name = ? WHERE id = ? AND name <> ?');
+    for (const { id, name } of updates) rename.run(name, id, name);
+    writeLayout(next);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return next;
+}
+
 type Machine = { id: string; host: string; cpus: number; memory: number; disk: number; retired: number };
 
 export function machineRecord(id: string) {
@@ -117,9 +266,15 @@ export function rememberMachine(host: string, vm: Omit<Machine, 'host' | 'retire
     .run(vm.id, host, vm.cpus, vm.memory, vm.disk);
 }
 
-export function backupMetadata(id: string): BackupMetadata {
-  const row = store().prepare(`SELECT id, host, name, instructions, choices, cpus, memory, disk
-    FROM agents JOIN machines USING (id) WHERE id = ? AND retired = 0`).get(id);
+export function managedMachines() {
+  return store().prepare('SELECT * FROM machines WHERE retired = 0 ORDER BY host, id').all() as Machine[];
+}
+
+export function backupMetadata(id: string, installation = false): BackupMetadata {
+  const row = store().prepare(`SELECT m.id, m.host, coalesce(a.name, p.name, m.id) AS name,
+      coalesce(a.instructions, '') AS instructions, coalesce(a.choices, '{}') AS choices, m.cpus, m.memory, m.disk
+    FROM machines m LEFT JOIN agents a ON a.id = m.id LEFT JOIN provisioning p ON p.id = m.id
+    WHERE m.id = ? AND m.retired = 0 AND (? OR a.id IS NOT NULL)`).get(id, Number(installation));
   if (!row) throw new Error('Unknown agent VM');
   return { version: 1, created: new Date().toISOString(), ...row } as BackupMetadata;
 }
@@ -132,7 +287,7 @@ export function restoreAgent(data: BackupMetadata) {
     db.prepare('UPDATE machines SET retired = 0, cpus = ?, memory = ?, disk = ? WHERE id = ? AND host = ?')
       .run(data.cpus, data.memory, data.disk, data.id, data.host);
     db.prepare(`INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions, choices = excluded.choices`)
+      ON CONFLICT(id) DO UPDATE SET instructions = excluded.instructions, choices = excluded.choices`)
       .run(data.id, data.name, data.instructions, data.choices);
     db.exec('COMMIT');
   } catch (error) {
@@ -149,6 +304,12 @@ export function retireAgent(id: string) {
     // Never reassign a deleted VM's ID to a runner with different access rights.
     db.prepare('UPDATE machines SET retired = 1 WHERE id = ?').run(id);
     db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+    const layout = agentLayout();
+    if (layout) {
+      writeLayout(layout.filter(item => item !== id).map(item => typeof item === 'string' ? item : {
+        ...item, agents: item.agents.filter(agent => agent !== id),
+      }));
+    }
     db.prepare('DELETE FROM provisioning WHERE id = ?').run(id);
     db.prepare('DELETE FROM backup_schedules WHERE id = ?').run(id);
     db.exec('COMMIT');
@@ -159,7 +320,7 @@ export function retireAgent(id: string) {
   catalogs.delete(id);
 }
 
-type ProvisionJob = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed'; source?: string | null };
+type ProvisionJob = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed'; source?: string | null; group_id?: string | null };
 
 // Keep only the most recent request for each host across web service restarts.
 export function provisionJobs() {
@@ -167,30 +328,39 @@ export function provisionJobs() {
 }
 
 export function saveProvisionJob(job: ProvisionJob) {
-  store().prepare(`INSERT INTO provisioning (host, id, name, status, source) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(host) DO UPDATE SET id = excluded.id, name = excluded.name, status = excluded.status, source = excluded.source`)
-    .run(job.host, job.id, job.name, job.status, job.source ?? null);
+  store().prepare(`INSERT INTO provisioning (host, id, name, status, source, group_id) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(host) DO UPDATE SET id = excluded.id, name = excluded.name, status = excluded.status, source = excluded.source, group_id = excluded.group_id`)
+    .run(job.host, job.id, job.name, job.status, job.source ?? null, job.group_id ?? null);
 }
 
-export function registerAgent(id: string, requestedName?: string): void {
+export function registerAgent(id: string, job?: ProvisionJob): void {
   const db = store();
   if (db.prepare('SELECT 1 FROM agents WHERE id = ?').get(id)) return;
-  const names = new Set(db.prepare('SELECT name FROM agents').all().map(row => slugFor(row.name as string)));
-  let name: string;
-  if (requestedName !== undefined) {
-    name = requestedName.trim();
-    if (names.has(checkedSlug(name))) throw new Error('That agent URL is already in use');
-  } else {
-    const title = id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
-    name = title;
-    for (let i = 2; names.has(slugFor(name)); i++) name = `${title} ${i}`;
+  const names = [...namedAgents(), ...reservedNames()].filter(agent => agent.id !== id);
+  const layout = agentLayout();
+  const group = job && layout?.find((item): item is AgentGroup => typeof item !== 'string' && item.id === job.group_id && job.name.startsWith(`${item.name} - `));
+  const title = job?.name ?? id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
+  let name = title;
+  for (let i = 2; nameConflict(name, names); i++) {
+    const suffix = ` ${i}`;
+    const short = shortName(title, group);
+    name = qualifiedName(short.slice(0, 64 - suffix.length) + suffix, group);
   }
-  const source = db.prepare('SELECT source FROM provisioning WHERE id = ?').get(id)?.source;
-  const config = typeof source === 'string' ? db.prepare('SELECT instructions, choices FROM agents WHERE id = ?').get(source)
+  const config = job?.source ? db.prepare('SELECT instructions, choices FROM agents WHERE id = ?').get(job.source)
     : { instructions: '', choices: '{}' };
   if (!config) throw new Error('Unknown source agent');
-  db.prepare('INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING')
-    .run(id, name, config.instructions, config.choices);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?)').run(id, name, config.instructions, config.choices);
+    if (group && layout) {
+      group.agents.push(id);
+      writeLayout(layout);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function settings(): Settings {
@@ -204,38 +374,58 @@ export function settings(): Settings {
   };
 }
 
+function instructionsText(value: unknown) {
+  if (typeof value !== 'string') throw new Error('Instructions must be text');
+  return value;
+}
+
+export function updateAgentInstructions(id: string, mode: unknown, value: unknown) {
+  if (mode !== 'append' && mode !== 'replace') throw new Error('Use append or replace');
+  const text = instructionsText(value);
+  if (mode === 'append' && !text.trim()) throw new Error('Enter instructions to append');
+  const db = store();
+  const row = db.prepare('SELECT instructions FROM agents WHERE id = ?').get(id);
+  if (!row) throw new Error('Unknown agent');
+  const next = mode === 'append' && row.instructions ? `${row.instructions}\n\n${text}` : text;
+  if (Buffer.byteLength(next) > 128 * 1024) throw new Error('Use no more than 128 KiB of agent instructions');
+  db.prepare('UPDATE agents SET instructions = ? WHERE id = ?').run(next, id);
+}
+
 export function updateSettings(body: unknown): Settings {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid settings update');
-  const { scope, id, instructions, name } = body as Record<string, unknown>;
-  if (typeof instructions !== 'string') throw new Error('Instructions must be text');
+  const update = body as Record<string, unknown>;
+  const { scope, id, instructions, name } = update;
 
   if (scope === 'global') {
-    store().prepare('UPDATE global_settings SET instructions = ? WHERE id = 1').run(instructions);
-  } else if (scope === 'agent' && typeof id === 'string' && typeof name === 'string') {
-    const title = name.trim();
-    const slug = checkedSlug(title);
-    const pending = provisionJobs().filter(job => job.status === 'creating' || job.status === 'connecting');
-    if ([...settings().agents, ...pending].some(agent => agent.id !== id && slugFor(agent.name) === slug)) throw new Error('That agent URL is already in use');
+    store().prepare('UPDATE global_settings SET instructions = ? WHERE id = 1').run(instructionsText(instructions));
+  } else if (scope === 'agent' && typeof id === 'string' && (name === undefined || typeof name === 'string')) {
+    const text = instructions === undefined ? null : instructionsText(instructions);
     const db = store();
+    const current = db.prepare('SELECT name, choices FROM agents WHERE id = ?').get(id);
+    if (!current) throw new Error('Unknown agent');
+    let title = current.name as string;
+    if (name !== undefined && name.trim() !== title) {
+      const group = groupFor(id, agentLayout());
+      title = qualifiedName(checkedName(shortName(name.trim(), group), 'Agent name'), group);
+      const conflict = agentNameConflict(title, id);
+      if (conflict) throw new Error(conflict);
+    }
     let choices = null;
-    const updateText = 'orchestrator' in body && 'worker' in body;
-    const updateImage = 'image' in body;
-    if (updateText || updateImage) {
+    const updateText = 'orchestrator' in update && 'worker' in update;
+    const optionalRoles = (['image', 'classifier'] as const).filter(role => role in update);
+    if (updateText || optionalRoles.length) {
       const catalog = catalogs.get(id);
-      if (!catalog && (updateText || body.image !== null)) throw new Error('Reconnect the runner before changing models');
-      const row = db.prepare('SELECT choices FROM agents WHERE id = ?').get(id);
-      if (!row) throw new Error('Unknown agent');
-      const next = JSON.parse(row.choices as string) as Pick<Settings['agents'][number], 'orchestrator' | 'worker' | 'image'>;
+      if (!catalog && (updateText || optionalRoles.some(role => update[role] !== null))) throw new Error('Reconnect the runner before changing models');
+      const next = JSON.parse(current.choices as string) as Pick<Settings['agents'][number], 'orchestrator' | 'worker' | 'image' | 'classifier'>;
       if (updateText) {
-        next.orchestrator = choice(body.orchestrator, catalog!);
-        next.worker = choice(body.worker, catalog!, next.orchestrator);
+        next.orchestrator = choice(update.orchestrator, catalog!);
+        next.worker = choice(update.worker, catalog!, next.orchestrator);
       }
-      if (updateImage) next.image = body.image === null ? undefined : imageChoice(body.image, catalog!);
+      for (const role of optionalRoles) next[role] = optionalChoice(update[role], catalog!, role);
       choices = JSON.stringify(next);
     }
-    const result = db.prepare('UPDATE agents SET name = ?, instructions = ?, choices = coalesce(?, choices) WHERE id = ?')
-      .run(title, instructions, choices, id);
-    if (!result.changes) throw new Error('Unknown agent');
+    db.prepare('UPDATE agents SET name = ?, instructions = coalesce(?, instructions), choices = coalesce(?, choices) WHERE id = ?')
+      .run(title, text, choices, id);
   } else {
     throw new Error('Invalid settings update');
   }

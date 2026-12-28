@@ -5,16 +5,18 @@ import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
 import { revision } from '../../packages/protocol/revision.ts';
 import { validateOptions } from '../../packages/protocol/runs.ts';
-import { hasPendingAutomation, automationReply, startAutomations, webhook } from './automations.ts';
-import { startBackupSchedules } from './backup-schedule.ts';
+import { hasPendingAutomation, automationReply, manageAgentAutomations, startAutomations, webhook } from './automations.ts';
+import type { AdminToolResult } from '../../packages/protocol/admin-tools.ts';
+import { installationScheduleId, startBackupSchedules } from './backup-schedule.ts';
+import { startInstallationBackup, startManualInstallationBackups } from './installation-backups.ts';
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { openViewer, revokeViewers, viewerResponse } from './viewers.ts';
-import { androidHost, registerHost, machine, managing, scheduleBackup } from './provisioning.ts';
-import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
+import { androidHost, installationVmPlan, registerHost, machine, managing, scheduleBackup } from './provisioning.ts';
+import { agentLayout, machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob, updateAgentInstructions } from './settings.ts';
 import type { UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
-import type { Agent, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
@@ -77,9 +79,11 @@ const files = new Map([
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
 const interactiveSockets = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload: 64 * 1024 });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
+type AdminTurn = { device: string; grant: string; expires: number };
 type Registration = {
   supportsThreads?: boolean; modelRequired?: boolean; queued: boolean; compacting?: boolean; submittedAt?: number;
   submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string;
+  activeRun?: string; adminTurns: Map<string, AdminTurn>;
 };
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string; thread?: string }>();
@@ -182,10 +186,18 @@ function openTerminal(peer: WebSocket, agent: string, device: Device) {
   runner.send(JSON.stringify({ type: 'terminalOpen', id } satisfies TerminalRequest));
 }
 
-function sendDirectory(peer: WebSocket, device: Device, completed?: string) {
+function sendDirectory(peer: WebSocket, device: Device, completed?: string, layout = agentLayout()) {
   const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id))
     .map(info => androidHost(info.id) ? { ...info, android: true } : info);
-  peer.send(JSON.stringify({ type: 'agents', completed: entries.find(agent => agent.id === completed)?.name, agents: entries.sort((a, b) => a.id.localeCompare(b.id)) }));
+  if (!device.admin) {
+    const visible = new Set(entries.map(agent => agent.id));
+    layout = layout?.flatMap<AgentLayout[number]>(item => {
+      if (typeof item === 'string') return visible.has(item) ? [item] : [];
+      const agents = item.agents.filter(id => visible.has(id));
+      return agents.length ? [{ ...item, agents }] : [];
+    });
+  }
+  peer.send(JSON.stringify({ type: 'agents', completed: entries.find(agent => agent.id === completed)?.name, agents: entries.sort((a, b) => a.id.localeCompare(b.id)), layout }));
 }
 
 function publishAgents(completed?: string) {
@@ -197,16 +209,16 @@ function publishAgents(completed?: string) {
 function syncSettings() {
   const data = settings();
   for (const agent of data.agents) {
-    const { id, name, orchestrator, worker, image } = agent;
+    const { id, name, orchestrator, worker, image, classifier } = agent;
     const slug = slugFor(name);
     const entry: Registration = agents.get(id) ?? {
       info: { id, name, slug, status: 'offline' },
-      latest: offline, queued: false, submitting: new Set(),
+      latest: offline, queued: false, submitting: new Set(), adminTurns: new Map(),
     };
     Object.assign(entry.info, { name, slug });
     agents.set(id, entry);
     const config: RunnerConfig = {
-      name, orchestrator, worker, image,
+      name, orchestrator, worker, image, classifier,
       instructions: [data.system, data.global, agent.instructions].filter(Boolean).join('\n\n'),
     };
     const payload = JSON.stringify({ type: 'configure', config });
@@ -221,6 +233,9 @@ function syncSettings() {
 syncSettings();
 
 function revoke(id: string, grants?: string[]) {
+  for (const entry of agents.values()) {
+    for (const [runId, turn] of entry.adminTurns) if (turn.device === id) entry.adminTurns.delete(runId);
+  }
   revokeViewers(id, grants);
   for (const [key, terminal] of terminals) {
     if (terminal.device === id && !grants?.includes(terminal.agent)) {
@@ -326,18 +341,18 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.url === '/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ revision }));
   if (req.url?.startsWith('/api/')) {
-    const backupApi = req.url.startsWith('/api/backup-schedule/');
+    const backupApi = /^\/api\/(?:backups|installation-backups|backup-schedule)(?:[/?]|$)/.test(req.url);
     if (req.method === 'POST' && !sameOrigin(req)) return backupApi
       ? fail(res, 403, 'Origin not allowed') : res.writeHead(403).end();
     if (req.url.split('?', 1)[0] === '/api/notifications') {
       const device = identify(req);
       if (!device) return res.writeHead(401).end();
-      void notifications(req, res, device, id => agents.get(id)?.info.name).catch(() => res.writeHead(500).end());
+      void notifications(req, res, device, id => agents.get(id)?.info).catch(() => res.writeHead(500).end());
       return;
     }
     api(req, res, identify(req), revoke, syncSettings, machineRequest, requestRunner).catch(error => {
       console.error(error);
-      if (backupApi) return fail(res, 500, 'Could not access the backup schedule');
+      if (backupApi) return fail(res, 500, 'Could not access backups');
       res.writeHead(500).end();
     });
     return;
@@ -370,13 +385,31 @@ startAutomations((agent, job) => {
   return true;
 });
 
-// Defer to interactive viewers and work waiting on the web host.
-startBackupSchedules((id, rolling, begin, done) => {
-  const entry = agents.get(id);
+function runnerBackupIdle(entry: Registration) {
   // A submit acknowledgement can arrive before the updated runner view.
-  if (!entry || machineWorking(entry) || performance.now() - (entry.submittedAt ?? -Infinity) < 15_000 ||
-      (entry.info.status === 'offline' ? entry.runner : entry.runner?.readyState !== WebSocket.OPEN) ||
-      [...viewerPeers.values()].includes(id) || hasPendingHandoff(id) || hasPendingAutomation(id)) return false;
+  return !machineWorking(entry) && performance.now() - (entry.submittedAt ?? -Infinity) >= 15_000 &&
+    (entry.info.status === 'offline' ? !entry.runner : entry.runner?.readyState === WebSocket.OPEN && ['idle', 'finished'].includes(entry.info.status));
+}
+
+function backupWorkPending(id: string) {
+  return hasPendingHandoff(id) || hasPendingAutomation(id);
+}
+
+function prepareInstallationBackup() {
+  const viewers = new Set(viewerPeers.values());
+  return installationVmPlan((id, status) => {
+    const entry = agents.get(id);
+    if (viewers.has(id) || (entry && !runnerBackupIdle(entry)) || (status !== 'stopped' && backupWorkPending(id))) return false;
+    const runner = entry?.info.status ?? 'offline';
+    return status === 'stopped' ? runner === 'offline' : status === 'running' && runner !== 'offline';
+  });
+}
+
+startManualInstallationBackups(prepareInstallationBackup);
+startBackupSchedules((id, rolling, begin, done) => {
+  if (id === installationScheduleId) return startInstallationBackup(prepareInstallationBackup, rolling !== undefined, begin, done);
+  const entry = agents.get(id);
+  if (!entry || !runnerBackupIdle(entry) || [...viewerPeers.values()].includes(id) || (entry.info.status !== 'offline' && backupWorkPending(id))) return false;
   return scheduleBackup(entry.info, rolling, begin, done);
 });
 
@@ -439,7 +472,9 @@ for (const port of [4310, 4312]) {
         if (request?.type === 'typing') return setTyping(peer, id, request.active === true);
         if (request?.type === 'control') {
           if (typeof request.id !== 'string' || !['finish', 'stop', 'cancel'].includes(request.action)) return peer.close(1008);
-          const runner = agents.get(id)?.runner;
+          const entry = agents.get(id);
+          if (request.action !== 'finish') entry?.adminTurns.delete(request.id);
+          const runner = entry?.runner;
           if (runner?.readyState === WebSocket.OPEN) runner.send(JSON.stringify({ type: 'control', id: request.id, action: request.action }));
           return;
         }
@@ -462,6 +497,9 @@ for (const port of [4310, 4312]) {
           } catch (error) {
             return peer.send(JSON.stringify({ type: 'error', id: request.id, message: (error as Error).message }));
           }
+          if (request.adminTools === true && (thread || request.recipient !== undefined || !lookupDevice(device.id)?.admin)) {
+            return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Admin tools require an admin turn in main chat without a handoff' }));
+          }
           let handoff;
           if (request.recipient !== undefined) {
             const recipient = agents.get(request.recipient);
@@ -470,8 +508,21 @@ for (const port of [4310, 4312]) {
             }
             handoff = { name: recipient.info.name, step: 0 };
           }
+          let adminGrant;
+          if (request.adminTools === true) {
+            const now = Date.now();
+            for (const [runId, turn] of entry.adminTurns) if (turn.expires <= now) entry.adminTurns.delete(runId);
+            const previous = entry.adminTurns.get(request.id);
+            if (previous && previous.device !== device.id) {
+              return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'This turn belongs to another device' }));
+            }
+            // Only the paired browser can mint a grant. Stay on this agent's current runner connection.
+            const turn = previous ?? { device: device.id, grant: randomUUID(), expires: now + 24 * 60 * 60_000 };
+            entry.adminTurns.set(request.id, turn);
+            adminGrant = turn.grant;
+          }
           entry.submitting.add(request.id);
-          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options, handoff, thread }));
+          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options, handoff, thread, adminGrant }));
         }
       });
     });
@@ -482,7 +533,7 @@ for (const port of [4310, 4312]) {
 function register(peer: WebSocket, id: string) {
   const job = provisionJobs().find(item => item.id === id);
   if (!agents.has(id)) {
-    registerAgent(id, job?.name);
+    registerAgent(id, job);
     syncSettings();
   }
   const entry = agents.get(id)!;
@@ -505,6 +556,24 @@ function register(peer: WebSocket, id: string) {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
     if (parsed.type === 'viewerFrame' || parsed.type === 'viewerExit') return viewerResponse(peer, parsed);
+    if (parsed.type === 'adminTool') {
+      const turn = entry.adminTurns.get(parsed.runId);
+      let result: AdminToolResult = { error: 'This turn does not have active admin permission' };
+      if (entry.runner === peer && agents.get(id) === entry && !managing(id) &&
+          turn && entry.activeRun === parsed.runId && turn.grant === parsed.grant && turn.expires > Date.now() && lookupDevice(turn.device)?.admin) {
+        try {
+          if (parsed.request?.action === 'instructions') {
+            updateAgentInstructions(id, parsed.request.mode, parsed.request.instructions);
+            syncSettings();
+            result = { message: 'Saved this agent’s instructions. The new instructions apply on the next turn' };
+          } else if (parsed.request) result = manageAgentAutomations(id, parsed.request);
+        } catch (error) {
+          result = { error: error instanceof Error && !('code' in error) ? error.message : 'Could not complete the admin request' };
+        }
+      }
+      peer.send(JSON.stringify({ type: 'adminToolResult', id: parsed.id, result }));
+      return;
+    }
     if (parsed.type === 'handoff') {
       try {
         const error = enqueueHandoff(id, parsed.runId, parsed.text);
@@ -550,7 +619,10 @@ function register(peer: WebSocket, id: string) {
       return;
     }
     if (parsed.type === 'ack' || parsed.type === 'error') {
-      if (entry.submitting.delete(parsed.id) && parsed.type === 'ack') entry.submittedAt = performance.now();
+      if (entry.submitting.delete(parsed.id)) {
+        if (parsed.type === 'ack') entry.submittedAt = performance.now();
+        else entry.adminTurns.delete(parsed.id);
+      }
       if (parsed.id.startsWith('handoff:')) {
         if (parsed.type === 'ack') handoffAccepted(id, parsed.id);
         return;
@@ -564,6 +636,9 @@ function register(peer: WebSocket, id: string) {
         entry.supportsThreads = true;
         watchThreads(id);
       }
+      const activeRun = parsed.view.run?.id;
+      if (entry.activeRun && entry.activeRun !== activeRun) entry.adminTurns.delete(entry.activeRun);
+      entry.activeRun = activeRun;
       entry.modelRequired = parsed.view.modelRequired;
       entry.queued = parsed.view.queue.length > 0;
       entry.compacting = parsed.view.compacting;
@@ -593,6 +668,8 @@ function register(peer: WebSocket, id: string) {
     entry.queued = false;
     entry.compacting = false;
     entry.submitting.clear();
+    entry.adminTurns.clear();
+    entry.activeRun = undefined;
     entry.runner = undefined;
     entry.supportsThreads = false;
     entry.latest = offline;

@@ -11,12 +11,14 @@ import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
 import type { AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
-import { deleteBackup } from './backups.ts';
-import { backupScheduleStatus, canScheduleBackup, saveBackupSchedule } from './backup-schedule.ts';
+import { backupUploadActive, deleteBackup } from './backups.ts';
+import { storageError, updateBackupStorage } from './backup-storage.ts';
+import { backupScheduleStatus, canScheduleBackup, installationScheduleId, saveBackupSchedule } from './backup-schedule.ts';
+import { installationBackupStatus, queueInstallationBackup } from './installation-backups.ts';
 import { automationList, manageAutomation } from './automations.ts';
 import { systemStatus } from './system.ts';
-import { backupStatus, createAgent, managing, provisioning, restoreBackup } from './provisioning.ts';
-import { settings, updateSettings } from './settings.ts';
+import { backupStatus, createAgent, installationBackupActive, managing, provisioning, restoreBackup } from './provisioning.ts';
+import { saveAgentLayout, settings, updateSettings } from './settings.ts';
 
 export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 
@@ -134,7 +136,7 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > (req.url?.startsWith('/api/skills/') ? 7 * 1024 * 1024 : req.url === '/api/settings' || req.url === '/api/automations' ? 262_144 : 16_384)) {
+    if (size > (req.url?.startsWith('/api/skills/') ? 7 * 1024 * 1024 : req.url === '/api/settings' || req.url === '/api/automations' || req.url === '/api/agent-groups' ? 262_144 : 16_384)) {
       req.resume();
       return fail(res, 413, 'Request body too large');
     }
@@ -240,13 +242,14 @@ export async function api(
   const env = path?.match(/^\/api\/environment\/([a-z0-9-]{1,32})$/)?.[1];
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
-  const schedule = path?.match(/^\/api\/backup-schedule\/([a-z0-9-]{1,32})$/)?.[1];
-  const method = vm || schedule || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
+  const schedule = path === '/api/installation-backups/schedule' ? installationScheduleId : path?.match(/^\/api\/backup-schedule\/([a-z0-9-]{1,32})$/)?.[1];
+  const installation = path === '/api/installation-backups';
+  const method = vm || schedule || installation || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
     : image || history || threads || usage || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
-    : mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
+    : mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
-    res.setHeader('Allow', schedule ? 'GET, POST' : method);
+    res.setHeader('Allow', schedule || installation ? 'GET, POST' : method);
     return fail(res, 405, 'Method not allowed');
   }
   if (path === '/api/me') return json(res, 200, device ?? null);
@@ -298,8 +301,13 @@ export async function api(
 
   if (path === '/api/automations' && method === 'GET') return json(res, 200, automationList());
   if (path === '/api/system') return json(res, 200, systemStatus());
-  if (path === '/api/backups' && method === 'GET') return json(res, 200, await backupStatus(machine));
-  if (schedule && method === 'GET') return canScheduleBackup(schedule)
+  if (path === '/api/backups' && method === 'GET') {
+    const result = await backupStatus(machine);
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+    return json(res, 200, { ...result, installation: installationBackupStatus() });
+  }
+  if (installation && method === 'GET') return json(res, 200, installationBackupStatus());
+  if (schedule && method === 'GET') return schedule === installationScheduleId || canScheduleBackup(schedule)
     ? json(res, 200, backupScheduleStatus(schedule)) : fail(res, 404, 'Unknown managed agent');
   if (vm && method === 'GET') {
     const result = machine(vm);
@@ -334,6 +342,18 @@ export async function api(
       return fail(res, 400, (error as Error).message);
     }
   }
+  if (path === '/api/agent-groups') {
+    if (installationBackupActive()) return fail(res, 409, 'Wait for the installation backup to finish');
+    let layout;
+    try {
+      layout = saveAgentLayout(body);
+    } catch (error) {
+      if (error instanceof Error && !('code' in error)) return fail(res, 400, error.message);
+      throw error;
+    }
+    sync();
+    return json(res, 200, { layout });
+  }
   if (mcp) {
     if (!['list', 'set', 'remove', 'test'].includes(String(body.action))) return fail(res, 400, 'Invalid MCP action');
     const result = await requestRunner(mcp, { type: 'mcp', request: body as McpRequest });
@@ -358,8 +378,10 @@ export async function api(
     const result = await requestRunner(target, { type: 'workspace', request: body as WorkspaceRequest });
     return json(res, 'error' in result ? 400 : 200, result);
   }
+  if (installation) return queueInstallationBackup()
+    ? json(res, 202, { queued: true }) : fail(res, 409, 'Installation backup already queued or running');
   if (schedule) {
-    if (!canScheduleBackup(schedule)) return fail(res, 404, 'Unknown managed agent');
+    if (schedule !== installationScheduleId && !canScheduleBackup(schedule)) return fail(res, 404, 'Unknown managed agent');
     if (backupScheduleStatus(schedule).running) return fail(res, 409, 'Scheduled backup in progress');
     try {
       return json(res, 200, saveBackupSchedule(schedule, body));
@@ -368,9 +390,14 @@ export async function api(
       throw error;
     }
   }
+  if (path === '/api/backups/storage') {
+    if (installationBackupActive() || backupUploadActive()) return fail(res, 409, 'Wait for the backup to finish');
+    try { return json(res, 200, updateBackupStorage(body)); }
+    catch (error) { return fail(res, 400, storageError(error)); }
+  }
   if (path === '/api/backups/delete') {
     try {
-      await deleteBackup(body);
+      deleteBackup(body);
       return json(res, 200, { ok: true });
     } catch (error) {
       return fail(res, 400, error instanceof Error && !('code' in error) ? error.message : 'Could not delete the backup');
@@ -394,7 +421,9 @@ export async function api(
     }
   }
   if (path === '/api/settings') {
-    if (body.scope === 'agent' && typeof body.id === 'string' && managing(body.id)) return fail(res, 409, 'VM operation in progress');
+    if (installationBackupActive() || (body.scope === 'agent' && typeof body.id === 'string' && managing(body.id))) {
+      return fail(res, 409, 'VM operation in progress');
+    }
     let result;
     try {
       result = updateSettings(body);

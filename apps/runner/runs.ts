@@ -9,6 +9,7 @@ import type { Handoff, RunAction, ThreadSpec } from '../../packages/protocol/ind
 import type { ImageRef } from '../../packages/protocol/media.ts';
 import { validateOptions, type RunOptions, type RunStats } from '../../packages/protocol/runs.ts';
 import { canSendHandoff, makeHandoffs, type HandoffSend } from './handoffs.ts';
+import { makeAdminTools, type AdminSend } from './admin-tools.ts';
 import type { makeRunConfig } from './run-config.ts';
 import { Thread, ThreadCard, ThreadIds, ThreadRequest, threadIdPattern, type ThreadRecord } from './threads.ts';
 
@@ -83,7 +84,7 @@ function finishInstruction({ finalPrompt }: RunOptions) {
 export type CompletionFor = (id: string) => (() => void) | undefined;
 export type FinishedRun = { conversation: ConversationId; entry?: EntryId; receipt: RunStats };
 
-export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typeof makeRunConfig>, sendHandoff?: HandoffSend) {
+export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typeof makeRunConfig>, sendAdmin: AdminSend, sendHandoff?: HandoffSend) {
   let harness: Harness;
   let root: Conversation;
   let cwd: string | null;
@@ -101,6 +102,8 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
   let finishedRunId: RunState['finishedRunId'];
   let queued: { id: string; text: string; target?: Target }[] = [];
   const changedThreads = new Map<string, ThreadRecord>();
+  // Grants are connection-bound and must not survive in the Durable queue or transcript.
+  const adminGrants = new Map<string, string>();
 
   function serialize<T>(work: () => Promise<T>) {
     const result = sequence.then(work);
@@ -130,8 +133,20 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
     if (live.run.taskId !== taskId && !live.tools?.some(tool => tool.taskId === taskId)) return;
     return { id: active.id, handoff: active.handoff };
   }, sendHandoff);
-  function toolsFor(handoff?: Handoff) {
-    return canSendHandoff(handoff) ? null : handoffs.tools;
+  const admin = makeAdminTools(async ({ conversationId, taskId }, ctx) => {
+    if (conversationId !== root?.id) return;
+    // Wait for admission to publish the active run on the socket before requesting a mutation.
+    await sequence;
+    const active = (await read(ctx))?.active;
+    if (!active || active.stop || active.handoff || active.target) return;
+    const grant = adminGrants.get(active.id);
+    if (!grant) return;
+    const live = await harness.snapshot(LiveDoc, root.id, ctx);
+    if (!live?.run?.inputs.includes(active.submission) || !live.tools?.some(tool => tool.taskId === taskId)) return;
+    return { id: active.id, grant };
+  }, sendAdmin);
+  function toolsFor(handoff?: Handoff, allowAdmin = false) {
+    return { remove: [...(canSendHandoff(handoff) ? [] : handoffs.tools.remove), ...(allowAdmin ? [] : admin.tools)] };
   }
   async function used(scope: ConversationId | undefined, ctx: Context = context) {
     // Runs admitted by older runners have a store-wide baseline.
@@ -264,7 +279,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
             };
             const entry = outcome.answer ?? outcome.entry;
             if (entry !== undefined) await tx.doc(RunReceipt, owner.id, String(entry), receipt);
-            if (finished.handoff) await configure(tx, owner.id, { tools: handoffs.tools });
+            if (finished.handoff || finished.stop || adminGrants.has(finished.id)) await configure(tx, owner.id, { tools: toolsFor() });
             if (finished.target) {
               const saved = await tx.doc(Thread, root.id, finished.target.thread, null);
               saved.thread.status = receipt.status;
@@ -275,6 +290,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
             delete state.active;
             return { entry, receipt };
           }, context);
+          adminGrants.delete(finished.id);
           alert = takeAlert(finished);
           if (receipt.status === 'stopped') alert = undefined;
           current = undefined;
@@ -302,7 +318,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
               entry: { kind: Prompt.kind, data: { id, author, ...(images ? { images } : {}) } },
             });
             await runConfig.pin(tx, targetConversation, targetLive.run!.first);
-            if (handoff) await configure(tx, targetConversation.id, { tools: toolsFor(handoff) });
+            await configure(tx, targetConversation.id, { tools: toolsFor(handoff, !handoff && !target && adminGrants.has(id)) });
             if (target) (await tx.doc(Thread, root.id, target.thread, null)).thread.status = 'running';
             const next = { id, options, submission, baseline, usageScope, placed, firstTask: targetLive.run!.taskId,
               ...(handoff ? { handoff } : {}), ...(target ? { target } : {}) };
@@ -336,7 +352,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
   }
 
   return {
-    extension, handoffs,
+    extension, handoffs, admin, toolsFor,
     get finishedRunId() { return finishedRunId; },
     currentFor(thread?: string) { return activeRun?.target?.thread === thread ? current : undefined; },
     get queue() { return queued; },
@@ -408,7 +424,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
       }));
       return result;
     },
-    async submit(id: string, author: string, prepare: () => Promise<Pick<Pending, 'content' | 'images'>>, options: RunOptions = {}, handoff?: Handoff, threadId?: string, fresh?: ThreadSpec) {
+    async submit(id: string, author: string, prepare: () => Promise<Pick<Pending, 'content' | 'images'>>, options: RunOptions = {}, handoff?: Handoff, threadId?: string, fresh?: ThreadSpec, adminGrant?: string) {
       const checked = validateOptions(options)!;
       if (fresh !== undefined && (!fresh || typeof fresh.automation !== 'string' || !fresh.automation.trim()
           || typeof fresh.name !== 'string' || !fresh.name.trim() || (threadId !== undefined && threadId !== id))) {
@@ -439,7 +455,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
             const { automation, name } = fresh;
             const { id: conversation } = await tx.createConversation({ ownership: { kind: 'ownerless' } });
             target = { thread: id, name, conversation };
-            await configure(tx, conversation, { cwd, ...runConfig.orchestrator, tools: handoffs.tools });
+            await configure(tx, conversation, { cwd, ...runConfig.orchestrator, tools: toolsFor() });
             await tx.doc(Thread, root.id, id, { conversation, thread: { id, automation, name, started: Date.now(), status: 'running' } });
             (await tx.doc(ThreadIds, root.id, automation, null)).ids.push(id);
             // No model contribution or head: this entry is only for chat rendering and paging.
@@ -451,6 +467,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
             ...(handoff ? { handoff } : {}), ...(target ? { target } : {}),
           });
         }, context);
+        if (adminGrant && !handoff && destination === undefined) adminGrants.set(id, adminGrant);
       });
     },
     async control(id: string, action: RunAction) {
@@ -480,6 +497,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
           }
           if (run.target) (await tx.doc(Thread, root.id, run.target.thread, null)).thread.status = 'finishing';
         }, context);
+        if (action !== 'finish') adminGrants.delete(id);
         await advance();
       });
     },

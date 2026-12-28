@@ -1,13 +1,15 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
 import { setupCopy } from './copy.ts';
 import { openTerminal } from './terminal.ts';
+import type { AgentLayout } from '../../../packages/protocol/index.ts';
 
 type Sizes = { cpus: number; memory: number; disk: number };
 type Capacity = Sizes & { availableMemory: number; availableDisk: number };
 type Host = Capacity & { id: string; busy: boolean };
 type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
 type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string; fromList?: boolean };
-type Create = Pick<Job, 'host' | 'name'> & (Sizes | { source: string });
+type Create = Pick<Job, 'host' | 'name'> & { group: string } & (Sizes | { source: string });
+const groupField = '<label>Group<select name="group"></select></label>';
 const timeout = 10_000;
 const active = (job: Job) => job.status === 'creating' || job.status === 'connecting';
 let provision: ReturnType<typeof mountProvisioning> | undefined;
@@ -42,8 +44,8 @@ async function loadProvisioning(signal: AbortSignal): Promise<{ hosts: Host[]; j
   return response.json();
 }
 
-export function setupProvisioning(onRoute: () => void) {
-  (provision ??= mountProvisioning(onRoute)).refresh();
+export function setupProvisioning(onRoute: () => void, layout: () => AgentLayout | undefined) {
+  (provision ??= mountProvisioning(onRoute, layout)).refresh();
 }
 
 export function setupHosts() {
@@ -110,7 +112,7 @@ function mountHosts() {
   };
 }
 
-function mountProvisioning(onRoute: () => void) {
+function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | undefined) {
   const mount = document.querySelector<HTMLElement>('#provisioning')!;
   mount.innerHTML = `
     <div class="provisioning-overview">
@@ -129,6 +131,7 @@ function mountProvisioning(onRoute: () => void) {
       <form class="settings-card">
         <h3 id="provisioning-title">New agent</h3>
         <label>Name<input name="name" maxlength="64" required autofocus></label>
+        ${groupField}
         <label>Host<select name="host" disabled></select></label>
         <div class="provisioning-capacity">
           <p class="provisioning-resources"></p>
@@ -154,7 +157,8 @@ function mountProvisioning(onRoute: () => void) {
   const dialog = mount.querySelector('dialog')!;
   const form = dialog.querySelector('form')!;
   const name = form.querySelector<HTMLInputElement>('[name="name"]')!;
-  const select = form.querySelector('select')!;
+  const select = form.querySelector<HTMLSelectElement>('[name="host"]')!;
+  const groupSelect = form.querySelector<HTMLSelectElement>('[name="group"]')!;
   const details = form.querySelector('details')!;
   const resources = form.querySelector<HTMLElement>('.provisioning-resources')!;
   const guide = form.querySelector<HTMLElement>('.provisioning-host-status')!;
@@ -162,6 +166,14 @@ function mountProvisioning(onRoute: () => void) {
   const cancel = form.querySelector<HTMLButtonElement>('button[type="button"]')!;
   const create = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   enhanceSelect(select);
+  enhanceSelect(groupSelect);
+
+  function showGroups(field: HTMLSelectElement) {
+    const options = (layout() ?? []).flatMap(item => typeof item === 'string' ? [] : [new Option(item.name, item.id)]);
+    field.replaceChildren(new Option('Ungrouped', ''), ...options);
+    field.closest<HTMLElement>('.select-field')!.hidden = !options.length;
+    refreshSelect(field);
+  }
 
   let hosts: Host[] | undefined;
   let jobs: Job[] = [];
@@ -337,6 +349,7 @@ function mountProvisioning(onRoute: () => void) {
   });
   open.addEventListener('click', () => {
     name.value = '';
+    showGroups(groupSelect);
     for (const field of fields) field.value = field.defaultValue;
     details.open = false;
     updateControls();
@@ -347,13 +360,14 @@ function mountProvisioning(onRoute: () => void) {
   form.addEventListener('input', updateControls);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (!create.disabled) void submit({ host: select.value, name: name.value.trim(), ...readSizes(fields) }, dialog);
+    if (!create.disabled) void submit({ host: select.value, name: name.value.trim(), group: groupSelect.value, ...readSizes(fields) }, dialog);
   });
 
   async function submit(agent: Create, activeDialog: HTMLDialogElement) {
     if (submitting) return;
     const { host, name } = agent;
-    const target = { host, name, started: Date.now(), previousId: jobs.find(job => job.host === host)?.id };
+    const group = layout()?.find(item => typeof item !== 'string' && item.id === agent.group);
+    const target = { host, name: typeof group === 'object' ? `${group.name} - ${name}` : name, started: Date.now(), previousId: jobs.find(job => job.host === host)?.id };
     submitting = true;
     request?.abort();
     request = undefined;
@@ -361,7 +375,7 @@ function mountProvisioning(onRoute: () => void) {
     enterProgress(target);
     showProgress('Submitting creation request…');
     updateControls();
-    let result: { id: string } | { error: string } | undefined;
+    let result: { id: string; name: string } | { error: string } | undefined;
     try {
       const response = await fetch('/api/provision', {
         method: 'POST',
@@ -370,7 +384,7 @@ function mountProvisioning(onRoute: () => void) {
         keepalive: true,
         signal: AbortSignal.timeout(timeout),
       });
-      const body: { id: string } | { error: string } = await response.json();
+      const body: { id: string; name: string } | { error: string } = await response.json();
       if (!response.ok && !('error' in body)) throw new Error();
       result = body;
     } catch {
@@ -383,13 +397,16 @@ function mountProvisioning(onRoute: () => void) {
       if (result) {
         history.replaceState({ provisioning: { ...current, ...result } }, '');
         if ('error' in result) showProgress(result.error, true);
-        else showProgress('Creating VM…');
+        else {
+          text(title, result.name);
+          showProgress('Creating VM…');
+        }
       } else showProgress('Checking creation status…');
     }
     updateControls();
     refresh();
   }
-  return { refresh: syncRoute, submit };
+  return { refresh: syncRoute, showGroups, submit };
 }
 
 type MachineAction = 'start' | 'stop' | 'restart' | 'backup' | 'resize' | 'duplicate' | 'delete' | 'attach-android' | 'detach-android';
@@ -479,6 +496,7 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
         <h3 id="duplicate-machine-title">Duplicate agent</h3>
         <p id="duplicate-machine-warning" class="provisioning-warning">This copies the whole VM, including credentials, signed-in browser sessions and stored history. The copy starts a new chat with no member access. The original stays stopped</p>
         <label>New name<input name="name" maxlength="64" required autofocus></label>
+        ${groupField}
         <div class="provisioning-actions">
           <button type="button" class="secondary">Cancel</button>
           <button type="submit" disabled>Duplicate</button>
@@ -518,6 +536,8 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
   const duplicateDialog = section.querySelector<HTMLDialogElement>('[aria-labelledby="duplicate-machine-title"]')!;
   const duplicateForm = duplicateDialog.querySelector('form')!;
   const duplicateName = duplicateForm.querySelector('input')!;
+  const duplicateGroup = duplicateForm.querySelector('select')!;
+  enhanceSelect(duplicateGroup);
   const duplicate = duplicateForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const dialog = section.querySelector<HTMLDialogElement>('[aria-labelledby="delete-machine-title"]')!;
   const form = dialog.querySelector('form')!;
@@ -756,6 +776,7 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
       updateResize();
     } else if (action === 'duplicate') {
       duplicateName.value = '';
+      provision!.showGroups(duplicateGroup);
       duplicateDialog.showModal();
       updateControls();
     } else if (action === 'delete') {
@@ -778,7 +799,7 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
   duplicateForm.addEventListener('submit', event => {
     event.preventDefault();
     if (!visible() || !can('duplicate') || duplicate.disabled) return;
-    void provision!.submit({ host: machine!.host, name: duplicateName.value.trim(), source: id }, duplicateDialog);
+    void provision!.submit({ host: machine!.host, name: duplicateName.value.trim(), group: duplicateGroup.value, source: id }, duplicateDialog);
   });
   confirmation.addEventListener('input', updateControls);
   cancel.addEventListener('click', () => dialog.close());

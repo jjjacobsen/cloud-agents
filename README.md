@@ -45,7 +45,7 @@ Upgrade includes deployment. It also patches Ubuntu, enables unattended security
 
 Deployment pauses scheduled backups. If a forced shutdown leaves a `deploying` directory, first confirm that no deployment is running. Then run `rmdir ~/.local/state/cloud-agents-client/deploying` on the web host as the service user
 
-Scheduled [whole-VM backups](docs/arm64.md#back-up-and-restore) are optional. In **Settings → Agents**, select the agent, then **Backups**. A running VM stops during each backup and restarts afterward. The schedule waits for idle time
+In **Settings → Backups**, make or schedule an [installation backup](docs/installation-backups.md) of the web service and all managed VMs. This page also configures [destinations and encryption](docs/backup-storage.md). To schedule a [whole-VM backup](docs/arm64.md#back-up-and-restore), select the agent in **Settings → Agents**, then open **Backups**. A running VM stops during each backup and restarts afterward. Backups wait for idle time
 
 ## Connect a runner
 
@@ -97,6 +97,12 @@ For webhooks, copy the URL and one-time secret. Send a JSON POST (up to 128 KiB)
 Under **Settings → Agents → MCP**, enter a name, an HTTPS Streamable HTTP endpoint and an optional bearer token. Save, then select **Test** to refresh the tools. Use only trusted servers. URLs are visible in Settings, so keep secrets in the token field. The VM stores tokens and includes them in backups and duplicates. Agents and their workers can call the tools. Local processes and OAuth sign-in are not supported
 
 ## Configure agents
+
+Use **Edit** in the sidebar to organize agents. Administrators save groups, order and short names for the installation. For example, two groups can each have a **Dev** agent. The full name, such as **Atlas - Dev**, must have a unique chat URL. Moving or renaming an agent can change its URL. Collapsed groups stay local to each browser
+
+For one main chat turn, an administrator can open **+ → Target and handoff** and allow changes to that agent’s instructions and automations. This gives the agent permission to list, create, change or delete its automations and append or replace its instructions. Use only with trusted input. The permission cannot be combined with a handoff and expires on disconnect or after 24 hours
+
+Under **Models**, connect a provider with classifier support to show **Classifier**. Select a model and save to let the agent and its workers use structured judgments through Code Mode. Use provider credentials here, not shell environment variables. Classifier calls use the selected provider’s account
 
 In **Settings → Agents**, create an agent or select one to open its settings. Choose a display name under **General**. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Administrators edit Global and Agent instructions. Changes apply on the next turn or after an offline runner reconnects
 

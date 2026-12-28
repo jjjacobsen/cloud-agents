@@ -8,6 +8,11 @@ import { settingsStore } from './settings.ts';
 const day = 86_400_000;
 const retryDelay = 60 * 60_000;
 const deploying = join(homedir(), '.local/state/cloud-agents-client/deploying');
+export const installationScheduleId = '@installation';
+
+export function backupDeploymentActive() {
+  return existsSync(deploying);
+}
 type Row = {
   id: string; config: string; rolling: string; due: number | null; last: number | null;
   error: string | null; retry: number; attempts: number; active: number;
@@ -108,7 +113,7 @@ export function startBackupSchedules(start: Start) {
   const complete = db.prepare(`UPDATE backup_schedules SET last = coalesce(?, last), error = ?, due = ?,
     retry = ?, attempts = 0, active = 0 WHERE id = ?`);
   function poll() {
-    if (existsSync(deploying)) return;
+    if (backupDeploymentActive()) return;
     const now = Date.now();
     for (const row of ready.all(now, now) as Row[]) {
       const { id } = row;

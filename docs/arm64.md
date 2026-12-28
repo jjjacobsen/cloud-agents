@@ -52,9 +52,9 @@ To schedule full backups, open **Settings → Agents**, select an agent and open
 
 By default the web host replaces only the previous rolling backup after it validates the new archive and the host reports success. Allow space for both files. **Keep all scheduled backups** saves each copy separately. Manual backups are always separate. Manage files in **Settings → Backups**
 
-Each backup is one `.tar.gz` file in `~/.local/share/cloud-agents-client/backups` on the web host. The archive contains the VM disk, Lima configuration and identity, agent name, instructions and model settings. It includes **unencrypted credentials**. Keep copies on private encrypted storage. To use another volume, link the backup directory to a dedicated folder owned by the web service user with mode `0700`
+Each archive contains the VM disk and its credentials, Lima configuration and identity, agent name, instructions and model settings. The default destination is `~/.local/share/cloud-agents-client/backups`. Use **Settings → Backups** to set [other destinations or encryption](backup-storage.md). For web state and all managed guests, use an [installation backup](installation-backups.md)
 
-To restore, put the original archive in that directory. Open **Settings → Backups**, select **Restore** and confirm the name. Restore only trusted files. The original Mac, host ID and Lima installation keys are required. Stop the VM first if it still exists. Restore replaces the stopped VM and starts it. It does not roll back global settings or device permissions. Grant members access again after restoring a deleted agent
+To restore, put the trusted plaintext `.tar.gz` archive in a configured private backup directory on the web host. Decrypt an `.enc` archive offline first. Open **Settings → Backups**, select **Restore** and confirm the name. Restore only trusted files. The original Mac, host ID and Lima installation keys are required. Stop the VM first if it still exists. Restore replaces the stopped VM and starts it. It does not roll back global settings or device permissions. Grant members access again after restoring a deleted agent
 
 ## Manual creation
 

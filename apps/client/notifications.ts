@@ -144,7 +144,7 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
   json(res, 400, { error: 'Expected a JSON object' });
 }
 
-export async function notifications(req: IncomingMessage, res: ServerResponse, device: Device, agentName: (id: string) => string | undefined): Promise<void> {
+export async function notifications(req: IncomingMessage, res: ServerResponse, device: Device, lookupAgent: (id: string) => { name: string; slug: string } | undefined): Promise<void> {
   const db = store();
   const getTarget = () => db.prepare('SELECT * FROM targets WHERE device_id = ?').get(device.id) as Target | undefined;
   if (req.method === 'GET') {
@@ -156,8 +156,9 @@ export async function notifications(req: IncomingMessage, res: ServerResponse, d
         (target.push_agent && !allowed(device, target.push_agent)) ||
         target.pushed_at <= Date.now() - (id === null ? pushLifetime : clickLifetime) ||
         (id !== null && target.push_id !== id)) return json(res, 200, null);
-      return json(res, 200, id === null ? { id: target.push_id, name: target.push_agent && agentName(target.push_agent) } : {
-        path: target.push_slug ? `/c/${encodeURIComponent(target.push_slug)}` : '/',
+      const agent = target.push_agent ? lookupAgent(target.push_agent) : undefined;
+      return json(res, 200, id === null ? { id: target.push_id, name: agent?.name } : {
+        path: agent ? `/c/${encodeURIComponent(agent.slug)}` : '/',
       });
     }
     return json(res, 200, {

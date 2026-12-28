@@ -104,7 +104,7 @@ Keep the replaceable OS and tools separate from the persistent workspace, conver
 
 The [operator commands](../README.md#maintain-an-installation) deploy committed source over SSH from a trusted checkout. Each Mac retains its own VM administration keys. The web service exposes maintenance only through its private local socket. It uses each host connection to update or upgrade up to three different VMs at a time. Other VM operations remain exclusive per host. Only upgrade reboots a guest when required and checks for a new boot ID. The same busy checks protect manual and automated work
 
-The web app and hosts report their Git revision. The host records each guest revision after provisioning or refresh. A stopped guest with an older or unknown revision receives the installed runner before its tunnel starts. No release service, coordinated rollback or automatic backup is required
+The web app and hosts report their Git revision. The host records each guest revision after provisioning or refresh. A stopped guest with an older or unknown revision receives the installed runner before its tunnel starts. No release service or coordinated rollback is required. Optional [installation backups](installation-backups.md) combine web snapshots and managed VM disks for offline recovery
 
 ## Build order
 

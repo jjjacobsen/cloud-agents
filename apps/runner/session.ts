@@ -37,7 +37,9 @@ import type { Handoff, HistoryPage, ProviderRequest, RunnerConfig, ThreadSpec, V
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
 import { saveAttachments } from './attachments.ts';
+import { makeClassifier } from './classifier.ts';
 import type { HandoffSend } from './handoffs.ts';
+import type { AdminSend } from './admin-tools.ts';
 import { makeImages, savePicture } from './images.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import { makeSkillInstaller, manageSkills } from './skills.ts';
@@ -218,7 +220,7 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
   return { ...committed, status, messages, queue, compacting: Boolean(live.compactions?.length) };
 }
 
-export async function openSession(path: string, publish: (view: View, thread?: string) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, completionFor: CompletionFor, sendHandoff?: HandoffSend, threadError?: (thread: string, message: string) => void) {
+export async function openSession(path: string, publish: (view: View, thread?: string) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, completionFor: CompletionFor, sendAdmin: AdminSend, sendHandoff?: HandoffSend, threadError?: (thread: string, message: string) => void) {
   if (guest && (process.platform !== 'linux' || userInfo().username !== 'cloud-runner')) {
     throw new Error('--guest requires the Linux guest cloud-runner account');
   }
@@ -229,7 +231,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
   const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
   const runConfig = makeRunConfig(initialConfig, select);
-  const runs = makeRuns(completionFor, runConfig, sendHandoff);
+  const runs = makeRuns(completionFor, runConfig, sendAdmin, sendHandoff);
   const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
   let skills = 'skills' in installed ? installed.skills : [];
   function updateSkills(next: typeof skills) { skills = next; }
@@ -271,7 +273,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
         }),
       })],
     });
-    const extensions = [runConfig.extension, runs.handoffs.extension, runs.extension, primary,
+    const extensions = [runConfig.extension, runs.handoffs.extension, runs.admin.extension, runs.extension, primary,
       ...(mcp ? [mcp.extension] : []),
       ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
       ...(workspace ? [workspace.extension] : []),
@@ -279,6 +281,9 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       ...(installSkill ? [defineExtension({ name: 'cloud-skill-installer', tools: [installSkill] })] : []),
     ];
     for (const extension of extensions) registry.install(extension);
+    // Pi's model globals include unrestricted image calls. Expose only the selected classifier as a tool.
+    const classifier = sandbox && makeClassifier(() => runConfig.classifier);
+    if (classifier) registry.install(classifier);
     await mcp?.load();
     harness = await Harness.open(await openNodeSqliteStorage(path), {
       models,
@@ -286,12 +291,12 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       env: workspace?.env,
       async conversationCreated(tx, conversation) {
         if (conversation.owner || conversation.parent) {
-          const remove = runs.handoffs.tools.remove;
+          const { remove } = runs.toolsFor();
           await configure(tx, conversation.id, { tools: { remove: installSkill ? [...remove, installSkill] : remove } });
         }
       },
       settings: () => ({
-        extensions,
+        extensions: classifier && runConfig.classifier ? [...extensions, classifier] : extensions,
         afterFailedRun: 'continue',
         compaction,
       }),
@@ -614,7 +619,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
         if ('skills' in result) updateSkills(result.skills);
         return result;
       },
-      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec) {
+      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec, adminGrant?: string) {
         const files = pictures.filter(picture => picture.mimeType === 'application/octet-stream');
         if (files.length && !guest) throw new Error('Files require an agent VM');
         if (files.some(file => file.fileName === undefined)) throw new Error('A file name is required');
@@ -632,7 +637,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
             ...visual.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
           ] : input;
           return { content, images };
-        }, options, handoff, thread, fresh);
+        }, options, handoff, thread, fresh, adminGrant);
       },
       control: runs.control,
       configure(config: RunnerConfig) {
