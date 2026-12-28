@@ -80,6 +80,11 @@ function automation(id: string) {
   return store().prepare('SELECT * FROM automations WHERE id = ?').get(id) as Stored | undefined;
 }
 
+export function hasPendingAutomation(agent: string) {
+  return store().prepare(`SELECT 1 FROM automations a JOIN automation_jobs j ON j.automation = a.id
+    WHERE a.agent = ? AND a.enabled = 1 LIMIT 1`).get(agent);
+}
+
 export function automationList(): AutomationList {
   const rows = store().prepare(`SELECT a.*, (SELECT count(*) FROM automation_jobs WHERE automation = a.id) AS pending
     FROM automations a ORDER BY a.name, a.id`).all() as (Stored & { pending: number })[];

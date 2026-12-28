@@ -5,11 +5,12 @@ import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
 import { revision } from '../../packages/protocol/revision.ts';
 import { validateOptions } from '../../packages/protocol/runs.ts';
-import { automationReply, startAutomations, webhook } from './automations.ts';
+import { hasPendingAutomation, automationReply, startAutomations, webhook } from './automations.ts';
+import { startBackupSchedules } from './backup-schedule.ts';
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { openViewer, revokeViewers, viewerResponse } from './viewers.ts';
-import { androidHost, registerHost, machine, managing } from './provisioning.ts';
+import { androidHost, registerHost, machine, managing, scheduleBackup } from './provisioning.ts';
 import { machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob } from './settings.ts';
 import type { UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
@@ -18,8 +19,8 @@ import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.t
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
 import { notifications, notify } from './notifications.ts';
-import { authorizeHandoff, enqueueHandoff, handoffAccepted, startHandoffs } from './handoffs.ts';
-import { allowed, api, identify, lookupDevice, removeAgentAccess, type Device } from './auth.ts';
+import { authorizeHandoff, enqueueHandoff, handoffAccepted, hasPendingHandoff, startHandoffs } from './handoffs.ts';
+import { allowed, api, fail, identify, lookupDevice, removeAgentAccess, type Device } from './auth.ts';
 
 function asset(name: string) {
   return readFileSync(new URL('./public/' + name, import.meta.url), 'utf8');
@@ -57,6 +58,9 @@ const files = new Map([
   ['/system.css', ['text/css', asset('system.css')]],
   ['/system.ts', ['text/javascript', stripTypeScriptTypes(asset('system.ts'))]],
   ['/sidebar.ts', ['text/javascript', stripTypeScriptTypes(asset('sidebar.ts'))]],
+  ['/agent-settings.css', ['text/css', asset('agent-settings.css')]],
+  ['/backup-schedule.css', ['text/css', asset('backup-schedule.css')]],
+  ['/backup-schedule.ts', ['text/javascript', stripTypeScriptTypes(asset('backup-schedule.ts'))]],
   ['/backups.ts', ['text/javascript', stripTypeScriptTypes(asset('backups.ts'))]],
   ['/github.ts', ['text/javascript', stripTypeScriptTypes(asset('github.ts'))]],
   ['/github.css', ['text/css', asset('github.css')]],
@@ -73,7 +77,10 @@ const files = new Map([
 const sockets = new WebSocketServer({ noServer: true, clientTracking: false });
 const interactiveSockets = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload: 64 * 1024 });
 const offline = JSON.stringify({ type: 'offline' } satisfies ServerMessage);
-type Registration = { supportsThreads?: boolean; modelRequired?: boolean; queued: boolean; submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string };
+type Registration = {
+  supportsThreads?: boolean; modelRequired?: boolean; queued: boolean; compacting?: boolean; submittedAt?: number;
+  submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string;
+};
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string; thread?: string }>();
 
@@ -141,13 +148,15 @@ function authorize(peer: WebSocket, runner: WebSocket | undefined) {
   });
 }
 
-const terminals = new Map<string, { peer: WebSocket; runner: WebSocket; agent: string; device: string }>();
+const terminals = new Map<string, { peer: WebSocket; runner: WebSocket; agent: string; device: string; closing?: boolean }>();
+const viewerPeers = new Map<WebSocket, string>();
 
 function closeTerminal(id: string, code?: number) {
   const terminal = terminals.get(id);
   if (!terminal) return;
-  terminals.delete(id);
-  if (terminal.runner.readyState === WebSocket.OPEN) {
+  if (terminal.runner.readyState !== WebSocket.OPEN) terminals.delete(id);
+  else if (!terminal.closing) {
+    terminal.closing = true;
     terminal.runner.send(JSON.stringify({ type: 'terminalClose', id } satisfies TerminalRequest));
   }
   if (code !== undefined) terminal.peer.close(code);
@@ -245,15 +254,17 @@ type Request = { type: 'usage' } | { type: 'history'; before: number; tools?: nu
 type Result = UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
 const requests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: Result) => void }>();
 
-function machineRequest(id: string, command?: Record<string, unknown>) {
-  const entry = agents.get(id);
-  if (!entry) return;
-  const working = entry.queued || entry.submitting.size > 0 || (entry.runner !== undefined && (
+function machineWorking(entry: Registration) {
+  return entry.queued || entry.compacting || entry.submitting.size > 0 || (entry.runner !== undefined && (
     [...requests.values()].some(item => item.write && item.runner === entry.runner) ||
     [...authorizations.values()].some(item => item.runner === entry.runner) ||
     [...terminals.values()].some(item => item.runner === entry.runner)
   ));
-  return machine(entry.info, working, command);
+}
+
+function machineRequest(id: string, command?: Record<string, unknown>) {
+  const entry = agents.get(id);
+  if (entry) return machine(entry.info, Boolean(machineWorking(entry)), command);
 }
 
 function removeMachine(id: string) {
@@ -283,13 +294,18 @@ function requestRunner(agent: string, payload: Request): Promise<Result> {
   if (runner?.readyState !== WebSocket.OPEN) return Promise.resolve({ error: 'Agent offline' });
   return new Promise(resolve => {
     const id = randomUUID();
+    const write = 'request' in payload && !['status', 'list'].includes(payload.request.action);
     function finish(result: Result) {
       clearTimeout(timer);
       requests.delete(id);
       resolve(result);
     }
-    const timer = setTimeout(() => finish({ error: 'Agent request timed out' }), 80_000);
-    const write = 'request' in payload && !['status', 'list'].includes(payload.request.action);
+    const timer = setTimeout(() => {
+      const error = { error: 'Agent request timed out' };
+      // A write may still be running after the browser request times out.
+      if (write) resolve(error);
+      else finish(error);
+    }, 80_000);
     requests.set(id, { runner, write, finish });
     runner.send(JSON.stringify({ ...payload, id }));
   });
@@ -310,7 +326,9 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.url === '/health') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ revision }));
   if (req.url?.startsWith('/api/')) {
-    if (req.method === 'POST' && !sameOrigin(req)) return res.writeHead(403).end();
+    const backupApi = req.url.startsWith('/api/backup-schedule/');
+    if (req.method === 'POST' && !sameOrigin(req)) return backupApi
+      ? fail(res, 403, 'Origin not allowed') : res.writeHead(403).end();
     if (req.url.split('?', 1)[0] === '/api/notifications') {
       const device = identify(req);
       if (!device) return res.writeHead(401).end();
@@ -319,6 +337,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     }
     api(req, res, identify(req), revoke, syncSettings, machineRequest, requestRunner).catch(error => {
       console.error(error);
+      if (backupApi) return fail(res, 500, 'Could not access the backup schedule');
       res.writeHead(500).end();
     });
     return;
@@ -351,6 +370,16 @@ startAutomations((agent, job) => {
   return true;
 });
 
+// Defer to interactive viewers and work waiting on the web host.
+startBackupSchedules((id, rolling, begin, done) => {
+  const entry = agents.get(id);
+  // A submit acknowledgement can arrive before the updated runner view.
+  if (!entry || machineWorking(entry) || performance.now() - (entry.submittedAt ?? -Infinity) < 15_000 ||
+      (entry.info.status === 'offline' ? entry.runner : entry.runner?.readyState !== WebSocket.OPEN) ||
+      [...viewerPeers.values()].includes(id) || hasPendingHandoff(id) || hasPendingAutomation(id)) return false;
+  return scheduleBackup(entry.info, rolling, begin, done);
+});
+
 // Only the browser listener may sit behind an HTTPS reverse proxy.
 for (const port of [4310, 4312]) {
   const http = createServer(serve);
@@ -380,6 +409,8 @@ for (const port of [4310, 4312]) {
         const browserView = route === 'viewer/browser';
         const source = browserView ? agents.get(id)?.runner : androidHost(id);
         if (source?.readyState !== WebSocket.OPEN) return peer.close(4004, browserView ? 'Agent offline' : 'Android unavailable');
+        viewerPeers.set(peer, id);
+        peer.once('close', () => viewerPeers.delete(peer));
         return openViewer(peer, id, device.id, source, browserView);
       }
       if (route === 'terminal') return openTerminal(peer, id, device);
@@ -519,7 +550,7 @@ function register(peer: WebSocket, id: string) {
       return;
     }
     if (parsed.type === 'ack' || parsed.type === 'error') {
-      entry.submitting.delete(parsed.id);
+      if (entry.submitting.delete(parsed.id) && parsed.type === 'ack') entry.submittedAt = performance.now();
       if (parsed.id.startsWith('handoff:')) {
         if (parsed.type === 'ack') handoffAccepted(id, parsed.id);
         return;
@@ -535,6 +566,7 @@ function register(peer: WebSocket, id: string) {
       }
       entry.modelRequired = parsed.view.modelRequired;
       entry.queued = parsed.view.queue.length > 0;
+      entry.compacting = parsed.view.compacting;
       if (job && job.status !== 'ready') {
         job.status = 'ready';
         saveProvisionJob(job);
@@ -559,6 +591,7 @@ function register(peer: WebSocket, id: string) {
     }
     catalogs.delete(id);
     entry.queued = false;
+    entry.compacting = false;
     entry.submitting.clear();
     entry.runner = undefined;
     entry.supportsThreads = false;

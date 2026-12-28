@@ -12,6 +12,7 @@ import type { AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } f
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { deleteBackup } from './backups.ts';
+import { backupScheduleStatus, canScheduleBackup, saveBackupSchedule } from './backup-schedule.ts';
 import { automationList, manageAutomation } from './automations.ts';
 import { systemStatus } from './system.ts';
 import { backupStatus, createAgent, managing, provisioning, restoreBackup } from './provisioning.ts';
@@ -124,7 +125,7 @@ function json(res: ServerResponse, status: number, value: unknown) {
   res.end(JSON.stringify(value));
 }
 
-function fail(res: ServerResponse, status: number, error: string) {
+export function fail(res: ServerResponse, status: number, error: string) {
   json(res, status, { error });
 }
 
@@ -239,12 +240,13 @@ export async function api(
   const env = path?.match(/^\/api\/environment\/([a-z0-9-]{1,32})$/)?.[1];
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
-  const method = vm || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
+  const schedule = path?.match(/^\/api\/backup-schedule\/([a-z0-9-]{1,32})$/)?.[1];
+  const method = vm || schedule || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
     : image || history || threads || usage || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
     : mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
-    res.setHeader('Allow', method);
+    res.setHeader('Allow', schedule ? 'GET, POST' : method);
     return fail(res, 405, 'Method not allowed');
   }
   if (path === '/api/me') return json(res, 200, device ?? null);
@@ -297,6 +299,8 @@ export async function api(
   if (path === '/api/automations' && method === 'GET') return json(res, 200, automationList());
   if (path === '/api/system') return json(res, 200, systemStatus());
   if (path === '/api/backups' && method === 'GET') return json(res, 200, await backupStatus(machine));
+  if (schedule && method === 'GET') return canScheduleBackup(schedule)
+    ? json(res, 200, backupScheduleStatus(schedule)) : fail(res, 404, 'Unknown managed agent');
   if (vm && method === 'GET') {
     const result = machine(vm);
     return result ? json(res, 200, result) : fail(res, 404, 'Unknown agent');
@@ -353,6 +357,16 @@ export async function api(
     }
     const result = await requestRunner(target, { type: 'workspace', request: body as WorkspaceRequest });
     return json(res, 'error' in result ? 400 : 200, result);
+  }
+  if (schedule) {
+    if (!canScheduleBackup(schedule)) return fail(res, 404, 'Unknown managed agent');
+    if (backupScheduleStatus(schedule).running) return fail(res, 409, 'Scheduled backup in progress');
+    try {
+      return json(res, 200, saveBackupSchedule(schedule, body));
+    } catch (error) {
+      if (error instanceof Error && !('code' in error)) return fail(res, 400, error.message);
+      throw error;
+    }
   }
   if (path === '/api/backups/delete') {
     try {

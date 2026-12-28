@@ -63,6 +63,11 @@ function store() {
       CREATE TABLE IF NOT EXISTS provisioning (
         host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, source TEXT
       );
+      CREATE TABLE IF NOT EXISTS backup_schedules (
+        id TEXT PRIMARY KEY, config TEXT NOT NULL, rolling TEXT NOT NULL, due INTEGER,
+        last INTEGER, error TEXT, retry INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0
+      );
       CREATE TABLE IF NOT EXISTS global_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1), instructions TEXT NOT NULL
       );
@@ -96,6 +101,8 @@ function store() {
   }
   return database = db;
 }
+
+export { store as settingsStore };
 
 type Machine = { id: string; host: string; cpus: number; memory: number; disk: number; retired: number };
 
@@ -143,6 +150,7 @@ export function retireAgent(id: string) {
     db.prepare('UPDATE machines SET retired = 1 WHERE id = ?').run(id);
     db.prepare('DELETE FROM agents WHERE id = ?').run(id);
     db.prepare('DELETE FROM provisioning WHERE id = ?').run(id);
+    db.prepare('DELETE FROM backup_schedules WHERE id = ?').run(id);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

@@ -58,6 +58,10 @@ export function enqueueHandoff(source: string, run: string, text: string) {
   }
 }
 
+export function hasPendingHandoff(target: string) {
+  return db.prepare('SELECT 1 FROM routes WHERE target = ? AND message IS NOT NULL LIMIT 1').get(target);
+}
+
 export function handoffAccepted(target: string, delivery: string) {
   db.prepare('UPDATE routes SET message=NULL WHERE target=? AND delivery=?').run(target, delivery);
 }

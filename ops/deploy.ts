@@ -22,7 +22,21 @@ function run(host: string | undefined, script: string, args: string[], input?: B
   ];
   const result = spawnSync(program, params, { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
   if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (result.status !== 0) throw new Error(`${program} failed: ${result.status ?? result.signal}`);
+}
+
+function pauseBackupSchedules(pause: boolean) {
+  // Keep the marker outside the deployed tree so it survives a web restart.
+  run(web, `
+    set -euo pipefail
+    state="$HOME/.local/state/cloud-agents-client"
+    if [[ $1 == pause ]]; then
+      mkdir -p -m 700 -- "$state"
+      mkdir -- "$state/deploying"
+    else
+      rmdir -- "$state/deploying"
+    fi
+  `, [pause ? 'pause' : 'resume']);
 }
 
 function operator(request: 'check' | 'update' | 'upgrade') {
@@ -101,6 +115,11 @@ function upgradeBubbleTerm() {
   `, []);
 }
 
-deploy();
-operator(action);
+pauseBackupSchedules(true);
+try {
+  deploy();
+  operator(action);
+} finally {
+  pauseBackupSchedules(false);
+}
 if (action === 'upgrade') upgradeBubbleTerm();
