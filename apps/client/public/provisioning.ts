@@ -6,7 +6,7 @@ type Sizes = { cpus: number; memory: number; disk: number };
 type Capacity = Sizes & { availableMemory: number; availableDisk: number };
 type Host = Capacity & { id: string; busy: boolean };
 type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
-type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string };
+type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string; fromList?: boolean };
 type Create = Pick<Job, 'host' | 'name'> & (Sizes | { source: string });
 const timeout = 10_000;
 const active = (job: Job) => job.status === 'creating' || job.status === 'connecting';
@@ -42,8 +42,8 @@ async function loadProvisioning(signal: AbortSignal): Promise<{ hosts: Host[]; j
   return response.json();
 }
 
-export function setupProvisioning() {
-  (provision ??= mountProvisioning()).refresh();
+export function setupProvisioning(onRoute: () => void) {
+  (provision ??= mountProvisioning(onRoute)).refresh();
 }
 
 export function setupHosts() {
@@ -110,7 +110,7 @@ function mountHosts() {
   };
 }
 
-function mountProvisioning() {
+function mountProvisioning(onRoute: () => void) {
   const mount = document.querySelector<HTMLElement>('#provisioning')!;
   mount.innerHTML = `
     <div class="provisioning-overview">
@@ -249,9 +249,8 @@ function mountProvisioning() {
   }
 
   function enterProgress(target: Focus) {
-    history.pushState({ provisioning: target }, '');
-    syncFocus();
-    refresh();
+    history.pushState({ provisioning: { ...target, fromList: visible() } }, '', '/settings/agents');
+    onRoute();
   }
 
   function updateProgress() {
@@ -267,7 +266,8 @@ function mountProvisioning() {
     }
     if (job.status === 'ready') {
       showProgress('Opening settings…');
-      location.replace(`/settings/agents?agent=${encodeURIComponent(job.id)}`);
+      history.replaceState(null, '', `/settings/agents?${new URLSearchParams({ agent: job.id, tab: 'general' })}`);
+      onRoute();
       return false;
     }
     if (!target.id) history.replaceState({ provisioning: { ...target, id: job.id } }, '');
@@ -325,14 +325,15 @@ function mountProvisioning() {
     refresh();
   }
 
-  window.addEventListener('popstate', syncRoute);
   window.addEventListener('pageshow', event => {
     if (event.persisted) syncRoute();
   });
   progress.querySelector('button')!.addEventListener('click', () => {
-    history.replaceState(null, '');
-    syncFocus();
-    history.back();
+    if (focused()?.fromList) history.back();
+    else {
+      history.replaceState(null, '', '/settings/agents');
+      onRoute();
+    }
   });
   open.addEventListener('click', () => {
     name.value = '';
@@ -423,11 +424,12 @@ type Machine = Sizes & {
 
 let selectMachine: ((id: string) => void) | undefined;
 
-export function setupMachine(section: HTMLElement, id: string) {
-  (selectMachine ??= mountMachine(section))(id);
+export function setupMachine(section: HTMLElement, id: string, onMissing: () => void) {
+  if (!id && !selectMachine) return;
+  (selectMachine ??= mountMachine(section, onMissing))(id);
 }
 
-function mountMachine(section: HTMLElement) {
+function mountMachine(section: HTMLElement, onMissing: () => void) {
   section.setAttribute('aria-labelledby', 'machine-title');
   section.innerHTML = `
     <div class="machine-heading">
@@ -660,7 +662,7 @@ function mountMachine(section: HTMLElement) {
       const response = await fetch(path(), { signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
       if (signal.aborted || !visible()) return;
       if (response.status === 404) {
-        location.replace('/settings/agents');
+        onMissing();
         return;
       }
       if (!response.ok) throw new Error();

@@ -43,6 +43,10 @@ By default the web service is local. For remote installations, save SSH destinat
 
 Upgrade includes deployment. It also patches Ubuntu, enables unattended security updates and refreshes Chromium and shared tools in running idle VMs. Rerun upgrade for skipped guests after work finishes or after starting them. Upgrade automatically reboots a VM when Ubuntu requires it. Update never reboots a VM. Both commands process up to three VMs per host in parallel and check runner connections. Neither command upgrades host operating systems or makes backups
 
+Deployment pauses scheduled backups. If a forced shutdown leaves a `deploying` directory, first confirm that no deployment is running. Then run `rmdir ~/.local/state/cloud-agents-client/deploying` on the web host as the service user
+
+Scheduled [whole-VM backups](docs/arm64.md#back-up-and-restore) are optional. In **Settings → Agents**, select the agent, then **Backups**. A running VM stops during each backup and restarts afterward. The schedule waits for idle time
+
 ## Connect a runner
 
 Use the [ARM64 VM guide](docs/arm64.md) for an agent with shell and file tools. For a standalone demo, open `ssh -NT -L 127.0.0.1:4311:127.0.0.1:4310 WEB_HOST` from the agent host. In a separate shell on that host, run these commands from the repository root:
@@ -90,11 +94,11 @@ For webhooks, copy the URL and one-time secret. Send a JSON POST (up to 128 KiB)
 
 ## Remote MCP servers
 
-Under **Settings → Agents → MCP servers**, enter a name, an HTTPS Streamable HTTP endpoint and an optional bearer token. Save, then select **Test** to refresh the tools. Use only trusted servers. URLs are visible in Settings, so keep secrets in the token field. The VM stores tokens and includes them in backups and duplicates. Agents and their workers can call the tools. Local processes and OAuth sign-in are not supported
+Under **Settings → Agents → MCP**, enter a name, an HTTPS Streamable HTTP endpoint and an optional bearer token. Save, then select **Test** to refresh the tools. Use only trusted servers. URLs are visible in Settings, so keep secrets in the token field. The VM stores tokens and includes them in backups and duplicates. Agents and their workers can call the tools. Local processes and OAuth sign-in are not supported
 
 ## Configure agents
 
-In **Settings → Agents**, choose a display name. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Administrators edit Global and Agent instructions. Changes apply on the next turn or after an offline runner reconnects
+In **Settings → Agents**, create an agent or select one to open its settings. Choose a display name under **General**. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Administrators edit Global and Agent instructions. Changes apply on the next turn or after an offline runner reconnects
 
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
 
@@ -102,7 +106,7 @@ Ask the agent to install a reviewed public GitHub skill, a VM folder or a VM `SK
 
 In **Settings → Agents → Skills**, upload a trusted folder or a single `SKILL.md`, or paste a public GitHub repository, folder or `SKILL.md` link. The skill folder must contain a `SKILL.md` with `name` and `description` in its YAML header. Use lowercase letters, numbers and single hyphens for the name. Limit: 200 files, 4 MiB total. Review scripts and instructions before installing. Agents and subagents can use them with the agent's permissions
 
-In **Settings → Agents → Environment variables**, add `EXA_API_KEY` to enable Exa search and page retrieval. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
+In **Settings → Agents → Environment**, add `EXA_API_KEY` to enable Exa search and page retrieval. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
 
 Use **+ → Attach files**, drop files on the composer or paste them. Attach up to six files (48 MiB total). PNG, JPEG and WebP images require a vision model and count toward a 12 MiB image limit. Other files stay under `/home/agent/.cloud-agents-attachments` in the VM. The agent receives their paths. Canceling a prompt does not remove uploaded files. To generate images, connect a provider with image models and save a separate selection under **Image generation**. Generated files go into the workspace. Open or download the chat copies from the conversation
 
@@ -131,7 +135,7 @@ For Apple Messages, [connect an agent to BubbleTerm](docs/bubbleterm.md) through
 
 ## Connect GitHub CLI
 
-After entering a primary GitHub HTTPS URL or cloning over SSH, open **Settings → Agents → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**
+After entering a primary GitHub HTTPS URL or cloning over SSH, open **Settings → Agents → Workspace → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**
 
 New apps request **Secrets** and **Environments** read and write access. This permits listing, replacing and deleting repository and environment secrets, but not retrieving their values. **Allow repository administration** also permits creating and editing environments and deleting the repository
 
@@ -145,7 +149,7 @@ The runner keeps the app key private. It renews a short-lived token for that rep
 
 Each runner registers with a unique lowercase ID. The standalone default is `atlas`. Use `node server.ts --agent nova` in `apps/runner` to name a runner on another host. Open `/c/nova` to select it by display name
 
-In **Settings → Agents → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
+In **Settings → Agents → Models → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
 
 Administrators can open **Settings → Usage** for Codex and OpenCode Go limits and OpenRouter key spending. Each runner queries its providers on demand. Only matching, verified Codex accounts share a row. Other rows are per agent, not totals. OpenRouter key limits are not account balances
 

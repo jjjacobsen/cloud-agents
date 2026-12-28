@@ -253,7 +253,6 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   let imageChoice = agent.image;
   let imageEnabled = Boolean(imageChoice);
   const container = form.querySelector<HTMLElement>('.model-settings')!;
-  const save = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const sections = document.createElement('fieldset');
   const notice = document.createElement('p');
   sections.className = 'model-roles';
@@ -261,9 +260,8 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   notice.setAttribute('role', 'status');
   container.replaceChildren(sections, notice);
 
-  function updateSave(message: string) {
-    notice.textContent = message;
-    save.textContent = !message ? 'Save' : image.section.hidden ? 'Save name and instructions' : 'Save without text models';
+  function showNotice(message: string) {
+    if (notice.textContent !== message) notice.textContent = message;
   }
 
   function role(title: string, name: string, parent: HTMLElement) {
@@ -327,7 +325,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
     const { provider: defaultProvider, defaultModel, providers, models } = catalog!;
     sections.hidden = sections.disabled = !models.length;
     if (!models.length) {
-      updateSave(providers.some(provider => provider.connected) ? 'No models available' : 'Connect a provider to choose a model');
+      showNotice(providers.some(provider => provider.connected) ? 'No models available' : 'Connect a provider to choose a model');
       return;
     }
     const names = new Map(providers.map(provider => [provider.id, provider.name]));
@@ -351,7 +349,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
       : [placeholder('Select a model first')], primary?.thinking ?? '');
     worker.section.hidden = !primaryModel;
     if (!primaryModel) {
-      updateSave(selectedModel ? 'The configured model is unavailable. Choose a model, then save' : 'Choose an orchestrator model, then save');
+      showNotice(selectedModel ? 'The configured model is unavailable. Choose a model, then save' : 'Choose an orchestrator model, then save');
       return;
     }
     const primaryThinking = orchestrator.thinking.value;
@@ -371,7 +369,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
     if (!waiting && (!primaryThinking || workerLevels.includes(primaryThinking))) options.unshift(inherited(primaryThinking ? levelLabel(primaryThinking) : 'Provider default'));
     if (!options.length) options.push(new Option('Not supported', ''));
     setOptions(worker.thinking, options, secondary?.thinking ?? '');
-    updateSave(waiting ? 'Choose a subagent model, then save' : '');
+    showNotice(waiting ? 'Choose a subagent model, then save' : '');
   }
 
   function onChange(fields: typeof orchestrator, update: (choice: ModelChoice, providerChanged: boolean) => void) {
@@ -418,7 +416,7 @@ type ModelChoices = {
   image?: Settings['agents'][number]['image'] | null;
 };
 
-export function modelChoices(data: FormData): ModelChoices {
+function modelChoices(data: FormData): ModelChoices {
   const provider = data.get('imageProvider');
   const modelId = data.get('image');
   const image = provider === '' ? { image: null } : provider && modelId ? { image: { provider: String(provider), modelId: String(modelId) } } : {};
@@ -441,14 +439,15 @@ function textChoicesChanged(choices: ModelChoices, saved: ModelChoices) {
   );
 }
 
-export function modelChoicesChanged(form: HTMLFormElement) {
+export function changedModelChoices(form: HTMLFormElement): ModelChoices {
   const saved = savedModels.get(form);
-  if (!saved) return false;
+  if (!saved) return {};
   const choices = modelChoices(new FormData(form));
-  const { image } = choices;
-  return textChoicesChanged(choices, saved) || (image !== undefined && (
-    image?.provider !== saved.image?.provider || image?.modelId !== saved.image?.modelId
-  ));
+  const { orchestrator, worker, image } = choices;
+  return {
+    ...(textChoicesChanged(choices, saved) && { orchestrator, worker }),
+    ...(image !== undefined && (image?.provider !== saved.image?.provider || image?.modelId !== saved.image?.modelId) && { image }),
+  };
 }
 
 export function saveModelChoices(form: HTMLFormElement, choices: ModelChoices) {
