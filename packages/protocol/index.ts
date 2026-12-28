@@ -85,6 +85,7 @@ export type Settings = {
   agents: (Choices & { id: string; name: string; instructions: string; catalog?: ModelCatalog })[];
 };
 export type RunnerConfig = Choices & { name: string; instructions: string };
+export const guestBackupSocket = '/home/cloud-runner/.local/state/cloud-agents/backup.sock';
 export const handoffLimit = 5;
 // Steps count individual messages: even for requests, odd for replies, 2 × limit for the final receipt.
 export type Handoff = { name: string; step: number };

@@ -5,6 +5,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { guestBackupSocket } from '../packages/protocol/index.ts';
 import { maintenanceLimit, revision } from '../packages/protocol/revision.ts';
 import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
 
@@ -325,8 +326,20 @@ async function start(id: string) {
   await step('Could not start the scoped VM tunnel and enable sudo', '/bin/bash', sudoScript, id);
 }
 
+async function checkBackupIdle(id: string) {
+  const status = await run('/usr/bin/ssh', [
+    '-nT', '-S', 'none', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ClearAllForwardings=yes',
+    '-F', join(limaHome, id, 'ssh.config'), `lima-${id}`,
+    `sudo -n -u cloud-runner /usr/local/bin/node -e 'require("node:net").connect(${JSON.stringify(guestBackupSocket)}).pipe(process.stdout)'`,
+  ], 15_000).catch(() => '');
+  if (status === 'busy\n') throw new ActionError('Guest has active work. Rerun after work finishes');
+  if (status !== 'idle\n') throw new ActionError('Could not check guest work. VM backup did not start');
+}
+
 async function backup(id: string, requestId: string, status: 'running' | 'stopped') {
   const metadata = await backupMetadata(requestId, id, host).catch(() => { throw new ActionError('Could not get backup metadata'); });
+  // The web host blocks new work while this operation is active. Verify that earlier work has finished.
+  if (status === 'running') await checkBackupIdle(id);
   try {
     if (status === 'running') await stop(id);
     if (await vmStatus(id) !== 'stopped') throw new ActionError('VM did not stop');

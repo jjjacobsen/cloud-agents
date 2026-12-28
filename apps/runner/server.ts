@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
-import { handoffLimit, type ProviderEvent, type RunnerConfig, type RunnerMessage, type ServerMessage, type View } from '../../packages/protocol/index.ts';
+import { guestBackupSocket, handoffLimit, type ProviderEvent, type RunnerConfig, type RunnerMessage, type ServerMessage, type View } from '../../packages/protocol/index.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
 import { providerUsage } from './usage.ts';
 import { environment } from './environment.ts';
@@ -91,6 +92,20 @@ let session = await start(initialConfig);
 let managingWorkspace = false;
 let cloning = false;
 
+// A web link can close while a workspace request or terminal cleanup is in progress.
+let guestRequests = 0;
+let interactive = 0;
+const backupStatus = guest ? createServer(peer => {
+  peer.on('error', () => {}); // The host can disconnect before reading the reply.
+  const busy = guestRequests > 0 || interactive > 0 || view.queue.length > 0 || view.compacting ||
+    (view.status !== 'idle' && view.status !== 'finished');
+  peer.end(busy ? 'busy\n' : 'idle\n');
+}) : undefined;
+if (backupStatus) {
+  if (existsSync(guestBackupSocket)) unlinkSync(guestBackupSocket);
+  backupStatus.listen(guestBackupSocket);
+}
+
 function connect() {
   const endpoint = guest ? 'ws+unix:///var/lib/cloud-link/client.sock:' : 'ws://127.0.0.1:4311';
   const connection = new WebSocket(`${endpoint}/runner/${id}`);
@@ -101,16 +116,24 @@ function connect() {
     send(connection, { type: 'view', view, supportsThreads: true });
   };
   const logins = new Map<string, { controller: AbortController; replies: Map<string, (answer: string) => void> }>();
-  const browser = guestBrowser(message => send(connection, message));
+  const viewers = new Set<string>();
+  const browser = guestBrowser(message => {
+    if (message.type === 'viewerExit' && viewers.delete(message.id)) interactive--;
+    send(connection, message);
+  });
   connection.once('close', browser.closeAll);
   async function updateGit() {
     if (connection.readyState !== WebSocket.OPEN || cloning) return;
     try { await session.refreshGit(); }
     catch { console.error('Could not refresh Git status'); }
   }
+  const shells = new Set<string>();
   const terminals = guestTerminals(message => {
     send(connection, message);
-    if (message.type === 'terminalExit') void updateGit();
+    if (message.type === 'terminalExit') {
+      if (shells.delete(message.id)) interactive--;
+      void updateGit();
+    }
   });
   if (guest) {
     let polling = false;
@@ -130,8 +153,19 @@ function connect() {
   };
   connection.onmessage = async event => {
     const message: RunnerMessage = JSON.parse(event.data.toString());
+    if (!guest) return receive(message);
+    guestRequests++;
+    try {
+      await receive(message);
+    } finally {
+      guestRequests--;
+    }
+  };
+  async function receive(message: RunnerMessage) {
     if (message.type === 'viewerOpen') {
       if (!guest) return send(connection, { type: 'viewerExit', id: message.id, error: 'Browser requires an agent VM' });
+      if (!viewers.has(message.id)) interactive++;
+      viewers.add(message.id);
       return browser.open(message.id);
     }
     if (message.type === 'viewerInput') return browser.input(message.id, message.event);
@@ -145,7 +179,11 @@ function connect() {
         }
         return;
       }
-      if (message.type === 'terminalOpen') return terminals.open(id);
+      if (message.type === 'terminalOpen') {
+        if (!shells.has(id)) interactive++;
+        shells.add(id);
+        return terminals.open(id);
+      }
       if (message.type === 'terminalClose') return terminals.close(id);
       if (typeof message.data === 'string') terminals.input(id, message.data);
       return;
@@ -317,11 +355,12 @@ function connect() {
         : images?.length ? 'Could not submit images. Use PNG, JPEG or WebP with a vision model' : 'Could not submit prompt';
       send(connection, { type: 'error', id, message });
     }
-  };
+  }
 }
 
 connect();
 async function stop() {
+  backupStatus?.close();
   socket.onclose = null;
   socket.close();
   await session.close();

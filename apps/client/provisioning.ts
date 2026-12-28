@@ -12,7 +12,10 @@ type Capacity = Size & { availableMemory: number; availableDisk: number };
 type Android = { name: string; serial: string; assigned?: string; ready: boolean };
 type Inventory = Capacity & { revision: string; vms: Vm[]; android?: Android };
 export type Maintenance = 'update' | 'upgrade';
-type Operation = { id: string; requestId: string; action: string; done?: (error?: string, rebooted?: boolean) => void; restore?: BackupMetadata; settled?: boolean };
+type Operation = {
+  id: string; requestId: string; action: string; done?: (error?: string, rebooted?: boolean) => void;
+  backupDone?: (error?: string) => void; restore?: BackupMetadata; settled?: boolean;
+};
 type Progress = { id: string; name: string; action: 'backup' | 'restore' | 'start'; done?: boolean; error?: string };
 const progress = new Map<string, Progress>();
 type Host = { socket: WebSocket; inventory?: Inventory; updated: number; operations: Map<string, Operation> };
@@ -112,9 +115,9 @@ export function managing(id: string) {
   return [...hosts.values()].some(host => host.operations.has(id));
 }
 
-function run(host: Host, id: string, action: string, options?: { requestId?: string; restore?: BackupMetadata; resources?: Size; done?: Operation['done'] }) {
+function run(host: Host, id: string, action: string, options?: Pick<Operation, 'restore' | 'done' | 'backupDone'> & { requestId?: string; resources?: Size }) {
   const requestId = options?.requestId ?? randomUUID();
-  const operation = { id, requestId, action, restore: options?.restore, done: options?.done };
+  const operation = { id, requestId, action, restore: options?.restore, done: options?.done, backupDone: options?.backupDone };
   errors.delete(id);
   host.operations.set(id, operation);
   host.socket.send(JSON.stringify({ type: 'manage', id, action, requestId, ...options?.resources }), error => {
@@ -150,7 +153,11 @@ function complete(host: Host, operation: Operation, error?: string, rebooted?: b
   operation.done?.(error, rebooted);
   const { id, requestId, action } = operation;
   if (action === 'restore' || action === 'backup') {
-    if (!finishTransfer(requestId)) error ??= 'The archive transfer did not complete';
+    try {
+      if (!finishTransfer(requestId, !error)) error ??= 'The archive transfer did not complete';
+    } catch {
+      error ??= 'Could not publish the backup';
+    }
   }
   if (error) errors.set(id, error);
   const item = progress.get(id);
@@ -159,6 +166,7 @@ function complete(host: Host, operation: Operation, error?: string, rebooted?: b
     item.error = error;
     setTimeout(() => { if (progress.get(id) === item) progress.delete(id); }, 60_000).unref();
   }
+  operation.backupDone?.(error);
   return !error;
 }
 
@@ -183,24 +191,52 @@ function restoreInfo(data: BackupMetadata, lookup: Lookup) {
 
 export async function backupStatus(lookup: Lookup) {
   const archives = await listBackups();
-  const backups = archives.map(({ file, metadata, bytes }) => {
+  const backups = archives.map(({ file, metadata, bytes, version }) => {
     const { id, host, name, created } = metadata;
-    return { file, id, host, name, created, bytes, ...restoreInfo(metadata, lookup) };
+    return { file, version, id, host, name, created, bytes, ...restoreInfo(metadata, lookup) };
   });
   return { backups, directory: backupDirectory, operations: [...progress.values()] };
 }
 
 export async function restoreBackup(body: Record<string, unknown>, lookup: Lookup, authorized: () => boolean) {
-  if (typeof body.file !== 'string') throw new Error('Choose a backup');
-  const data = await readBackup(body.file);
+  const { file, version } = body;
+  if (typeof file !== 'string' || typeof version !== 'string') throw new Error('Choose a backup');
+  const { metadata: data, version: current } = await readBackup(file);
   if (!authorized()) throw new Error('Administrator access required');
+  if (version !== current) throw new Error('The backup changed');
   if (body.confirmation !== data.name) throw new Error('Enter the exact agent name');
   const { reason } = restoreInfo(data, lookup);
   if (reason) throw new Error(reason);
   const requestId = randomUUID();
-  prepareRestore(requestId, body.file);
+  prepareRestore(requestId, file, version);
   progress.set(data.id, { id: data.id, name: data.name, action: 'restore' });
   run(hosts.get(data.host)!, data.id, 'restore', { requestId, restore: data });
+}
+
+function readyForBackup(status: string, runner: Agent['status']) {
+  return status === 'stopped' && runner === 'offline' || status === 'running' && (runner === 'idle' || runner === 'finished');
+}
+
+function startBackup(host: Host, { id, name }: Agent, rolling?: string, backupDone?: Operation['backupDone']) {
+  const requestId = randomUUID();
+  prepareBackup(requestId, backupMetadata(id), rolling);
+  progress.set(id, { id, name, action: 'backup' });
+  run(host, id, 'backup', { requestId, backupDone });
+}
+
+export function scheduleBackup(agent: Agent, rolling: string | undefined, begin: () => void, done: (error?: string) => void) {
+  const record = machineRecord(agent.id);
+  if (!record || record.retired || managing(agent.id) || busy(record.host)) return false;
+  const host = hosts.get(record.host);
+  const vm = live(host)?.vms.find(vm => vm.id === agent.id);
+  if (!host || !vm || !readyForBackup(vm.status, agent.status)) return false;
+  begin();
+  try {
+    startBackup(host, agent, rolling, done);
+  } catch (error) {
+    done(error instanceof Error && !('code' in error) ? error.message : 'Could not prepare the backup');
+  }
+  return true;
 }
 
 export function machine(agent: Agent, working: boolean, command?: Record<string, unknown>) {
@@ -236,14 +272,8 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
     return { ok: true };
   }
   if (operation === 'backup') {
-    if (!(status === 'stopped' && agent.status === 'offline') &&
-        !(status === 'running' && (agent.status === 'idle' || agent.status === 'finished'))) {
-      throw new Error('Wait for an idle agent or stop the VM first');
-    }
-    const requestId = randomUUID();
-    prepareBackup(requestId, backupMetadata(id));
-    progress.set(id, { id, name, action: 'backup' });
-    run(host, id, operation, { requestId });
+    if (!readyForBackup(status, agent.status)) throw new Error('Wait for an idle agent or stop the VM first');
+    startBackup(host, agent);
     return { ok: true };
   }
   if (operation === 'resize') {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants, linkSync, unlinkSync } from 'node:fs';
+import { constants, linkSync, lstatSync, renameSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
+import { checkedTar } from '../../packages/protocol/archive.ts';
 
 export type BackupMetadata = {
   version: 1; vmVersion?: string; id: string; host: string; created: string; name: string; instructions: string;
@@ -29,7 +30,7 @@ class InvalidArchive extends Error {
   constructor() { super('Invalid backup archive'); }
 }
 
-type Operation = ({ upload: Buffer } | { upload?: undefined }) & {
+type Operation = ({ upload: Buffer; replace: boolean; staged?: string } | { upload?: undefined; version: string }) & {
   file: string; active?: AbortController; success?: boolean;
 };
 const operations = new Map<string, Operation>();
@@ -95,7 +96,8 @@ async function inspect(file: FileHandle, expected?: Buffer, signal?: AbortSignal
   let headerBytes = 0, payloadBytes = 0;
   let payload: Buffer | undefined, metadata: BackupMetadata | undefined;
   try {
-    for await (let chunk of gzip) {
+    // Check the full archive with the restore parser before publishing it.
+    for await (let chunk of expected ? checkedTar(gzip) : gzip) {
       if (metadata) continue;
       if (!payload) {
         const copied = chunk.copy(header, headerBytes);
@@ -133,27 +135,27 @@ async function openBackup(file: string) {
   return open(join(backupDirectory, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 }
 
-async function fileSize(file: FileHandle) {
-  const stat = await file.stat();
-  if (!stat.isFile()) throw new InvalidArchive();
-  return stat.size;
+function backupVersion(stat: BigIntStats) {
+  return `${stat.dev}:${stat.ino}:${stat.ctimeNs}`;
+}
+
+function checkVersion(file: string, version: string) {
+  const stat = lstatSync(join(backupDirectory, file), { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || backupVersion(stat) !== version) throw new Error('The backup changed');
 }
 
 function missing(error: unknown) {
   return ['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException).code!);
 }
 
-export async function listBackups(): Promise<Array<{ file: string; metadata: BackupMetadata; bytes: number }>> {
+export async function listBackups() {
   await ensureDirectory();
   const backups = [];
   for (const entry of await readdir(backupDirectory, { withFileTypes: true })) {
     const file = entry.name;
     if (!entry.isFile() || !basename.test(file)) continue;
     try {
-      await using handle = await openBackup(file);
-      const bytes = await fileSize(handle);
-      const metadata = await inspect(handle);
-      backups.push({ file, metadata, bytes });
+      backups.push({ file, ...await readBackup(file) });
     } catch (error) {
       if (!(error instanceof InvalidArchive) && !missing(error)) throw error;
     }
@@ -161,19 +163,21 @@ export async function listBackups(): Promise<Array<{ file: string; metadata: Bac
   return backups.sort((a, b) => b.metadata.created.localeCompare(a.metadata.created));
 }
 
-export async function readBackup(file: string): Promise<BackupMetadata> {
+export async function readBackup(file: string) {
   await using handle = await openBackup(file);
-  await fileSize(handle);
-  return await inspect(handle);
+  const stat = await handle.stat({ bigint: true });
+  if (!stat.isFile()) throw new InvalidArchive();
+  const metadata = await inspect(handle);
+  return { metadata, bytes: Number(stat.size), version: backupVersion(stat) };
 }
 
 export async function deleteBackup(body: Record<string, unknown>): Promise<void> {
-  const { file, created, confirmation } = body;
-  if (typeof file !== 'string' || typeof created !== 'string' || confirmation !== true) throw new Error('Confirm backup deletion');
-  const metadata = await readBackup(file);
-  if (metadata.created !== created) throw new Error('The backup changed');
+  const { file, version, confirmation } = body;
+  if (typeof file !== 'string' || typeof version !== 'string' || confirmation !== true) throw new Error('Confirm backup deletion');
+  if ((await readBackup(file)).version !== version) throw new Error('The backup changed');
   if ([...operations.values()].some(operation => operation.file === file)) throw new Error('Backup transfer in progress');
-  // Do not yield between checking transfers and removing the archive.
+  // Do not yield between checking the pathname and removing the archive.
+  checkVersion(file, version);
   unlinkSync(join(backupDirectory, file));
 }
 
@@ -182,41 +186,57 @@ function prepare(requestId: string, operation: Operation) {
   operations.set(requestId, operation);
 }
 
-export function prepareBackup(requestId: string, metadata: BackupMetadata): void {
+export function prepareBackup(requestId: string, metadata: BackupMetadata, rolling?: string): void {
   const upload = Buffer.from(JSON.stringify(metadata));
   const { id } = parseMetadata(upload);
-  prepare(requestId, { upload, file: `${id}-${requestId}.tar.gz` });
+  if (rolling !== undefined && !requestIdPattern.test(rolling)) throw new Error('Invalid backup schedule ID');
+  // A schedule owns a separate filename. Manual and keep-all backups always use the transfer ID.
+  prepare(requestId, { upload, file: rolling ? `${id}-rolling-${rolling}.tar.gz` : `${id}-${requestId}.tar.gz`, replace: rolling !== undefined });
 }
 
-export function prepareRestore(requestId: string, file: string): void {
+export function prepareRestore(requestId: string, file: string, version: string): void {
   if (!basename.test(file)) throw new InvalidArchive();
-  prepare(requestId, { file });
+  checkVersion(file, version);
+  prepare(requestId, { file, version });
 }
 
-export function finishTransfer(requestId: string): boolean {
+export function finishTransfer(requestId: string, hostSucceeded: boolean): boolean {
   const operation = operations.get(requestId);
   operations.delete(requestId);
   if (!operation?.success) operation?.active?.abort();
-  return operation?.success === true;
+  if (!operation?.upload || !operation.staged) return operation?.success === true;
+  const { staged, file } = operation;
+  // Keep the previous rolling archive until the host has restored the VM to its original state.
+  if (hostSucceeded && !operation.active!.signal.aborted) {
+    try { renameSync(staged, join(backupDirectory, file)); }
+    catch (error) { unlinkSync(staged); throw error; }
+    return true;
+  }
+  unlinkSync(staged);
+  return false;
 }
 
-async function receive(req: IncomingMessage, operation: Operation, upload: Buffer, signal: AbortSignal) {
+async function receive(req: IncomingMessage, operation: Operation & { upload: Buffer }, signal: AbortSignal) {
   await ensureDirectory();
   signal.throwIfAborted();
   const temporary = join(backupDirectory, `.${randomUUID()}.part`);
   const handle = await open(temporary, 'wx+', 0o600);
   const writer = handle.createWriteStream({ autoClose: false });
   try {
-    await handle.chmod(0o600);
-    await pipeline(req, writer, { signal });
-    await inspect(handle, upload, signal);
+    try {
+      await handle.chmod(0o600);
+      await pipeline(req, writer, { signal });
+      await inspect(handle, operation.upload, signal);
+    } finally {
+      writer.destroy();
+      await handle.close();
+    }
     signal.throwIfAborted();
-    // Publish a complete file without replacing an existing backup.
-    linkSync(temporary, join(backupDirectory, operation.file));
+    if (operation.replace) operation.staged = temporary;
+    else linkSync(temporary, join(backupDirectory, operation.file));
     operation.success = true;
   } finally {
-    writer.destroy();
-    try { await handle.close(); } finally { await unlink(temporary); }
+    if (!operation.staged) await unlink(temporary);
   }
 }
 
@@ -237,14 +257,15 @@ export async function transfer(req: IncomingMessage, res: ServerResponse): Promi
   res.once('close', () => { if (!res.writableFinished) active.abort(); });
   try {
     if (operation.upload) {
-      await receive(req, operation, operation.upload, signal);
+      await receive(req, operation, signal);
       res.writeHead(201).end();
     } else {
       await using handle = await openBackup(operation.file);
-      const bytes = await fileSize(handle);
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile() || backupVersion(stat) !== operation.version) throw new InvalidArchive();
       await inspect(handle, undefined, signal);
       signal.throwIfAborted();
-      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': bytes, 'Cache-Control': 'no-store' });
+      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': Number(stat.size), 'Cache-Control': 'no-store' });
       await pipeline(Readable.from(fileChunks(handle), { objectMode: false }), res, { signal });
       operation.success = true;
     }

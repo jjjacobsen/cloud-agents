@@ -1,4 +1,4 @@
-type Backup = { file: string; id: string; name: string; host: string; created: string; bytes: number; canRestore: boolean; reason?: string; existing: boolean };
+type Backup = { file: string; version: string; id: string; name: string; host: string; created: string; bytes: number; canRestore: boolean; reason?: string; existing: boolean };
 type Operation = { id: string; name: string; action: 'backup' | 'restore' | 'start'; error?: string; done?: boolean };
 type Backups = { directory: string; backups: Backup[]; operations: Operation[] };
 
@@ -145,7 +145,11 @@ function mountBackups() {
   }
 
   function render(next?: Backups) {
-    if ((dialog.open || deleteDialog.open) && JSON.stringify(next?.backups.find(backup => backup.file === target?.file)) !== JSON.stringify(target)) closeConfirmations();
+    if (target && (dialog.open || deleteDialog.open)) {
+      const current = next?.backups.find(backup => backup.file === target?.file);
+      if (current?.version !== target.version ||
+        dialog.open && (!current.canRestore || current.existing !== target.existing)) closeConfirmations();
+    }
     if (next?.directory !== data?.directory) {
       directory.querySelector('code')!.textContent = next?.directory ?? '';
       directory.hidden = !next;
@@ -192,7 +196,7 @@ function mountBackups() {
     }
   }
 
-  async function send(action: 'restore' | 'delete', body: { file: string; confirmation: string } | { file: string; created: string; confirmation: boolean }) {
+  async function send(action: 'restore' | 'delete', { file, version }: Backup, confirmation: string | boolean) {
     if (posting || !visible()) return;
     const deleting = action === 'delete';
     const buttons = list.querySelectorAll<HTMLButtonElement>('button:enabled');
@@ -208,7 +212,7 @@ function mountBackups() {
       const response = await fetch(deleting ? '/api/backups/delete' : '/api/backups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ file, version, confirmation }),
         signal: AbortSignal.timeout(timeout),
       });
       if (!response.ok) error = (await response.json()).error;
@@ -228,11 +232,11 @@ function mountBackups() {
   }
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (target && confirmation.value === target.name) void send('restore', { file: target.file, confirmation: confirmation.value });
+    if (target && confirmation.value === target.name) void send('restore', target, confirmation.value);
   });
   deleteForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (target && checkbox.checked) void send('delete', { file: target.file, created: target.created, confirmation: true });
+    if (target && checkbox.checked) void send('delete', target, true);
   });
   window.addEventListener('popstate', () => void refresh());
   window.addEventListener('pageshow', event => { if (event.persisted) void refresh(); });
