@@ -8,14 +8,19 @@ class VoiceCapture extends AudioWorkletProcessor {
   #cut = 0;
   #started = false;
   #stopped = false;
+  #remaining;
 
-  constructor() {
+  constructor({ processorOptions }) {
     super();
-    this.port.onmessage = () => {
-      this.#stopped = true;
-      this.#emit(this.#used);
-      this.port.postMessage('done');
-    };
+    this.#remaining = processorOptions.maxSamples;
+    this.port.onmessage = () => this.#finish('done');
+  }
+
+  #finish(reason) {
+    if (this.#stopped) return;
+    this.#stopped = true;
+    this.#emit(this.#used);
+    this.port.postMessage(reason);
   }
 
   #emit(cut) {
@@ -45,7 +50,10 @@ class VoiceCapture extends AudioWorkletProcessor {
     }
     this.#started = true;
     const frame = this.#frame;
-    for (const sample of input) {
+    const count = Math.min(input.length, this.#remaining);
+    this.#remaining -= count;
+    for (let i = 0; i < count; i++) {
+      const sample = input[i];
       this.#samples[this.#used++] = sample;
       this.#power += sample * sample;
       if (this.#used % frame) continue;
@@ -64,7 +72,8 @@ class VoiceCapture extends AudioWorkletProcessor {
       }
       if (this.#used === this.#samples.length) this.#emit(this.#cut || this.#used);
     }
-    return true;
+    if (!this.#remaining) this.#finish('limit');
+    return !this.#stopped;
   }
 }
 

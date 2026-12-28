@@ -85,7 +85,7 @@ a { color: var(--accent); }
 }
 #agents { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 #agent-search-empty { padding: 7px; color: var(--muted); }
-#agent-links, .agent-group-links { display: grid; gap: 4px; }
+#agent-links, .agent-group-links { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .agent-group-links { padding-inline-start: 10px; }
 #mobile-agents, #mobile-status { display: none; }
 .sidebar-action { min-height: 32px; padding: 4px 7px; border-radius: 6px; background: transparent; color: var(--muted); }

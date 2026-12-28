@@ -68,7 +68,7 @@ Never expose port 4310. It accepts trusted runner connections without authentica
 
 Install FFmpeg on the web host. In **Settings → Voice**, an administrator downloads the English Parakeet model once. Use HTTPS or localhost for microphone access. The microphone and optional keyboard shortcut apply only to this browser
 
-Select the microphone to record for up to an hour (64 MiB maximum). The browser sends audio to the web host for in-memory transcription while you record. Multiple devices can record at once. Their clips take turns on the same model. If background processing is unavailable it sends the recording after you stop. Keep the page open. **Stop recording** inserts the complete transcript at the cursor. **Send** during recording transcribes and sends the whole draft to the original agent. **Discard** cancels both actions. The web host does not save recordings
+Select the microphone to record for up to an hour (64 MiB maximum). The browser sends audio to the web host for in-memory transcription while you record. Multiple devices can record at once. Their clips take turns on the same model. If background processing is unavailable it sends the recording after you stop. Keep the page open. At the hour limit, recording stops and transcription finishes in the original draft without sending. **Stop recording** inserts the complete transcript at the cursor. **Send** during recording transcribes and sends the whole draft to the original agent. **Discard** cancels both actions. The web host does not save recordings
 
 ## Notifications
 
@@ -123,7 +123,7 @@ Anyone with access to the agent can select **+ → Browser** to watch the VM's d
 
 Anyone with agent access can select **+ → VM terminal** in chat on a running VM. Administrators can also open **Settings → Agents → Virtual machine → Terminal**. The shell runs as `agent` in the workspace with passwordless sudo. For Google Cloud, run `gcloud auth login --no-launch-browser`, open the link in a new tab, then paste the verification code into the terminal and press Enter
 
-Select **Close** to end the shell. Terminal output does not enter the conversation. CLI credentials stay in the VM and are available to anyone who can prompt the agent
+Select **Minimize** in chat to copy another command, then **Restore terminal** to continue in the same shell. A minimized shell blocks VM maintenance. Select **Close** to end the shell. Terminal output does not enter the conversation. CLI credentials stay in the VM and are available to anyone who can prompt the agent
 
 For Apple Messages, [connect an agent to BubbleTerm](docs/bubbleterm.md) through a restricted SSH command instead of giving the VM a Mac login
 
@@ -144,6 +144,8 @@ The runner keeps the app key private. It renews a short-lived token for that rep
 Each runner registers with a unique lowercase ID. The standalone default is `atlas`. Use `node server.ts --agent nova` in `apps/runner` to name a runner on another host. Open `/c/nova` to select it by display name
 
 In **Settings → Agents → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
+
+Administrators can open **Settings → Usage** for Codex and OpenCode Go limits and OpenRouter key spending. Each runner queries its providers on demand. Only matching, verified Codex accounts share a row. Other rows are per agent, not totals. OpenRouter key limits are not account balances
 
 **Refresh models** checks all connected providers on this agent without signing in again. The runner also checks on startup and after sign-in. It supplements built-in models with compatible entries from OpenCode Go, OpenRouter and Pi’s online catalogs. Native provider discovery takes precedence. The last successful additions stay available offline
 

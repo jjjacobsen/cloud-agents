@@ -2,6 +2,7 @@ import type { ViewerRequest, ViewerResponse } from './viewer.ts';
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
 import type { RunOptions, RunStats } from './runs.ts';
+import type { UsageResult } from './usage.ts';
 import type { McpRequest, McpResult } from './mcp.ts';
 import type { SkillRequest, SkillResult } from './skills.ts';
 
@@ -108,6 +109,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: strin
   | { type: 'control'; id: string; action: RunAction }
   | { type: 'handoffResult'; id: string; error?: string }
   | { type: 'history'; id: string; before: number; tools?: number; thread?: string }
+  | { type: 'usage'; id: string }
   | { type: 'mcp'; id: string; request: McpRequest }
   | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
@@ -124,6 +126,7 @@ export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'completion'; id: string }
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
+  | { type: 'usage'; id: string; result: UsageResult }
   | { type: 'mcp'; id: string; result: McpResult }
   | { type: 'skills'; id: string; result: SkillResult }
   | { type: 'image'; id: string; picture?: Picture }

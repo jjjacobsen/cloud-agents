@@ -1,4 +1,53 @@
-import type { TerminalEvent } from '../../../packages/protocol/index.ts';
+import type { Agent, TerminalEvent } from '../../../packages/protocol/index.ts';
+
+type TerminalAgent = Pick<Agent, 'id' | 'name'>;
+const template = document.querySelector<HTMLTemplateElement>('#terminal-template')!;
+const restore = document.querySelector<HTMLButtonElement>('#restore-terminal')!;
+const restoreName = restore.querySelector('span')!;
+const chatTerminals = new Map<string, ReturnType<typeof createTerminal>>();
+let chatAgent: TerminalAgent | undefined;
+
+function updateRestore() {
+  const terminal = chatAgent && chatTerminals.get(chatAgent.id);
+  restore.hidden = !terminal?.dialog.inert;
+  if (chatAgent && restoreName.textContent !== chatAgent.name) {
+    restoreName.textContent = chatAgent.name;
+    restore.title = `Restore terminal · ${chatAgent.name}`;
+  }
+}
+
+restore.onclick = () => {
+  if (chatAgent) chatTerminals.get(chatAgent.id)?.show();
+};
+
+export function syncChatTerminals(agent: TerminalAgent | undefined, agents: readonly TerminalAgent[]) {
+  chatAgent = agent;
+  for (const [id, terminal] of chatTerminals) {
+    const owner = agents.find(agent => agent.id === id);
+    if (!owner) terminal.dismiss();
+    else {
+      terminal.rename(owner.name);
+      if (id !== chatAgent?.id) terminal.minimize();
+    }
+  }
+  updateRestore();
+}
+
+export function openChatTerminal(id: string, name: string) {
+  if (id !== chatAgent?.id) return;
+  let terminal = chatTerminals.get(id);
+  if (!terminal) {
+    terminal = createTerminal(id, name, true);
+    chatTerminals.set(id, terminal);
+  }
+  terminal.show();
+}
+
+export function openTerminal(id: string, name: string) {
+  const terminal = createTerminal(id, name);
+  terminal.show();
+  return terminal.dialog;
+}
 
 // Link only literal web URLs. Never interpret shell output as markup or terminal hyperlinks.
 function renderLine(row: HTMLElement, text: string) {
@@ -54,21 +103,22 @@ function terminalOutput(screen: HTMLElement) {
   };
 }
 
-export function openTerminal(id: string, name: string) {
-  const dialog = document.createElement('dialog');
-  dialog.className = 'terminal';
-  dialog.setAttribute('aria-labelledby', 'terminal-title');
-  dialog.innerHTML = `
-    <header><h3 id="terminal-title"></h3><button type="button" class="secondary">Close</button></header>
-    <div class="terminal-screen" role="log" aria-label="Terminal output"></div>
-    <textarea aria-label="Terminal input" autofocus autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
-    <div class="terminal-bar">
-      <span role="status">Connecting…</span>
-      <button type="button" class="secondary" disabled>Ctrl+C</button>
-      <button type="button" class="secondary" disabled>Paste</button>
-    </div>`;
-  dialog.querySelector('h3')!.textContent = `Terminal · ${name}`;
-  const [close, interrupt, paste] = dialog.querySelectorAll('button');
+function createTerminal(id: string, name: string, chat = false) {
+  const dialog = template.content.querySelector('dialog')!.cloneNode(true) as HTMLDialogElement;
+  const heading = dialog.querySelector('h3')!;
+  function rename(name: string) {
+    const title = `Terminal · ${name}`;
+    if (heading.textContent !== title) {
+      heading.textContent = title;
+      dialog.setAttribute('aria-label', title);
+    }
+  }
+  rename(name);
+  const minimizeButton = dialog.querySelector<HTMLButtonElement>('[data-minimize]')!;
+  minimizeButton.hidden = !chat;
+  const close = dialog.querySelector<HTMLButtonElement>('[data-close]')!;
+  const interrupt = dialog.querySelector<HTMLButtonElement>('[data-interrupt]')!;
+  const paste = dialog.querySelector<HTMLButtonElement>('[data-paste]')!;
   const status = dialog.querySelector<HTMLElement>('[role="status"]')!;
   const input = dialog.querySelector('textarea')!;
   const screen = dialog.querySelector<HTMLElement>('.terminal-screen')!;
@@ -100,12 +150,13 @@ export function openTerminal(id: string, name: string) {
     }
   };
   socket.onclose = event => {
-    if (!input.disabled) ended(event.reason || (event.code === 4003 ? 'Access denied' : 'Disconnected'));
+    if (chat && (event.code === 4001 || event.code === 4003)) dismiss();
+    else if (!input.disabled) ended(event.reason || (event.code === 4003 ? 'Access denied' : 'Disconnected'));
   };
 
   // Echo comes from the PTY, so hidden password prompts stay hidden.
   input.oninput = event => {
-    if ((event as InputEvent).isComposing) return;
+    if ((event as InputEvent).isComposing || !dialog.open) return;
     send(input.value);
     input.value = '';
   };
@@ -140,17 +191,49 @@ export function openTerminal(id: string, name: string) {
   screen.onclick = event => {
     if (!(event.target as Element).closest('a') && !window.getSelection()?.toString()) focus();
   };
-  const dismiss = () => dialog.close();
-  close.onclick = dismiss;
-  window.addEventListener('pagehide', dismiss);
-  window.addEventListener('popstate', dismiss);
-  dialog.onclose = () => {
+  function minimize() {
+    if (!dialog.open) return;
+    // Keep the scroll box laid out while the dialog is out of the top layer.
+    dialog.inert = true;
+    dialog.close();
+    updateRestore();
+  }
+  function show() {
+    if (dialog.open) return;
+    dialog.showModal();
+    dialog.inert = false;
+    if (input.disabled) close.focus({ preventScroll: true });
+    else focus();
+    if (chat) updateRestore();
+  }
+  const onPopState = chat ? minimize : dismiss;
+  function dismiss() {
+    dialog.onclose = null;
+    socket.onclose = null;
     socket.close();
+    dialog.close();
     dialog.remove();
     window.removeEventListener('pagehide', dismiss);
-    window.removeEventListener('popstate', dismiss);
+    window.removeEventListener('popstate', onPopState);
+    if (chat) {
+      chatTerminals.delete(id);
+      updateRestore();
+    }
+  }
+  minimizeButton.onclick = () => {
+    minimize();
+    restore.focus({ preventScroll: true });
   };
+  close.onclick = dismiss;
+  dialog.oncancel = event => {
+    event.preventDefault();
+    dismiss();
+  };
+  dialog.onclose = () => {
+    if (!dialog.open && !dialog.inert) dismiss();
+  };
+  window.addEventListener('pagehide', dismiss);
+  window.addEventListener('popstate', onPopState);
   document.body.append(dialog);
-  dialog.showModal();
-  return dialog;
+  return { dialog, dismiss, minimize, rename, show };
 }

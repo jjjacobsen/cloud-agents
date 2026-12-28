@@ -33,7 +33,7 @@ type Capture = {
   send?: boolean;
   frame?: number;
   timer?: number;
-  clock?: { started: number; interval: number };
+  clock?: { started: number; wallStarted: number; interval: number };
 };
 
 type Stage = 'idle' | 'opening' | 'recording' | 'transcribing';
@@ -113,8 +113,12 @@ function loadProcessor(audio?: AudioContext) {
   return withDeadline(audio.audioWorklet.addModule('/voice-processor.js').then(() => true, () => false), 2000);
 }
 
-function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSourceNode, signal: AbortSignal) {
-  const node = new AudioWorkletNode(audio, 'voice-capture', { channelCount: 1, channelCountMode: 'explicit' });
+function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSourceNode, signal: AbortSignal, onLimit: () => void) {
+  const node = new AudioWorkletNode(audio, 'voice-capture', {
+    channelCount: 1,
+    channelCountMode: 'explicit',
+    processorOptions: { maxSamples: audio.sampleRate * maxDuration / 1000 },
+  });
   // Pull the worklet from the output graph. It outputs silence, not the microphone input.
   node.connect(audio.destination);
   source.connect(node);
@@ -156,12 +160,13 @@ function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSo
     }
   }
 
-  node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | 'done' | 'gap'>) => {
+  node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | 'done' | 'gap' | 'limit'>) => {
     if (failed) return;
-    if (data === 'done') {
+    if (data === 'done' || data === 'limit') {
       done = true;
       disconnect();
       resolveFlush(true);
+      if (data === 'limit') onLimit();
     } else if (data === 'gap' || queue.length >= 6) {
       // Bound queued PCM if transcription cannot keep up. The recorder still has all the audio.
       invalidate();
@@ -180,7 +185,7 @@ function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSo
   return {
     async flush(duration: number) {
       if (failed) return;
-      node.port.postMessage('flush');
+      if (!done) node.port.postMessage('flush');
       if (!(await withDeadline(flushed, 1000)) || frames / audio.sampleRate + 1 < duration / 1000) invalidate();
     },
     async result() {
@@ -331,9 +336,15 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     elapsed.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   }
 
+  function recordingDuration(capture: Capture) {
+    const { started, wallStarted } = capture.clock!;
+    // Some browsers pause the monotonic clock during system sleep.
+    return Math.max(performance.now() - started, Date.now() - wallStarted);
+  }
+
   function finishRecording(capture: Capture) {
     if (stage !== 'recording') return;
-    const duration = performance.now() - capture.clock!.started;
+    const duration = Math.min(recordingDuration(capture), maxDuration);
     showElapsed(duration);
     stopActivity(capture);
     const background = capture.background;
@@ -366,11 +377,17 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     capture.draft.insert(text, capture.send === true);
   }
 
-  function stop(send = false) {
-    if (!active || stage !== 'recording') return;
-    active.send = send;
-    if (active.recorder?.state === 'recording') active.recorder.stop();
-    finishRecording(active);
+  function stop(capture: Capture, send = false) {
+    if (active !== capture || stage !== 'recording') return;
+    capture.send = send && recordingDuration(capture) < maxDuration;
+    const recorder = capture.recorder!;
+    if (recorder.state === 'recording') recorder.stop();
+    finishRecording(capture);
+  }
+
+  function stopAtLimit(capture: Capture) {
+    capture.send = false;
+    stop(capture);
   }
 
   async function start() {
@@ -405,10 +422,15 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       const chunks: Blob[] = [];
       let bytes = 0;
       const { signal } = capture.controller;
-      recorder.addEventListener('dataavailable', event => {
-        bytes += event.data.size;
-        if (bytes > maxBytes) fail(capture, new Error('Recording exceeds 64 MiB'));
-        else if (event.data.size) chunks.push(event.data);
+      recorder.addEventListener('dataavailable', ({ data }) => {
+        const keep = Math.min(data.size, maxBytes - bytes);
+        // Keep the fallback prefix even if a delayed event crosses the upload limit.
+        if (keep) chunks.push(keep === data.size ? data : data.slice(0, keep, data.type));
+        bytes += keep;
+        // Stop before the cap so the recorder can finish the container for fallback decoding.
+        if (bytes >= maxBytes - 1024 * 1024 && stage === 'recording') stopAtLimit(capture);
+        else if (keep < data.size) capture.send = false;
+        else if (recordingDuration(capture) >= maxDuration) stop(capture);
       }, { signal });
       recorder.addEventListener('error', () => fail(capture, new Error('Could not record audio')), { signal });
       recorder.addEventListener('stop', () => void transcribe(capture, chunks, chunks[0]?.type || recorder.mimeType), { signal, once: true });
@@ -419,7 +441,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
           const source = audio.createMediaStreamSource(stream);
           analyser = audio.createAnalyser();
           source.connect(analyser);
-          if (processorReady && audio.state === 'running') capture.background = backgroundTranscription(audio, source, signal);
+          if (processorReady && audio.state === 'running') capture.background = backgroundTranscription(audio, source, signal, () => stopAtLimit(capture));
         } catch {
           // Keep the MediaRecorder path if this browser cannot start the audio graph.
         }
@@ -427,8 +449,12 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       recorder.start(1000);
       const started = performance.now();
       showElapsed(0);
-      capture.clock = { started, interval: window.setInterval(() => showElapsed(performance.now() - started), 1000) };
-      capture.timer = window.setTimeout(() => stop(), maxDuration);
+      capture.clock = { started, wallStarted: Date.now(), interval: window.setInterval(() => {
+        const duration = recordingDuration(capture);
+        if (duration >= maxDuration) stop(capture);
+        else showElapsed(duration);
+      }, 1000) };
+      capture.timer = window.setTimeout(() => stop(capture), maxDuration);
       show('recording');
       if (analyser) draw(capture, analyser);
     } catch (error) {
@@ -438,8 +464,8 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
 
   function activate() {
     if (stage === 'idle') void start();
-    else if (stage === 'recording') stop();
-    else cancel();
+    else if (stage === 'recording') stop(active!);
+    else if (stage === 'opening') cancel();
   }
 
   function returnToOrigin() {
@@ -473,7 +499,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   return {
     cancel,
     showAgent,
-    send() { if (recordingHere) stop(true); },
+    send() { if (recordingHere) stop(active!, true); },
     get recording() { return recordingHere; },
     get agentId() { return active?.draft.agentId; },
   };

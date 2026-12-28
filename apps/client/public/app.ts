@@ -1,6 +1,7 @@
 import { enhanceSelect, refreshSelect, modelChoices, modelChoicesChanged, modelFields, saveModelChoices } from './controls.ts';
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
-import { openTerminal } from './terminal.ts';
+import { openChatTerminal, syncChatTerminals } from './terminal.ts';
+import { setupUsage } from './usage.ts';
 import { openViewer } from './viewer.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown, type MarkdownImage } from './markdown.ts';
@@ -168,7 +169,8 @@ let chatDialog: HTMLDialogElement | undefined;
 function openTool(kind: 'terminal' | 'browser' | 'device') {
   if (!selected) return;
   const { id, name } = selected;
-  chatDialog = kind === 'terminal' ? openTerminal(id, name) : openViewer(id, name, kind);
+  if (kind === 'terminal') return openChatTerminal(id, name);
+  chatDialog = openViewer(id, name, kind);
   chatDialog.addEventListener('close', () => { chatDialog = undefined; }, { once: true });
 }
 terminalButton.onclick = () => openTool('terminal');
@@ -1112,6 +1114,7 @@ function syncAgents(fromRoute = false) {
   home.hidden = Boolean(settingsSection || next);
   conversation.hidden = Boolean(settingsSection || !next);
   selectChat(next);
+  syncChatTerminals(settingsSection ? undefined : next, agents);
   voice.showAgent(!settingsSection && next ? chatKey(next) : undefined);
   const path = next ? chatPath(next) : '/';
   if (!settingsSection && !listState && location.pathname + location.search !== path) history.replaceState(null, '', path);
@@ -1155,6 +1158,7 @@ function syncRoute() {
   if (settingsSection === 'automations') setupAutomations();
   else if (settingsSection === 'backups') setupBackups();
   else if (settingsSection === 'system') setupSystem();
+  else if (settingsSection === 'usage') setupUsage();
   else if (settingsSection === 'hosts') setupHosts();
   else if (settingsSection === 'notifications') setupNotifications();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
@@ -1200,6 +1204,7 @@ function showPairing(error = '') {
   listState = 'connecting';
   settingsSection = undefined;
   selectChat(undefined);
+  syncChatTerminals(undefined, []);
   agentSidebar.render(undefined, agents, undefined, listState);
   clearSettings();
   loadingSettings = savingSettings = false;

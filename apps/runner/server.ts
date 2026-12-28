@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
 import { handoffLimit, type ProviderEvent, type RunnerConfig, type RunnerMessage, type ServerMessage, type View } from '../../packages/protocol/index.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
+import { providerUsage } from './usage.ts';
 import { environment } from './environment.ts';
 import { readPicture } from './images.ts';
 import { startGitHub } from './github.ts';
@@ -164,6 +165,9 @@ function connect() {
         send(connection, { type: 'threads', id, result: { error: 'Could not load automation history' } });
       }
       return;
+    }
+    if (message.type === 'usage') {
+      return send(connection, { type: 'usage', id: message.id, result: await providerUsage() });
     }
     if (message.type === 'mcp') {
       const result = session.mcp ? await session.mcp.manage(message.request) : { error: 'MCP requires an agent VM' };

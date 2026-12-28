@@ -16,6 +16,7 @@
     <link rel="stylesheet" href="/viewer.css">
     <link rel="stylesheet" href="/github.css">
     <link rel="stylesheet" href="/system.css">
+    <link rel="stylesheet" href="/usage.css">
     <link rel="stylesheet" href="/environment.css">
     <link rel="stylesheet" href="/skills.css">
     <link rel="stylesheet" href="/mcp.css">
@@ -145,6 +146,7 @@
         <button id="scroll-to-bottom" type="button" aria-label="Scroll to bottom" title="Scroll to bottom" aria-controls="timeline" hidden>
           <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 5v10m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
+        <button id="restore-terminal" class="secondary" type="button" aria-haspopup="dialog" hidden>Restore terminal · <span></span></button>
         <section class="queue" id="queue" aria-labelledby="queue-heading" hidden>
           <h2 id="queue-heading">Queue <span id="queue-count"></span></h2>
           <ol id="queued-prompts"></ol>
@@ -200,6 +202,22 @@
         </form>
       </footer>
     </main>
+    <template id="terminal-template">
+      <dialog class="terminal">
+        <header>
+          <h3></h3>
+          <button type="button" class="secondary" data-minimize hidden>Minimize</button>
+          <button type="button" class="secondary" data-close>Close</button>
+        </header>
+        <div class="terminal-screen" role="log" aria-label="Terminal output"></div>
+        <textarea aria-label="Terminal input" autofocus autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+        <div class="terminal-bar">
+          <span role="status">Connecting…</span>
+          <button type="button" class="secondary" data-interrupt disabled>Ctrl+C</button>
+          <button type="button" class="secondary" data-paste disabled>Paste</button>
+        </div>
+      </dialog>
+    </template>
     <dialog id="automation-dialog" aria-labelledby="chat-automation-title">
       <form class="settings-card automation-editor" method="post" hidden></form>
       <section class="settings-card automation-receipt" hidden></section>
@@ -222,6 +240,7 @@
           <a href="/settings/global">Global instructions</a>
           <a href="/settings/agents">Agents</a>
           <a href="/settings/automations">Automations</a>
+          <a href="/settings/usage">Usage</a>
           <a href="/settings/hosts">Hosts</a>
           <a href="/settings/backups">Backups</a>
           <a href="/settings/system">System</a>
@@ -231,6 +250,7 @@
       </aside>
       <div class="settings-content" id="settings-content">
         <p class="save-status" id="settings-status" role="status" hidden></p>
+        <section data-section="usage" id="usage" hidden></section>
         <section data-section="automations" id="automations" hidden></section>
         <section data-section="hosts" aria-labelledby="hosts-title" hidden>
           <h2 id="hosts-title">Hosts</h2>

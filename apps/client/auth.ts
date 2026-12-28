@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
+import type { UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
 import type { AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
@@ -217,6 +218,7 @@ export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
+    (agent: string, payload: { type: 'usage' }): Promise<UsageResult | { error: string }>;
     (agent: string, payload: { type: 'threads'; automation: string }): Promise<{ threads: AutomationThread[] } | { error: string }>;
     (agent: string, payload: { type: 'mcp'; request: McpRequest }): Promise<McpResult>;
     (agent: string, payload: { type: 'history'; before: number; tools?: number; thread?: string }): Promise<HistoryPage | { error: string }>;
@@ -230,6 +232,7 @@ export async function api(
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
   const history = path?.match(/^\/api\/history\/([a-z0-9-]{1,32})\/([1-9]\d{0,15})$/);
   const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
+  const usage = path?.match(/^\/api\/usage\/([a-z0-9-]{1,32})$/)?.[1];
   const mcp = path?.match(/^\/api\/mcp\/([a-z0-9-]{1,32})$/)?.[1];
   const threads = path?.match(/^\/api\/threads\/([a-z0-9-]{1,32})$/)?.[1];
   const skills = path?.match(/^\/api\/skills\/([a-z0-9-]{1,32})$/)?.[1];
@@ -237,7 +240,7 @@ export async function api(
   const target = path?.match(/^\/api\/workspace\/([a-z0-9-]{1,32})$/)?.[1];
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
   const method = vm || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : image || history || threads || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
+    : image || history || threads || usage || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
     : mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
@@ -272,6 +275,12 @@ export async function api(
   }
   if (path !== '/api/pair' && !device?.admin) {
     return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
+  }
+  if (path === '/api/usage') return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })) });
+  if (usage) {
+    const result = await requestRunner(usage, { type: 'usage' });
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+    return json(res, 'error' in result ? 503 : 200, result);
   }
   if (threads) {
     const automation = new URLSearchParams(req.url!.split('?')[1]).get('automation');
