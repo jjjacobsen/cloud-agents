@@ -1,16 +1,20 @@
 import type { ProviderUsage, UsageProvider, UsageResult, UsageWindow } from '../../../packages/protocol/usage.ts';
 
 type Agent = { id: string; name: string };
-type AgentUsage = { agent: Agent } & (UsageResult | { error: string });
-type UsageGroup = { names: string[]; usage: ProviderUsage; fetchedAt: number };
+type AgentUsage = { agent: Agent } & (UsageResult | { error: string; accessRevoked?: true });
+type Snapshot = { usage: ProviderUsage; fetchedAt: number };
+type UsageGroup = Snapshot & { names: string[]; stale?: true };
+type UsageCache = Map<string, Map<UsageProvider, Snapshot>>;
 
 const providers: Record<UsageProvider, string> = {
   'openai-codex': 'OpenAI Codex',
   'opencode-go': 'OpenCode Go',
   openrouter: 'OpenRouter',
+  'vercel-ai-gateway': 'Vercel AI Gateway',
 };
 const windows = { primary: 'Primary', secondary: 'Secondary', rolling: '5h window', weekly: 'Weekly', monthly: 'Monthly' };
 const providerStatus = { expired: 'Access token expired. Refresh after the next turn or sign in again', denied: 'Access denied', unavailable: 'Usage unavailable', not_configured: '' };
+const statusRank = { not_configured: 0, unavailable: 1, expired: 2, denied: 2, ok: 3 };
 const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const resetDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -70,37 +74,37 @@ function windowMetric(window: UsageWindow, now: number) {
   return metric;
 }
 
-function routerMetrics(usage: Extract<ProviderUsage, { provider: 'openrouter'; status: 'ok' }>, now: number) {
-  const { usageUsd, limitUsd, remainingUsd, resetsAt } = usage;
-  const cap = element('li', 'usage-metric');
-  cap.append(element('p', 'usage-label', 'Key cap'));
-  if (limitUsd === null) {
-    cap.append(element('p', 'usage-meta', 'No key cap'));
-  } else {
-    if (limitUsd > 0 && remainingUsd !== null) addRemaining(cap, 100 * remainingUsd / limitUsd);
-    const limit = usd.format(limitUsd);
-    cap.append(element('p', 'usage-meta', remainingUsd === null ? `${limit} · Remaining unknown` : `${usd.format(remainingUsd)} left of ${limit}`));
-    if (resetsAt !== undefined) cap.append(resetTime(resetsAt, now));
-  }
-  const spend = element('li', 'usage-metric');
-  spend.append(element('p', 'usage-label', 'Lifetime credit usage'), element('strong', 'usage-amount', usd.format(usageUsd)));
-  return [cap, spend];
+function creditMetric(label: string, balanceUsd: number) {
+  const metric = element('li', 'usage-metric');
+  metric.append(element('p', 'usage-label', label), element('strong', 'usage-amount', usd.format(balanceUsd)));
+  return metric;
 }
 
 function groupRow(group: UsageGroup, now: number) {
   const row = element('li', 'usage-group');
-  const { usage, names } = group;
-  row.append(element('p', 'usage-agents', names.join(', ')));
+  const { usage, names, stale, fetchedAt } = group;
+  const title = element('div', '');
+  title.append(element('p', 'usage-agents', names.join(', ')));
+  if (stale) {
+    const time = element('time', 'usage-meta', `Previous result · ${resetDate.format(fetchedAt)}`);
+    time.dateTime = new Date(fetchedAt).toISOString();
+    time.title = date.format(fetchedAt);
+    title.append(time);
+  }
+  row.append(title);
   if (usage.status !== 'ok') {
-    row.append(element('p', 'usage-unavailable', providerStatus[usage.status]));
+    const credit = usage.provider === 'openrouter' || usage.provider === 'vercel-ai-gateway';
+    const message = credit ? (usage.status === 'denied' ? 'Credit balance unavailable with the saved credential' : 'Credit balance unavailable') : providerStatus[usage.status];
+    row.append(element('p', 'usage-unavailable', message));
     return row;
   }
   if (usage.provider === 'openai-codex' && usage.spendBlocked) {
     row.append(element('p', 'usage-limited', 'Workspace spend limit reached'));
   }
   const metrics = element('ul', 'usage-metrics');
-  if (usage.provider === 'openrouter') metrics.append(...routerMetrics(usage, now));
-  else {
+  if ('balanceUsd' in usage) {
+    metrics.append(creditMetric(usage.provider === 'openrouter' ? 'Account credit balance (USD)' : 'Team credit balance (USD)', usage.balanceUsd));
+  } else {
     metrics.append(...usage.windows.map(window => windowMetric(window, now)));
     if (usage.provider === 'openai-codex' && usage.resetCredits !== undefined) {
       const credits = element('li', 'usage-metric');
@@ -120,42 +124,78 @@ function providerCard(name: string, groups: Map<string, UsageGroup>, now: number
   return card;
 }
 
-function render(results: HTMLElement, agents: AgentUsage[]) {
+function normalizeUsage(usage: ProviderUsage): ProviderUsage {
+  if (usage.status === 'ok' && (usage.provider === 'openrouter' || usage.provider === 'vercel-ai-gateway') && !Number.isFinite(usage.balanceUsd)) {
+    return { provider: usage.provider, status: 'unavailable', keyGroup: usage.keyGroup };
+  }
+  return usage;
+}
+
+function render(results: HTMLElement, agents: AgentUsage[], previous: UsageCache) {
   const groups = new Map<UsageProvider, Map<string, UsageGroup>>();
+  const stale: { agent: Agent; snapshot: Snapshot; live?: UsageGroup }[] = [];
   const issues = element('ul', 'usage-issues');
+  const ids = new Set(agents.map(({ agent }) => agent.id));
+  for (const id of previous.keys()) if (!ids.has(id)) previous.delete(id);
+
+  function accounts(provider: UsageProvider) {
+    let rows = groups.get(provider);
+    if (!rows) groups.set(provider, rows = new Map());
+    return rows;
+  }
+
   for (const result of agents) {
     const { agent } = result;
+    let saved = previous.get(agent.id);
+    if (!saved) previous.set(agent.id, saved = new Map());
     if ('error' in result) {
       issues.append(element('li', '', `${agent.name} · ${result.error}`));
+      for (const snapshot of saved.values()) stale.push({ agent, snapshot });
       continue;
     }
-    for (const usage of result.providers) {
-      if (usage.status === 'not_configured') continue;
-      let accounts = groups.get(usage.provider);
-      if (!accounts) groups.set(usage.provider, accounts = new Map());
-      const account = usage.provider === 'openai-codex' && usage.status === 'ok' ? usage.accountKey : undefined;
+    const { fetchedAt } = result;
+    for (const entry of result.providers) {
+      const usage = normalizeUsage(entry);
+      const { provider, status } = usage;
+      if (status !== 'ok' && status !== 'unavailable') saved.delete(provider);
+      if (status === 'not_configured') continue;
+      const rows = accounts(provider);
+      const account = usage.provider === 'openai-codex' ? (usage.status === 'ok' ? usage.accountKey : undefined) : usage.keyGroup;
       const key = account ? `account:${account}` : `agent:${agent.id}`;
-      const group = accounts.get(key);
-      if (!group) accounts.set(key, { names: [agent.name], usage, fetchedAt: result.fetchedAt });
+      const sample = { usage, fetchedAt };
+      let live = rows.get(key);
+      if (!live) rows.set(key, live = { names: [agent.name], ...sample });
       else {
-        group.names.push(agent.name);
-        // Use the latest snapshot of this allowance, not the sum of its agents.
-        if (result.fetchedAt > group.fetchedAt) {
-          group.usage = usage;
-          group.fetchedAt = result.fetchedAt;
-        }
+        live.names.push(agent.name);
+        const rank = statusRank[status] - statusRank[live.usage.status];
+        // Prefer a successful snapshot. Never sum balances or allowances.
+        if (rank > 0 || rank === 0 && fetchedAt > live.fetchedAt) Object.assign(live, sample);
       }
+      if (status === 'ok') {
+        const { keyGroup: _, ...data } = usage;
+        if (data.provider === 'openai-codex') delete data.accountKey;
+        saved.set(provider, { usage: data, fetchedAt });
+      } else if (status === 'unavailable') {
+        const snapshot = saved.get(provider);
+        if (snapshot) stale.push({ agent, snapshot, live });
+      }
+    }
+  }
+  for (const { agent, snapshot, live } of stale) {
+    // A previous snapshot cannot identify the current key. Keep it per agent.
+    if (!live || live.usage.status === 'unavailable') {
+      accounts(snapshot.usage.provider).set(`stale:${agent.id}`, { names: [agent.name], ...snapshot, stale: true });
     }
   }
   const content: HTMLElement[] = [];
   const now = Date.now();
   for (const provider of Object.keys(providers) as UsageProvider[]) {
-    const accounts = groups.get(provider);
-    if (accounts) content.push(providerCard(providers[provider], accounts, now));
+    const rows = groups.get(provider);
+    if (rows) content.push(providerCard(providers[provider], rows, now));
   }
   if (issues.children.length) {
     const card = element('section', 'settings-card usage-provider');
-    card.append(element('h3', '', 'Agents without usage data'), issues);
+    card.append(element('h3', '', 'Agents without current usage data'), issues);
     content.push(card);
   }
   results.replaceChildren(...content);
@@ -164,13 +204,18 @@ function render(results: HTMLElement, agents: AgentUsage[]) {
   return '';
 }
 
-function request(path: string) {
-  return fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+function request(path: string, options?: RequestInit) {
+  return fetch(path, { ...options, cache: 'no-store', signal: AbortSignal.timeout(15_000) });
 }
 
-async function loadAgent(agent: Agent): Promise<AgentUsage> {
+async function loadAgent(agent: Agent, challenge: string): Promise<AgentUsage> {
   try {
-    const response = await request(`/api/usage/${encodeURIComponent(agent.id)}`);
+    const response = await request(`/api/usage/${encodeURIComponent(agent.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challenge }),
+    });
+    if (response.status === 401 || response.status === 403) return { agent, error: 'Admin access required', accessRevoked: true };
     const result: UsageResult | { error: string } = await response.json();
     if ('error' in result || response.ok) return { agent, ...result };
   } catch {
@@ -192,6 +237,15 @@ function mountUsage() {
   const button = section.querySelector('button')!;
   const status = section.querySelector('.usage-status')!;
   const results = section.querySelector<HTMLElement>('.usage-results')!;
+  const scroller = section.parentElement!;
+  const previous: UsageCache = new Map();
+
+  function denyAccess() {
+    previous.clear();
+    results.replaceChildren();
+    status.setAttribute('data-error', '');
+    status.textContent = 'Only administrators can view usage';
+  }
 
   async function refresh() {
     if (button.hasAttribute('aria-disabled')) return;
@@ -201,16 +255,16 @@ function mountUsage() {
     status.textContent = results.childElementCount ? 'Refreshing usage…' : 'Loading usage…';
     try {
       const response = await request('/api/usage');
-      if (response.status === 401 || response.status === 403) {
-        results.replaceChildren();
-        status.setAttribute('data-error', '');
-        status.textContent = 'Only administrators can view usage';
-        return;
-      }
+      if (response.status === 401 || response.status === 403) return denyAccess();
       if (!response.ok) throw new Error();
       const { agents }: { agents: Agent[] } = await response.json();
       agents.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-      status.textContent = render(results, await Promise.all(agents.map(loadAgent)));
+      const challenge = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+      const batch = await Promise.all(agents.map(agent => loadAgent(agent, challenge)));
+      if (batch.some(result => 'error' in result && result.accessRevoked)) return denyAccess();
+      const scrollTop = scroller.scrollTop;
+      status.textContent = render(results, batch, previous);
+      if (!section.hidden) scroller.scrollTop = scrollTop;
     } catch {
       status.setAttribute('data-error', '');
       status.textContent = results.childElementCount ? 'Could not refresh usage. Showing previous results' : 'Could not load usage';

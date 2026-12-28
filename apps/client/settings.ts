@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BackupMetadata } from './backups.ts';
 import type { AgentGroup, AgentLayout, Settings, ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
+import type { HostPlatform, VmSize } from '../../packages/protocol/provisioning.ts';
 
 const system = readFileSync(new URL('../../packages/protocol/system.md', import.meta.url), 'utf8').trim();
 let database: DatabaseSync | undefined;
@@ -78,8 +79,7 @@ function choice(value: unknown, catalog: ModelCatalog, parent?: ModelChoice): Mo
   const inherit = parent && modelId === '' && provider === '';
   const selected = inherit ? parent : { provider, modelId };
   const model = catalog.models.find(entry => entry.id === selected.modelId && entry.provider === selected.provider);
-  const level = thinking === '' && parent ? parent.thinking : thinking;
-  if (!model || (level !== '' && !model.levels.includes(level))) throw new Error('Unsupported model or thinking level');
+  if (!model || (thinking !== '' && !model.levels.includes(thinking))) throw new Error('Unsupported model or thinking level');
   return { provider, modelId, thinking };
 }
 
@@ -111,10 +111,10 @@ function store() {
     db.exec(`
       CREATE TABLE IF NOT EXISTS machines (
         id TEXT PRIMARY KEY, host TEXT NOT NULL, cpus INTEGER NOT NULL, memory REAL NOT NULL, disk REAL NOT NULL,
-        retired INTEGER NOT NULL DEFAULT 0
+        retired INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'lima'
       );
       CREATE TABLE IF NOT EXISTS provisioning (
-        host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, source TEXT, group_id TEXT
+        host TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, source TEXT, group_id TEXT, storage TEXT
       );
       CREATE TABLE IF NOT EXISTS backup_schedules (
         id TEXT PRIMARY KEY, config TEXT NOT NULL, rolling TEXT NOT NULL, due INTEGER,
@@ -132,7 +132,13 @@ function store() {
       );
       INSERT INTO global_settings VALUES (1, '') ON CONFLICT(id) DO NOTHING;
     `);
+    if (!db.prepare('PRAGMA table_info(machines)').all().some(row => row.name === 'kind')) {
+      db.exec("ALTER TABLE machines ADD COLUMN kind TEXT NOT NULL DEFAULT 'lima'");
+    }
     const jobColumns = db.prepare('PRAGMA table_info(provisioning)').all();
+    if (!jobColumns.some(row => row.name === 'storage')) {
+      db.exec('ALTER TABLE provisioning ADD COLUMN storage TEXT');
+    }
     if (!jobColumns.some(row => row.name === 'source')) {
       db.exec('ALTER TABLE provisioning ADD COLUMN source TEXT');
     }
@@ -253,17 +259,21 @@ export function saveAgentLayout(body: Record<string, unknown>) {
   return next;
 }
 
-type Machine = { id: string; host: string; cpus: number; memory: number; disk: number; retired: number };
+type Machine = VmSize & { id: string; host: string; retired: number; kind: HostPlatform['kind'] };
 
 export function machineRecord(id: string) {
   return store().prepare('SELECT * FROM machines WHERE id = ?').get(id) as Machine | undefined;
 }
 
-export function rememberMachine(host: string, vm: Omit<Machine, 'host' | 'retired'>) {
-  store().prepare(`INSERT INTO machines (id, host, cpus, memory, disk) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET cpus = excluded.cpus, memory = excluded.memory, disk = excluded.disk
-    WHERE host = excluded.host AND retired = 0 AND (cpus <> excluded.cpus OR memory <> excluded.memory OR disk <> excluded.disk)`)
-    .run(vm.id, host, vm.cpus, vm.memory, vm.disk);
+export function rememberMachine(host: string, vm: VmSize & { id: string }, kind: Machine['kind'] = 'lima') {
+  store().prepare(`INSERT INTO machines (id, host, cpus, memory, disk, kind) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET cpus = excluded.cpus, memory = excluded.memory, disk = excluded.disk, kind = excluded.kind
+    WHERE host = excluded.host AND retired = 0 AND (cpus <> excluded.cpus OR memory <> excluded.memory OR disk <> excluded.disk OR kind <> excluded.kind)`)
+    .run(vm.id, host, vm.cpus, vm.memory, vm.disk, kind);
+}
+
+export function hasManagedProxmox() {
+  return Boolean(store().prepare(`SELECT 1 FROM machines JOIN agents USING (id) WHERE retired = 0 AND kind = 'proxmox' LIMIT 1`).get());
 }
 
 export function managedMachines() {
@@ -320,7 +330,7 @@ export function retireAgent(id: string) {
   catalogs.delete(id);
 }
 
-type ProvisionJob = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed'; source?: string | null; group_id?: string | null };
+type ProvisionJob = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed'; source?: string | null; group_id?: string | null; storage?: string | null };
 
 // Keep only the most recent request for each host across web service restarts.
 export function provisionJobs() {
@@ -328,9 +338,9 @@ export function provisionJobs() {
 }
 
 export function saveProvisionJob(job: ProvisionJob) {
-  store().prepare(`INSERT INTO provisioning (host, id, name, status, source, group_id) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(host) DO UPDATE SET id = excluded.id, name = excluded.name, status = excluded.status, source = excluded.source, group_id = excluded.group_id`)
-    .run(job.host, job.id, job.name, job.status, job.source ?? null, job.group_id ?? null);
+  store().prepare(`INSERT INTO provisioning (host, id, name, status, source, group_id, storage) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(host) DO UPDATE SET id = excluded.id, name = excluded.name, status = excluded.status, source = excluded.source, group_id = excluded.group_id, storage = excluded.storage`)
+    .run(job.host, job.id, job.name, job.status, job.source ?? null, job.group_id ?? null, job.storage ?? null);
 }
 
 export function registerAgent(id: string, job?: ProvisionJob): void {

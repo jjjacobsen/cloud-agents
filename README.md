@@ -31,7 +31,7 @@ Run from a trusted Linux checkout. For development, deploy the current commit:
 mise run update
 ```
 
-By default the web service is local. For remote installations, save SSH destinations in `~/.config/cloud-agents/deploy.json` on the operator machine, outside the checkout. Omit `web` for a local service. Map each registered host ID to its Lima owner's SSH destination. SSH must work without prompts
+By default the web service is local. For remote installations, save SSH destinations in `~/.config/cloud-agents/deploy.json` on the operator machine, outside the checkout. Omit `web` for a local service. Map each Lima host ID to its owner’s SSH destination. For AMD64 VMs, [register a Proxmox VE worker](docs/proxmox.md) per node and add it to `proxmoxHosts`. SSH must work without prompts
 
 ```json
 { "web": "web-server", "hosts": { "build-mac": "mac-worker" } }
@@ -45,7 +45,7 @@ Upgrade includes deployment. It also patches Ubuntu, enables unattended security
 
 Deployment pauses scheduled backups. If a forced shutdown leaves a `deploying` directory, first confirm that no deployment is running. Then run `rmdir ~/.local/state/cloud-agents-client/deploying` on the web host as the service user
 
-In **Settings → Backups**, make or schedule an [installation backup](docs/installation-backups.md) of the web service and all managed VMs. This page also configures [destinations and encryption](docs/backup-storage.md). To schedule a [whole-VM backup](docs/arm64.md#back-up-and-restore), select the agent in **Settings → Agents**, then open **Backups**. A running VM stops during each backup and restarts afterward. Backups wait for idle time
+In **Settings → Backups**, make or schedule a [full backup](docs/installation-backups.md) of the client and all managed Lima VMs. If you manage Proxmox VMs, use [native backups](docs/proxmox.md#maintain-and-back-up) instead. This page also configures [destinations and encryption](docs/backup-storage.md). To schedule a [whole-VM backup](docs/arm64.md#back-up-and-restore), select the agent in **Settings → Agents**, then open **Backups**. A running VM stops during each backup and restarts afterward. Backups wait for idle time
 
 ## Connect a runner
 
@@ -100,7 +100,7 @@ Under **Settings → Agents → MCP**, enter a name, an HTTPS Streamable HTTP en
 
 Use **Edit** in the sidebar to organize agents. Administrators save groups, order and short names for the installation. For example, two groups can each have a **Dev** agent. The full name, such as **Atlas - Dev**, must have a unique chat URL. Moving or renaming an agent can change its URL. Collapsed groups stay local to each browser
 
-For one main chat turn, an administrator can open **+ → Target and handoff** and allow changes to that agent’s instructions and automations. This gives the agent permission to list, create, change or delete its automations and append or replace its instructions. Use only with trusted input. The permission cannot be combined with a handoff and expires on disconnect or after 24 hours
+Use **+ → Agent settings** to open the current agent’s settings. To request a change in chat, type the request and select **+ → Send with edit access** instead of Send. Only administrators can do this, for one main chat turn. This gives the agent permission to list, create, change or delete its automations and append or replace its instructions. Use only with trusted input. The permission cannot be combined with a handoff and expires on disconnect or after 24 hours
 
 Under **Models**, connect a provider with classifier support to show **Classifier**. Select a model and save to let the agent and its workers use structured judgments through Code Mode. Use provider credentials here, not shell environment variables. Classifier calls use the selected provider’s account
 
@@ -157,9 +157,11 @@ Each runner registers with a unique lowercase ID. The standalone default is `atl
 
 In **Settings → Agents → Models → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
 
-Administrators can open **Settings → Usage** for Codex and OpenCode Go limits and OpenRouter key spending. Each runner queries its providers on demand. Only matching, verified Codex accounts share a row. Other rows are per agent, not totals. OpenRouter key limits are not account balances
+Administrators can open **Settings → Usage** for Codex and OpenCode Go limits and for OpenRouter account and Vercel AI Gateway team balances. Runners query providers on demand. Matching Codex accounts or identical keys for the same provider share one row. Different keys can draw from the same balance. If the key cannot read credits, the balance is unavailable
 
-**Refresh models** checks all connected providers on this agent without signing in again. The runner also checks on startup and after sign-in. It supplements built-in models with compatible entries from OpenCode Go, OpenRouter and Pi’s online catalogs. Native provider discovery takes precedence. The last successful additions stay available offline
+For vLLM or another [OpenAI-compatible endpoint](docs/local-models.md), configure the connection in the agent’s **Models** settings
+
+**Refresh models** checks connected hosted providers on this agent without signing in again. The runner also checks on startup and after sign-in. It supplements built-in models with compatible entries from OpenCode Go, OpenRouter and Pi’s online catalogs. Native provider discovery takes precedence. The last successful additions stay available offline
 
 Select the orchestrator and subagent providers, models and Thinking levels, then save. Subagents can inherit the model and Thinking independently. **Provider default** sends no explicit Thinking level. VM agents need a saved model before you can send a message. Subsequent changes apply on the next turn
 

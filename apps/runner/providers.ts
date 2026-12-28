@@ -51,7 +51,7 @@ async function writeAuth(auth: Record<string, Credential>) {
 }
 
 export class AgentCredentials implements CredentialStore {
-  private pending = Promise.resolve();
+  private static pending = Promise.resolve();
 
   async read(provider: string, options?: AuthOperationOptions) {
     options?.signal?.throwIfAborted();
@@ -65,13 +65,13 @@ export class AgentCredentials implements CredentialStore {
 
   // All providers share one file. Serialize login and refresh through the same store.
   private mutate<T>(update: (auth: Record<string, Credential>) => Promise<T>, options?: AuthOperationOptions) {
-    const task = this.pending.then(async () => {
+    const task = AgentCredentials.pending.then(async () => {
       options?.signal?.throwIfAborted();
       const auth = await readAuth();
       options?.signal?.throwIfAborted();
       return update(auth);
     });
-    this.pending = task.then(() => {}, () => {});
+    AgentCredentials.pending = task.then(() => {}, () => {});
     return task;
   }
 

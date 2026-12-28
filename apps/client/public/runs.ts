@@ -86,7 +86,7 @@ export function renderRun(group: Element, run?: RunStats): void {
   receipt.setAttribute('title', `${number(run.input)} input · ${number(run.output)} output · ${number(run.cacheWrite)} cache writes · ${number(run.cacheRead)} cache reads`);
 }
 
-export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOptions, recipient?: string, admin?: boolean) => void, recipients: () => { id: string; name: string }[], canUseAdmin: () => boolean) {
+export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOptions, recipient?: string) => void, recipients: () => { id: string; name: string }[]) {
   const box = prompt.parentElement!;
   const toggle = document.createElement('button');
   toggle.type = 'button';
@@ -107,7 +107,6 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
     <h2 id="run-dialog-title">Next message</h2>
     <form novalidate>
       <div class="run-dialog-fields"></div>
-      <label class="run-admin" hidden><input type="checkbox"> Allow this turn to change agent instructions and automations</label>
       <p class="error" role="alert"></p>
       <div class="run-actions">
         <button type="button" class="secondary">Cancel</button>
@@ -117,20 +116,18 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
   document.body.append(dialog);
   const fields = dialog.querySelector<HTMLElement>('.run-dialog-fields')!;
   const error = dialog.querySelector('.error')!;
-  const adminInput = dialog.querySelector<HTMLInputElement>('.run-admin input')!;
   let read: () => RunOptions | undefined;
   let options: RunOptions | undefined;
 
   let recipient: string | undefined;
   let picker: HTMLSelectElement | undefined;
-  let admin = false;
   function refreshNames() {
     const choices = recipients();
     const target = options?.minutes !== undefined ? `${number(options.minutes)} min` : options?.tokens !== undefined ? `${number(options.tokens)} tokens` : options?.finalPrompt ? 'Final prompt' : '';
     const name = choices.find(agent => agent.id === recipient)?.name;
-    badge.textContent = recipient ? 'Hand off to ' + (name ?? 'unavailable agent') : admin ? 'Admin tools allowed' : '';
+    badge.textContent = recipient ? 'Hand off to ' + (name ?? 'unavailable agent') : '';
     const label = [target, badge.textContent].filter(Boolean).join(' · ') || 'Options for next message';
-    toggle.toggleAttribute('data-configured', Boolean(target || recipient || admin));
+    toggle.toggleAttribute('data-configured', Boolean(target || recipient));
     toggle.title = label;
     toggle.setAttribute('aria-label', label);
     if (dialog.open && picker) {
@@ -142,8 +139,7 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
     }
   }
 
-  function restore(next?: RunOptions, to?: string, optedIn = false) {
-    admin = optedIn && canUseAdmin() && !to;
+  function restore(next?: RunOptions, to?: string) {
     recipient = to;
     options = next;
     if (dialog.open) dialog.close();
@@ -159,9 +155,6 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
     enhanceSelect(fields.querySelector('select')!);
     const choices = recipients();
     picker = undefined;
-    adminInput.closest('label')!.hidden = !canUseAdmin();
-    adminInput.checked = admin;
-    adminInput.disabled = Boolean(recipient);
     if (choices.length || recipient) {
       const section = document.createElement('div');
       section.className = 'run-fields';
@@ -173,8 +166,6 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
       note.hidden = !picker.value;
       picker.addEventListener('change', () => {
         note.hidden = !picker!.value;
-        adminInput.disabled = Boolean(picker!.value);
-        if (adminInput.disabled) adminInput.checked = false;
       });
       fields.append(section);
       enhanceSelect(picker);
@@ -191,8 +182,8 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
       error.textContent = (invalid as Error).message;
       return;
     }
-    restore(next, picker?.value || undefined, adminInput.checked);
-    changed(next, recipient, admin);
+    restore(next, picker?.value || undefined);
+    changed(next, recipient);
   });
 
   return { refreshNames, reset: () => restore(), restore };

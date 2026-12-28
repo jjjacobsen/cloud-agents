@@ -49,7 +49,7 @@
 :is(.machine-delete, .backup-delete).secondary:not(:disabled) { color: var(--error); }
 :is(.machine-delete, .backup-delete).secondary:is(:hover, :focus-visible):not(:disabled) { background: var(--error-wash); }
 #machine dialog strong { overflow-wrap: anywhere; }
-#hosts, #hosts .settings-card { display: grid; gap: 12px; }
+#hosts, #hosts .settings-card, #hosts [data-host-setup] { display: grid; gap: 12px; }
 #hosts .select-field { max-width: 24rem; }
 #hosts .settings-card > button { justify-self: start; }
 #hosts h4, #hosts pre, .provisioning-hosts { margin: 0; }
@@ -58,6 +58,8 @@
 .provisioning-hosts { padding-inline-start: 20px; }
 .provisioning-hosts li + li { margin-top: 6px; }
 #backups { display: grid; gap: 12px; }
+.full-backup { display: grid; gap: 8px; }
+.backup-recovery .key-value code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .backup-storage, .backup-destinations, .backup-add { display: grid; gap: 6px; }
 .backup-add button { justify-self: start; }
 .backup-destinations label.choice { display: flex; }

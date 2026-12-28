@@ -13,7 +13,7 @@ const RunConfig = defineDoc<{ first?: EntryId; config?: RunnerConfig }>({
   checkpointWhen: () => true,
 });
 
-export function makeRunConfig(initialConfig: RunnerConfig, selectModel: (choice?: ModelChoice) => AgentChange) {
+export function makeRunConfig(initialConfig: RunnerConfig, selectModel: (choice?: ModelChoice, inheritThinking?: string) => AgentChange) {
   function resolve(config: RunnerConfig) {
     const orchestrator = selectModel(config.orchestrator);
     const worker = config.worker;
@@ -22,8 +22,8 @@ export function makeRunConfig(initialConfig: RunnerConfig, selectModel: (choice?
       worker: worker && selectModel({
         provider: worker.modelId ? worker.provider : orchestrator.model!.provider,
         modelId: worker.modelId || orchestrator.model!.modelId,
-        thinking: worker.thinking || config.orchestrator?.thinking || '',
-      }),
+        thinking: worker.thinking,
+      }, orchestrator.thinkingLevel ?? ''),
     };
   }
 

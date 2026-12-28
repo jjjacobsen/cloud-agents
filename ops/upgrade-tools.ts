@@ -63,14 +63,16 @@ function checksum(path: string, pattern: RegExp, digest: string | undefined) {
   field(path, pattern, digest);
 }
 
-async function release(repo: string, armAsset: (v: string) => string) {
+async function release(repo: string, guestAssets: (v: string) => string[]) {
   const { tag_name, assets, prerelease, draft } = await github(`repos/${repo}/releases/latest`);
   const v = tag_name.replace(/^v/, '');
   if (draft || prerelease || !version.test(v)) throw new Error(`${repo}: expected a stable release, got ${tag_name}`);
-  const name = armAsset(v);
-  const asset = assets.find((asset: { name: string }) => asset.name === name);
-  if (!asset) throw new Error(`${repo} ${tag_name}: missing ${name}`);
-  return { v, digest: asset.digest?.match(/^sha256:([a-f0-9]{64})$/)?.[1] };
+  const digests = guestAssets(v).map(name => {
+    const asset = assets.find((asset: { name: string }) => asset.name === name);
+    if (!asset) throw new Error(`${repo} ${tag_name}: missing ${name}`);
+    return asset.digest?.match(/^sha256:([a-f0-9]{64})$/)?.[1];
+  });
+  return { v, digests };
 }
 
 async function updateNode() {
@@ -84,73 +86,78 @@ async function updateNode() {
 }
 
 async function updateMise() {
-  const { v, digest } = await release('jdx/mise', v => `mise-v${v}-linux-arm64.tar.gz`);
+  const { v, digests: [arm64, x64] } = await release('jdx/mise', v => [
+    `mise-v${v}-linux-arm64.tar.gz`, `mise-v${v}-linux-x64.tar.gz`,
+  ]);
   const pattern = /(\bmise_version=)(\d+\.\d+\.\d+)(?= )/g;
   const current = field(runtime, pattern);
   if (pin('mise', runtime, pattern, v) !== current) {
-    checksum(runtime, /^( +echo ')([a-f0-9]{64})(?=  mise\.tar\.gz')/gm, digest);
+    checksum(runtime, /^(mise_sha_arm64=)([a-f0-9]{64})$/gm, arm64);
+    checksum(runtime, /^(mise_sha_x64=)([a-f0-9]{64})$/gm, x64);
   }
 }
 
 async function updateNpm(name: string, spec: string, native?: string) {
   const pkg = await json(`https://registry.npmjs.org/${name}/latest`);
-  for (const [values, target] of [[pkg.os, 'linux'], [pkg.cpu, 'arm64'], [pkg.libc, 'glibc']]) {
-    const allowed = values?.filter((v: string) => !v.startsWith('!'));
-    if (values?.includes(`!${target}`) || (allowed?.length && !allowed.includes(target))) {
-      throw new Error(`${name} ${pkg.version}: not available for Linux ARM64 with glibc`);
+  for (const arch of ['arm64', 'x64']) {
+    for (const [values, target] of [[pkg.os, 'linux'], [pkg.cpu, arch], [pkg.libc, 'glibc']]) {
+      const allowed = values?.filter((v: string) => !v.startsWith('!'));
+      if (values?.includes(`!${target}`) || (allowed?.length && !allowed.includes(target))) {
+        throw new Error(`${name} ${pkg.version}: not available for Linux ${arch} with glibc`);
+      }
+    }
+    if (native && !pkg.optionalDependencies?.[`${native}-${arch}`]) {
+      throw new Error(`${name} ${pkg.version}: missing ${native}-${arch}`);
     }
   }
-  if (native && !pkg.optionalDependencies?.[native]) throw new Error(`${name} ${pkg.version}: missing ${native}`);
   pin(name, tools, toolPin(spec), pkg.version);
 }
 
 async function updateGcloud() {
   const { version: v } = await json('https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json');
-  const url = /^(gcloud_url=https:\/\/dl\.google\.com\/dl\/cloudsdk\/channels\/rapid\/downloads\/google-cloud-cli-)(\d+\.\d+\.\d+)(?=-linux-arm\.tar\.gz$)/gm;
-  const tool = toolPin('http:gcloud[url=$gcloud_url,checksum=sha256:$gcloud_sha,bin_path=google-cloud-sdk/bin]');
-  const current = field(tools, url);
-  if (current !== field(tools, tool)) throw new Error('gcloud URL and tool pins differ');
-  const next = pin('gcloud', tools, tool, v);
-  if (next === current) return;
+  const pattern = /^(gcloud_version=)(\d+\.\d+\.\d+)$/gm;
+  const current = field(tools, pattern);
+  if (pin('gcloud', tools, pattern, v) === current) return;
 
   // Google's published SHA-256 is for the unversioned archive, which has different gzip bytes.
   const { content } = await github('repos/Homebrew/homebrew-cask/contents/Casks/g/gcloud-cli.rb');
   const cask = Buffer.from(content, 'base64').toString('utf8');
-  if (cask.match(/^  version "([^"]+)"/m)?.[1] !== v) throw new Error(`gcloud ${v}: versioned ARM64 checksum not yet available in Homebrew`);
-  const digest = cask.match(/^\s+arm64_linux: +"([a-f0-9]{64})"/m)?.[1];
-  checksum(tools, /^(gcloud_sha=)([a-f0-9]{64})$/gm, digest);
-  field(tools, url, next);
+  if (cask.match(/^  version "([^"]+)"/m)?.[1] !== v) throw new Error(`gcloud ${v}: versioned checksums not yet available in Homebrew`);
+  checksum(tools, /^(gcloud_sha_arm64=)([a-f0-9]{64})$/gm, cask.match(/^\s+arm64_linux: +"([a-f0-9]{64})"/m)?.[1]);
+  checksum(tools, /^(gcloud_sha_x64=)([a-f0-9]{64})$/gm, cask.match(/^\s+x86_64_linux: +"([a-f0-9]{64})"/m)?.[1]);
 }
 
 async function updateFfmpeg() {
   // mise ls-remote for Conda uses the operator's native platform, not the guest's.
   const { files }: { files: { version: string; attrs: { subdir: string }; labels: string[] }[] } =
     await json('https://api.anaconda.org/package/conda-forge/ffmpeg');
-  const versions = files.filter(f => f.attrs.subdir === 'linux-aarch64' && f.labels.includes('main') && version.test(f.version))
-    .map(f => f.version).sort((a, b) => compare(b, a));
+  const versionsFor = (subdir: string) => new Set(files.filter(f =>
+    f.attrs.subdir === subdir && f.labels.includes('main') && version.test(f.version)).map(f => f.version));
+  const x64 = versionsFor('linux-64');
+  const versions = [...versionsFor('linux-aarch64')].filter(v => x64.has(v)).sort((a, b) => compare(b, a));
   pin('ffmpeg', tools, toolPin('conda:ffmpeg'), versions[0]);
 }
 
 await Promise.all([
   updateNode(), updateMise(), updateGcloud(), updateFfmpeg(),
   updateNpm('cf', 'npm:cf'),
-  updateNpm('vercel', 'npm:vercel', '@vercel/vc-native-linux-arm64'),
-  updateNpm('clerk', 'npm:clerk', '@clerk/cli-linux-arm64'),
+  updateNpm('vercel', 'npm:vercel', '@vercel/vc-native-linux'),
+  updateNpm('clerk', 'npm:clerk', '@clerk/cli-linux'),
   updateNpm('obsidian-headless', 'npm:obsidian-headless[allow_builds=better-sqlite3]'),
-  release('cli/cli', v => `gh_${v}_linux_arm64.tar.gz`)
+  release('cli/cli', v => [`gh_${v}_linux_arm64.tar.gz`, `gh_${v}_linux_amd64.tar.gz`])
     .then(({ v }) => pin('gh', gh, /^(tool=gh@)(\d+\.\d+\.\d+)$/gm, v)),
-  release('vercel-labs/agent-browser', () => 'agent-browser-linux-arm64')
+  release('vercel-labs/agent-browser', () => ['agent-browser-linux-arm64', 'agent-browser-linux-musl-x64'])
     .then(({ v }) => pin('agent-browser', browser, /^(tool=aqua:vercel-labs\/agent-browser@)(\d+\.\d+\.\d+)$/gm, v)),
-  release('supabase/cli', () => 'supabase_linux_arm64.tar.gz')
+  release('supabase/cli', () => ['supabase_linux_arm64.tar.gz', 'supabase_linux_amd64.tar.gz'])
     .then(({ v }) => pin('supabase', tools, toolPin('supabase'), v)),
-  release('googleworkspace/cli', () => 'google-workspace-cli-aarch64-unknown-linux-gnu.tar.gz')
-    .then(({ v }) => pin('gws', tools, toolPin('github:googleworkspace/cli[asset_pattern=google-workspace-cli-aarch64-unknown-linux-gnu.tar.gz]'), v)),
-  release('resend/resend-cli', () => 'resend-linux-arm64.tar.gz')
-    .then(({ v }) => pin('resend', tools, toolPin('github:resend/resend-cli[asset_pattern=resend-linux-arm64.tar.gz]'), v)),
-  release('tursodatabase/turso-cli', () => 'turso-cli_Linux_arm64.tar.gz')
+  release('googleworkspace/cli', () => ['aarch64', 'x86_64'].map(arch => `google-workspace-cli-${arch}-unknown-linux-gnu.tar.gz`))
+    .then(({ v }) => pin('gws', tools, toolPin('github:googleworkspace/cli[asset_pattern=google-workspace-cli-$gws_arch-unknown-linux-gnu.tar.gz]'), v)),
+  release('resend/resend-cli', () => ['resend-linux-arm64.tar.gz', 'resend-linux-x64.tar.gz'])
+    .then(({ v }) => pin('resend', tools, toolPin('github:resend/resend-cli[asset_pattern=resend-linux-$linux_arch.tar.gz]'), v)),
+  release('tursodatabase/turso-cli', () => ['turso-cli_Linux_arm64.tar.gz', 'turso-cli_Linux_x86_64.tar.gz'])
     .then(({ v }) => pin('turso', tools, toolPin('turso'), v)),
-  release('yt-dlp/yt-dlp', () => 'yt-dlp_linux_aarch64')
-    .then(({ v }) => pin('yt-dlp', tools, toolPin('github:yt-dlp/yt-dlp[asset_pattern=yt-dlp_linux_aarch64,bin=yt-dlp]'), v)),
+  release('yt-dlp/yt-dlp', () => ['yt-dlp_linux_aarch64', 'yt-dlp_linux'])
+    .then(({ v }) => pin('yt-dlp', tools, toolPin('github:yt-dlp/yt-dlp[asset_pattern=$yt_dlp_asset,bin=yt-dlp]'), v)),
 ]);
 
 for (const [path, text] of files) {

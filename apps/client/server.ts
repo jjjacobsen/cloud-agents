@@ -12,9 +12,9 @@ import { startInstallationBackup, startManualInstallationBackups } from './insta
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { openViewer, revokeViewers, viewerResponse } from './viewers.ts';
-import { androidHost, installationVmPlan, registerHost, machine, managing, scheduleBackup } from './provisioning.ts';
+import { androidHost, installationVmPlan, registerHost, machine, managing, scheduleBackup, vmBackupBlock } from './provisioning.ts';
 import { agentLayout, machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob, updateAgentInstructions } from './settings.ts';
-import type { UsageResult } from '../../packages/protocol/usage.ts';
+import type { UsageRequest, UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
 import type { Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
@@ -30,6 +30,7 @@ function asset(name: string) {
 
 const icon = readFileSync(new URL('./public/icon.png', import.meta.url));
 const files = new Map([
+  ['/packages/protocol/index.ts', ['text/javascript', stripTypeScriptTypes(readFileSync(new URL('../../packages/protocol/index.ts', import.meta.url), 'utf8'))]],
   ['/manifest.webmanifest', ['application/manifest+json', asset('manifest.webmanifest')]],
   ['/sw.js', ['text/javascript', asset('sw.js')]],
   ['/notifications.ts', ['text/javascript', stripTypeScriptTypes(asset('notifications.ts'))]],
@@ -139,9 +140,22 @@ function authorize(peer: WebSocket, runner: WebSocket | undefined) {
       runner.send(JSON.stringify({ type: 'authReply', id, promptId: request.promptId, answer: request.answer }));
       return;
     }
-    if (request?.method !== 'refresh' && (!request || typeof request.provider !== 'string' ||
-        !['api_key', 'oauth'].includes(request.method) ||
-        (request.method === 'api_key' && typeof request.key !== 'string'))) return peer.close(1008);
+    switch (request?.method) {
+      case 'refresh':
+      case 'local-remove':
+        break;
+      case 'local-save':
+        if (typeof request.baseUrl !== 'string' || (request.modelId !== undefined && typeof request.modelId !== 'string') ||
+            (request.key != null && typeof request.key !== 'string') ||
+            (request.contextWindow !== undefined && typeof request.contextWindow !== 'number')) return peer.close(1008);
+        break;
+      case 'oauth':
+      case 'api_key':
+        if (typeof request.provider !== 'string' || (request.method === 'api_key' && typeof request.key !== 'string')) return peer.close(1008);
+        break;
+      default:
+        return peer.close(1008);
+    }
     started = true;
     runner.send(JSON.stringify({ type: 'authorize', id, request }));
   });
@@ -264,7 +278,7 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-type Request = { type: 'usage' } | { type: 'history'; before: number; tools?: number; thread?: string }
+type Request = UsageRequest | { type: 'history'; before: number; tools?: number; thread?: string }
   | { type: 'threads'; automation: string } | { type: 'mcp'; request: McpRequest } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
 type Result = UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
 const requests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: Result) => void }>();
@@ -295,7 +309,7 @@ function removeMachine(id: string) {
   publishAgents();
 }
 
-function requestRunner(agent: string, payload: { type: 'usage' }): Promise<UsageResult | { error: string }>;
+function requestRunner(agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'threads' }>): Promise<{ threads: AutomationThread[] } | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'mcp' }>): Promise<McpResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'history' }>): Promise<HistoryPage | { error: string }>;
@@ -320,7 +334,7 @@ function requestRunner(agent: string, payload: Request): Promise<Result> {
       // A write may still be running after the browser request times out.
       if (write) resolve(error);
       else finish(error);
-    }, 80_000);
+    }, payload.type === 'usage' ? 13_000 : 80_000);
     requests.set(id, { runner, write, finish });
     runner.send(JSON.stringify({ ...payload, id }));
   });
@@ -408,6 +422,12 @@ function prepareInstallationBackup() {
 startManualInstallationBackups(prepareInstallationBackup);
 startBackupSchedules((id, rolling, begin, done) => {
   if (id === installationScheduleId) return startInstallationBackup(prepareInstallationBackup, rolling !== undefined, begin, done);
+  const blocked = vmBackupBlock(id);
+  if (blocked) {
+    begin();
+    done(blocked);
+    return true;
+  }
   const entry = agents.get(id);
   if (!entry || !runnerBackupIdle(entry) || [...viewerPeers.values()].includes(id) || (entry.info.status !== 'offline' && backupWorkPending(id))) return false;
   return scheduleBackup(entry.info, rolling, begin, done);
@@ -440,6 +460,7 @@ for (const port of [4310, 4312]) {
         const record = machineRecord(id);
         if (!record || record.retired || managing(id)) return peer.close(4003, 'VM unavailable');
         const browserView = route === 'viewer/browser';
+        if (!browserView && record.kind === 'proxmox') return peer.close(4004, 'Android devices require a Lima host');
         const source = browserView ? agents.get(id)?.runner : androidHost(id);
         if (source?.readyState !== WebSocket.OPEN) return peer.close(4004, browserView ? 'Agent offline' : 'Android unavailable');
         viewerPeers.set(peer, id);
@@ -497,9 +518,6 @@ for (const port of [4310, 4312]) {
           } catch (error) {
             return peer.send(JSON.stringify({ type: 'error', id: request.id, message: (error as Error).message }));
           }
-          if (request.adminTools === true && (thread || request.recipient !== undefined || !lookupDevice(device.id)?.admin)) {
-            return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Admin tools require an admin turn in main chat without a handoff' }));
-          }
           let handoff;
           if (request.recipient !== undefined) {
             const recipient = agents.get(request.recipient);
@@ -510,6 +528,9 @@ for (const port of [4310, 4312]) {
           }
           let adminGrant;
           if (request.adminTools === true) {
+            if (thread || handoff || !lookupDevice(device.id)?.admin) {
+              return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Agent changes require an administrator in main chat without a handoff' }));
+            }
             const now = Date.now();
             for (const [runId, turn] of entry.adminTurns) if (turn.expires <= now) entry.adminTurns.delete(runId);
             const previous = entry.adminTurns.get(request.id);

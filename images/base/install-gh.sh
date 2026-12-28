@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run via sudo in an ARM64 guest with mise installed
+# Run via sudo in an Ubuntu 24.04 guest with mise installed
 set -euo pipefail
 
 cd /

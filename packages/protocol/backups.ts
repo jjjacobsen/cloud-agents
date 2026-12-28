@@ -11,6 +11,7 @@ export type BackupSchedule = {
 
 export type BackupScheduleStatus = {
   schedule: BackupSchedule | null;
+  blocked?: string;
   next?: number;
   last?: number;
   error?: string;

@@ -3,14 +3,9 @@ import { WebSocket } from 'ws';
 import { viewerResponse } from './viewers.ts';
 import { maintenanceLimit } from '../../packages/protocol/revision.ts';
 import type { Agent } from '../../packages/protocol/index.ts';
+import type { CreateVm, HostCapacity as Capacity, HostInventory as Inventory, HostPlatform, Vm, VmSize as Size } from '../../packages/protocol/provisioning.ts';
 import { finishTransfer, listBackups, prepareBackup, prepareInstallationVmBackup, prepareRestore, readBackup, type BackupMetadata } from './backups.ts';
-import { agentNameConflict, backupMetadata, managedMachines, machineRecord, newAgentName, provisionJobs, rememberMachine, reserveRestoreName, restoreAgent, retireAgent, saveProvisionJob, settings } from './settings.ts';
-
-type Size = { cpus: number; memory: number; disk: number };
-type Vm = Size & { revision: string; id: string; arch: string; status: 'running' | 'stopped' | 'unknown' };
-type Capacity = Size & { availableMemory: number; availableDisk: number };
-type Android = { name: string; serial: string; assigned?: string; ready: boolean };
-type Inventory = Capacity & { revision: string; vms: Vm[]; android?: Android };
+import { agentNameConflict, backupMetadata, hasManagedProxmox, managedMachines, machineRecord, newAgentName, provisionJobs, rememberMachine, reserveRestoreName, restoreAgent, retireAgent, saveProvisionJob, settings } from './settings.ts';
 export type Maintenance = 'update' | 'upgrade';
 type Operation = {
   id: string; requestId: string; action: string; done?: (error?: string, rebooted?: boolean) => void;
@@ -46,10 +41,11 @@ function live(host: Host | undefined) {
 }
 
 export function androidHost(agent: string) {
-  for (const [id, host] of hosts) {
-    const android = live(host)?.android;
-    if (android?.ready && android.assigned === agent && machineRecord(agent)?.host === id) return host.socket;
-  }
+  const record = machineRecord(agent);
+  if (!record || record.kind === 'proxmox') return;
+  const host = hosts.get(record.host);
+  const android = live(host)?.android;
+  if (android?.ready && android.assigned === agent) return host?.socket;
 }
 
 export function liveInventory(id: string) {
@@ -65,12 +61,36 @@ function hostCapacity({ cpus, memory, availableMemory, disk, availableDisk }: In
   return { cpus, memory, availableMemory, disk, availableDisk };
 }
 
+function hostPlatform(inventory: Inventory): HostPlatform {
+  return inventory.kind === 'proxmox'
+    ? { kind: 'proxmox', node: inventory.node, storages: inventory.storages }
+    : { kind: 'lima' };
+}
+
+function vmStorage(inventory: Inventory, id: unknown) {
+  return inventory.kind === 'proxmox' ? inventory.storages.find(store => store.id === id) : undefined;
+}
+
+const proxmoxBackup = 'Cloud Agents archives do not support this VM. Back up and restore it in Proxmox VE';
+
+export function vmBackupBlock(id: string) {
+  const record = machineRecord(id);
+  if (record && (record.kind === 'proxmox' || liveInventory(record.host)?.kind === 'proxmox')) return proxmoxBackup;
+}
+
+export function installationBackupBlock() {
+  if (hasManagedProxmox() || [...hosts.values()].some(host => host.inventory?.kind === 'proxmox' && host.inventory.vms.length) ||
+      provisionJobs().some(job => job.storage && job.status !== 'failed')) {
+    return 'Full backups cannot include Proxmox VMs. Back up those VMs in Proxmox VE and back up the client separately';
+  }
+}
+
 export function provisioning() {
   const available = [];
   for (const [id, host] of hosts) {
     const inventory = live(host);
     if (!inventory) continue;
-    available.push({ id, busy: busy(id), ...hostCapacity(inventory) });
+    available.push({ id, busy: busy(id), ...hostPlatform(inventory), ...hostCapacity(inventory) });
   }
   return { hosts: available, jobs: provisionJobs() };
 }
@@ -82,8 +102,10 @@ function size(value: unknown, min: number, max: number) {
   return value;
 }
 
-function sendCreate(socket: WebSocket, id: string, { cpus, memory, disk }: Size, source?: string | null) {
-  socket.send(JSON.stringify({ type: 'create', id, cpus, memory, disk, source: source ?? undefined }));
+function sendCreate(socket: WebSocket, id: string, { cpus, memory, disk }: Size, source?: string | null, storage?: string | null) {
+  const resources = { type: 'create' as const, id, cpus, memory, disk };
+  const request: CreateVm = storage ? { ...resources, storage } : { ...resources, source: source ?? undefined };
+  socket.send(JSON.stringify(request));
 }
 
 export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
@@ -92,15 +114,20 @@ export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
   const name = newAgentName(body.name, group);
   const entry = hosts.get(host);
   const capacity = live(entry);
+  const sourceRecord = typeof source === 'string' ? machineRecord(source) : undefined;
+  if (source !== undefined && (capacity?.kind === 'proxmox' || sourceRecord?.kind === 'proxmox')) {
+    throw new Error('Cloud Agents can duplicate only Lima VMs. Create a new agent on Proxmox instead');
+  }
   if (!entry || !capacity) throw new Error('Host offline');
+  const storage = vmStorage(capacity, body.storage);
+  if (capacity.kind === 'proxmox' && !storage) throw new Error('Choose an active Proxmox disk storage that supports VM images');
   if (busy(host)) throw new Error('Host busy');
   let sizes = body;
   if (source !== undefined) {
     if (typeof source !== 'string') throw new Error('Choose a source VM');
-    const record = machineRecord(source);
     const vm = capacity.vms.find(vm => vm.id === source);
     const current = lookup(source) as { runner: string } | undefined;
-    if (!record || record.retired || record.host !== host || !vm || !current) {
+    if (!sourceRecord || sourceRecord.retired || sourceRecord.host !== host || !vm || !current) {
       throw new Error('Choose a managed source VM on this host');
     }
     if (vm.status !== 'stopped' || current.runner !== 'offline') throw new Error('The source VM must be stopped');
@@ -112,11 +139,11 @@ export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
   const vm = {
     id, cpus: size(sizes.cpus, 1, Math.min(64, capacity.cpus)),
     memory: size(sizes.memory, 1, Math.min(512, capacity.availableMemory)),
-    disk: size(sizes.disk, 8, Math.min(4096, capacity.availableDisk)),
+    disk: size(sizes.disk, 8, Math.min(4096, storage?.availableDisk ?? capacity.availableDisk)),
   };
-  rememberMachine(host, vm);
-  saveProvisionJob({ id, host, name, status: 'creating', source, group_id: typeof group === 'string' && group ? group : null });
-  sendCreate(entry.socket, id, vm, source);
+  rememberMachine(host, vm, capacity.kind);
+  saveProvisionJob({ id, host, name, status: 'creating', source, storage: storage?.id, group_id: typeof group === 'string' && group ? group : null });
+  sendCreate(entry.socket, id, vm, source, storage?.id);
   return { id, name };
 }
 
@@ -196,7 +223,8 @@ function restoreInfo(data: BackupMetadata, lookup: Lookup) {
   const vm = inventory?.vms.find(vm => vm.id === id);
   const existing = Boolean(current || vm);
   let reason = '';
-  if (!inventory) reason = 'Original host offline';
+  if (record?.kind === 'proxmox' || inventory?.kind === 'proxmox') reason = proxmoxBackup;
+  else if (!inventory) reason = 'Original host offline';
   else if (record && record.host !== host) reason = 'Host does not match this agent';
   else if (busy(host) || managing(id)) reason = 'Host busy';
   else if (inventory.android?.assigned === id) reason = 'Detach the Android device first';
@@ -262,7 +290,8 @@ export function installationVmPlan(ready: (id: string, status: string) => boolea
 export async function captureInstallationVm(vm: InstallationVm, destination: string) {
   const { id, host: owner, status } = vm;
   const host = hosts.get(owner);
-  if (!host || live(host)?.vms.find(vm => vm.id === id)?.status !== status) {
+  const inventory = live(host);
+  if (!host || inventory?.kind === 'proxmox' || inventory?.vms.find(vm => vm.id === id)?.status !== status) {
     throw new Error('A host or VM changed state during the backup');
   }
   const requestId = randomUUID();
@@ -303,16 +332,26 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
   const vm = inventory?.vms.find(vm => vm.id === id);
   const status = !record ? 'unmanaged' : !inventory ? 'host-offline' : vm?.status ?? 'unknown';
   const action = host?.operations.get(id)?.action;
+  const kind = inventory?.kind ?? record?.kind;
+  const disk = inventory?.kind === 'proxmox' ? vmStorage(inventory, vm?.storage) : inventory;
+  const availableDisk = disk?.availableDisk ?? 0;
+  const backupBlock = kind === 'proxmox' ? proxmoxBackup : undefined;
   if (!command) return {
-    host: owner, name, status, arch: vm?.arch, runner: working ? 'running' : agent.status,
+    host: owner, name, status, kind, node: inventory?.kind === 'proxmox' ? inventory.node : undefined,
+    arch: vm?.arch, storage: vm?.storage, runner: working ? 'running' : agent.status,
     cpus: record?.cpus ?? 0, memory: record?.memory ?? 0, disk: record?.disk ?? 0,
-    capacity: inventory && hostCapacity(inventory), android: inventory?.android, busy: busy(owner), action, error: errors.get(id),
+    capacity: inventory && { ...hostCapacity(inventory), disk: disk?.disk ?? 0, availableDisk },
+    android: inventory?.android, busy: busy(owner), action, error: errors.get(id), backupBlock,
     backupComplete: progress.get(id)?.action === 'backup' && progress.get(id)?.done,
   };
+  const operation = command.action;
+  if (operation === 'backup' && backupBlock) throw new Error(backupBlock);
+  if (kind === 'proxmox' && (operation === 'attach-android' || operation === 'detach-android')) {
+    throw new Error('Android devices require a Lima host. Use a Lima agent to access Android');
+  }
   if (!host || !inventory || !vm) throw new Error('No connected host manages this VM');
   if (busy(owner)) throw new Error('Host busy');
   if (working || agent.status === 'running') throw new Error('Wait for the agent to finish');
-  const operation = command.action;
   const android = inventory.android;
   if (operation === 'attach-android' || operation === 'detach-android') {
     if (!android) throw new Error('This host has no Android device');
@@ -335,9 +374,12 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
     if (status !== 'stopped' || agent.status !== 'offline') throw new Error('The VM must be stopped');
     const cpus = size(command.cpus, 1, Math.min(64, Math.max(vm.cpus, inventory.cpus)));
     const memory = size(command.memory, 1, Math.min(512, Math.max(vm.memory, inventory.availableMemory)));
-    const disk = size(command.disk, 8, Math.min(4096, vm.disk + inventory.availableDisk));
-    if (disk < vm.disk) throw new Error('The disk cannot be reduced');
-    run(host, id, operation, { resources: { cpus, memory, disk } });
+    if (inventory.kind === 'proxmox' && !disk && typeof command.disk === 'number' && command.disk > vm.disk) {
+      throw new Error('Disk growth requires an active Proxmox VM image storage');
+    }
+    const diskSize = size(command.disk, 8, Math.min(4096, vm.disk + availableDisk));
+    if (diskSize < vm.disk) throw new Error('The disk cannot be reduced');
+    run(host, id, operation, { resources: { cpus, memory, disk: diskSize } });
     return { ok: true };
   }
   if (operation !== 'start' && operation !== 'restart' && operation !== 'stop' && operation !== 'delete') throw new Error('Invalid VM action');
@@ -357,12 +399,6 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
   if (hosts.has(id)) return socket.close(4003);
   const host: Host = { id, socket, updated: 0, operations: new Map() };
   hosts.set(id, host);
-  const pending = provisionJobs().find(job => job.host === id && job.status === 'creating');
-  if (pending) {
-    const record = machineRecord(pending.id);
-    if (record) sendCreate(socket, pending.id, record, pending.source);
-    else saveProvisionJob({ ...pending, status: 'failed' });
-  }
   socket.on('close', () => {
     for (const operation of host.operations.values()) {
       void complete(host, operation, 'Host disconnected. Check the VM state before retrying');
@@ -378,12 +414,27 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
       if (!Array.isArray(message.vms) || ![message.cpus, message.memory, message.disk, message.availableMemory, message.availableDisk].every(Number.isFinite)) return socket.close(1007);
       const inventory: Inventory = message;
       const { android } = inventory;
-      if (android !== undefined && (!android || typeof android.name !== 'string' || typeof android.serial !== 'string' ||
+      if (inventory.kind === 'proxmox') {
+        if (typeof inventory.node !== 'string' || !inventory.node || android !== undefined || !Array.isArray(inventory.storages) ||
+            inventory.storages.some(store => !store || typeof store.id !== 'string' || !store.id ||
+              ![store.disk, store.availableDisk].every(value => Number.isFinite(value) && value >= 0))) return socket.close(1007);
+      } else if (inventory.kind !== undefined && inventory.kind !== 'lima' || android !== undefined && (
+          !android || typeof android.name !== 'string' || typeof android.serial !== 'string' ||
           typeof android.ready !== 'boolean' || (android.assigned !== undefined && typeof android.assigned !== 'string'))) return socket.close(1007);
       for (const vm of inventory.vms) {
-        if (!vm || typeof vm.id !== 'string' || ![vm.cpus, vm.memory, vm.disk].every(Number.isFinite)) return socket.close(1007);
-        rememberMachine(id, vm);
+        if (!vm || typeof vm.id !== 'string' || ![vm.cpus, vm.memory, vm.disk].every(Number.isFinite) ||
+            inventory.kind === 'proxmox' && (vm.arch !== 'x86_64' || vm.storage !== undefined && typeof vm.storage !== 'string')) return socket.close(1007);
       }
+      if (!host.inventory) {
+        const pending = provisionJobs().find(job => job.host === id && job.status === 'creating');
+        if (pending) {
+          const record = machineRecord(pending.id);
+          if (record && Boolean(pending.storage) === (inventory.kind === 'proxmox')) {
+            sendCreate(socket, pending.id, record, pending.source, pending.storage);
+          } else saveProvisionJob({ ...pending, status: 'failed' });
+        }
+      }
+      for (const vm of inventory.vms) rememberMachine(id, vm, inventory.kind);
       const previous = host.inventory?.android;
       host.inventory = inventory;
       host.updated = Date.now();

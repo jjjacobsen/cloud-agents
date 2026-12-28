@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
-import type { UsageResult } from '../../packages/protocol/usage.ts';
+import { validUsageChallenge, type UsageRequest, type UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
 import type { AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
@@ -17,7 +17,7 @@ import { backupScheduleStatus, canScheduleBackup, installationScheduleId, saveBa
 import { installationBackupStatus, queueInstallationBackup } from './installation-backups.ts';
 import { automationList, manageAutomation } from './automations.ts';
 import { systemStatus } from './system.ts';
-import { backupStatus, createAgent, installationBackupActive, managing, provisioning, restoreBackup } from './provisioning.ts';
+import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
 import { saveAgentLayout, settings, updateSettings } from './settings.ts';
 
 export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
@@ -221,7 +221,7 @@ export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
-    (agent: string, payload: { type: 'usage' }): Promise<UsageResult | { error: string }>;
+    (agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
     (agent: string, payload: { type: 'threads'; automation: string }): Promise<{ threads: AutomationThread[] } | { error: string }>;
     (agent: string, payload: { type: 'mcp'; request: McpRequest }): Promise<McpResult>;
     (agent: string, payload: { type: 'history'; before: number; tools?: number; thread?: string }): Promise<HistoryPage | { error: string }>;
@@ -245,8 +245,8 @@ export async function api(
   const schedule = path === '/api/installation-backups/schedule' ? installationScheduleId : path?.match(/^\/api\/backup-schedule\/([a-z0-9-]{1,32})$/)?.[1];
   const installation = path === '/api/installation-backups';
   const method = vm || schedule || installation || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : image || history || threads || usage || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
-    : mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
+    : image || history || threads || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
+    : usage || mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
     res.setHeader('Allow', schedule || installation ? 'GET, POST' : method);
@@ -283,7 +283,11 @@ export async function api(
   }
   if (path === '/api/usage') return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })) });
   if (usage) {
-    const result = await requestRunner(usage, { type: 'usage' });
+    const body = await readBody(req, res);
+    if (!body) return;
+    if (!validUsageChallenge(body.challenge)) return fail(res, 400, 'Invalid usage challenge');
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+    const result = await requestRunner(usage, { type: 'usage', challenge: body.challenge });
     if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
     return json(res, 'error' in result ? 503 : 200, result);
   }
@@ -307,8 +311,11 @@ export async function api(
     return json(res, 200, { ...result, installation: installationBackupStatus() });
   }
   if (installation && method === 'GET') return json(res, 200, installationBackupStatus());
-  if (schedule && method === 'GET') return schedule === installationScheduleId || canScheduleBackup(schedule)
-    ? json(res, 200, backupScheduleStatus(schedule)) : fail(res, 404, 'Unknown managed agent');
+  if (schedule && method === 'GET') {
+    if (schedule !== installationScheduleId && !canScheduleBackup(schedule)) return fail(res, 404, 'Unknown managed agent');
+    const blocked = schedule === installationScheduleId ? installationBackupBlock() : vmBackupBlock(schedule);
+    return json(res, 200, blocked ? { schedule: null, blocked } : backupScheduleStatus(schedule));
+  }
   if (vm && method === 'GET') {
     const result = machine(vm);
     return result ? json(res, 200, result) : fail(res, 404, 'Unknown agent');
@@ -343,7 +350,7 @@ export async function api(
     }
   }
   if (path === '/api/agent-groups') {
-    if (installationBackupActive()) return fail(res, 409, 'Wait for the installation backup to finish');
+    if (installationBackupActive()) return fail(res, 409, 'Wait for the full backup to finish');
     let layout;
     try {
       layout = saveAgentLayout(body);
@@ -378,10 +385,14 @@ export async function api(
     const result = await requestRunner(target, { type: 'workspace', request: body as WorkspaceRequest });
     return json(res, 'error' in result ? 400 : 200, result);
   }
-  if (installation) return queueInstallationBackup()
-    ? json(res, 202, { queued: true }) : fail(res, 409, 'Installation backup already queued or running');
+  if (installation) {
+    const reason = queueInstallationBackup();
+    return reason ? fail(res, 409, reason) : json(res, 202, { queued: true });
+  }
   if (schedule) {
     if (schedule !== installationScheduleId && !canScheduleBackup(schedule)) return fail(res, 404, 'Unknown managed agent');
+    const blocked = schedule === installationScheduleId ? installationBackupBlock() : vmBackupBlock(schedule);
+    if (blocked) return fail(res, 409, blocked);
     if (backupScheduleStatus(schedule).running) return fail(res, 409, 'Scheduled backup in progress');
     try {
       return json(res, 200, saveBackupSchedule(schedule, body));

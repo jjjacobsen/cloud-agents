@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import type { Api, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { getSupportedThinkingLevels, isModelType, type Models, type Provider } from '@earendil-works/pi-ai/models';
 import type { ModelRef } from '@earendil-works/pi-durable';
-import type { ModelCatalog, ModelChoice, ProviderRequest } from '../../packages/protocol/index.ts';
+import { localProviderId, type ModelCatalog, type ModelChoice, type ProviderRequest } from '../../packages/protocol/index.ts';
 import { modelsStore, withLiveCatalog } from './catalog.ts';
+import { makeLocalModels } from './local-models.ts';
 import { AgentCredentials, configDir, loginProvider, providerMethods, type ProviderInteraction } from './providers.ts';
 
 export async function loadModelConfig(): Promise<ModelRef | undefined> {
@@ -57,13 +58,15 @@ export async function makeModelSelection(models: Models, { provider, modelId: de
 
   return {
     catalog,
-    select(choice?: ModelChoice) {
+    select(choice?: ModelChoice, inheritThinking = '') {
       if (!choice) return { model: { provider, modelId: defaultModel }, thinkingLevel: null };
       const { provider: selectedProvider = provider, modelId, thinking } = choice;
       const model = catalog.models.find(item => item.provider === selectedProvider && item.id === modelId);
-      if (!model) throw new Error('Model selection is not in the runner catalog');
-      if (thinking !== '' && !model.levels.includes(thinking)) throw new Error('Thinking level is not supported by the selected model');
-      return { model: { provider: selectedProvider, modelId }, thinkingLevel: thinking === '' ? null : thinking as ModelThinkingLevel };
+      // Preserve a saved local choice after removal or a change to the advertised list.
+      if (!model && selectedProvider !== localProviderId) throw new Error('Model selection is not in the runner catalog');
+      if (thinking !== '' && !model?.levels.includes(thinking)) throw new Error('Thinking level is not supported by the selected model');
+      const level = thinking || (model?.levels.includes(inheritThinking) ? inheritThinking : '');
+      return { model: { provider: selectedProvider, modelId }, thinkingLevel: level === '' ? null : level as ModelThinkingLevel };
     },
   };
 }
@@ -77,7 +80,7 @@ export async function authorize(models: Models, catalog: ModelCatalog, request: 
     }
     await loginProvider(models, request, interaction);
   }
-  const providers = refresh ? catalog.providers.filter(p => p.connected).map(p => p.id) : [request.provider];
+  const providers = refresh ? catalog.providers.filter(p => p.connected && p.id !== localProviderId).map(p => p.id) : [request.provider];
   const signal = AbortSignal.any([interaction.signal, AbortSignal.timeout(15_000)]);
   const { errors, aborted } = await models.refresh({ providers, force: true, signal });
   const entries = await Promise.all(providers.map(id => describeProvider(models, models.getProvider(id)!)));
@@ -94,21 +97,36 @@ export async function authorize(models: Models, catalog: ModelCatalog, request: 
   }
 }
 
+export async function updateLocalCatalog(models: Models, catalog: ModelCatalog, local: ModelCatalog['local']) {
+  catalog.local = local;
+  catalog.providers = catalog.providers.filter(provider => provider.id !== localProviderId);
+  catalog.models = catalog.models.filter(model => model.provider !== localProviderId);
+  const provider = models.getProvider(localProviderId);
+  if (provider) {
+    const entry = await describeProvider(models, provider);
+    catalog.providers.push(entry.provider);
+    catalog.models.push(...entry.models);
+  }
+}
+
 export async function makeRealModels(ref?: ModelRef) {
   const { builtinModels } = await import('@earendil-works/pi-ai/providers/all');
+  const credentials = new AgentCredentials();
   const models = builtinModels({
-    credentials: new AgentCredentials(),
+    credentials,
     modelsStore,
     authContext: { env: async () => undefined, fileExists: async () => false },
   });
   for (const provider of models.getProviders()) {
     if (!provider.refreshModels && provider.getModels().some(supportsIsolatedAuth)) models.setProvider(withLiveCatalog(provider));
   }
+  const local = await makeLocalModels(models, credentials);
   await models.refresh({ signal: AbortSignal.timeout(15_000) });
-  if (!ref) return models;
-  const { provider, modelId } = ref;
-  const model = models.getModel(provider, modelId);
-  if (!model) throw new Error(`Unknown Pi chat model: ${provider}/${modelId}`);
-  if (!supportsIsolatedAuth(model)) throw new Error(`Isolated credentials are not supported for ${provider}`);
-  return models;
+  if (ref && ref.provider !== localProviderId) {
+    const { provider, modelId } = ref;
+    const model = models.getModel(provider, modelId);
+    if (!model) throw new Error(`Unknown Pi chat model: ${provider}/${modelId}`);
+    if (!supportsIsolatedAuth(model)) throw new Error(`Isolated credentials are not supported for ${provider}`);
+  }
+  return { models, local };
 }

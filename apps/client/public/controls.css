@@ -125,6 +125,8 @@ form[data-scope] .save-actions > button[type="submit"]:is(:hover, :focus-visible
 .provider-login-key, .provider-prompt-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .provider-login-key > button, .provider-login-prompt button { min-height: 42px; }
 .provider-login-actions, .provider-login-code { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.local-provider-actions > label { display: flex; flex-direction: row-reverse; align-items: center; }
+.local-provider-actions > button[aria-disabled="true"] { opacity: .55; cursor: default; }
 .provider-login-auth, .provider-login-prompt, .provider-prompt-options { display: grid; gap: 6px; }
 .provider-auth-note, .provider-prompt-options small { color: var(--muted); font-size: 14px; }
 .provider-prompt-options > button { flex-direction: column; justify-content: center; text-align: center; line-height: 1.3; }

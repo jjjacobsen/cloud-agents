@@ -33,7 +33,7 @@
 #usage :is(.usage-unavailable, .usage-limited) { color: var(--warning); }
 #usage .usage-label { font-weight: 600; }
 #usage .usage-remaining { color: var(--muted); font-size: 12px; }
-#usage :is(.usage-remaining strong, .usage-amount) { color: var(--text); font-size: 17px; font-variant-numeric: tabular-nums; }
+#usage :is(.usage-remaining strong, .usage-amount) { color: var(--text); font-size: 17px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #usage .usage-meter {
   --meter-fill: var(--accent);
   display: block;

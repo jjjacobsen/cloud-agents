@@ -1,11 +1,12 @@
-// Terminate the guest's HTTP upgrade on the Mac. The guest controls neither
+// Terminate the guest's HTTP upgrade on the worker. The guest controls neither
 // the upstream route nor the host, even if its tools have VM administrator access.
 import { spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 
 const [vm, socket, ...options] = process.argv.slice(2);
-if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(vm)) throw new Error('Invalid VM name');
+if (!vm || !socket || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(vm)) throw new Error('Invalid VM name or socket');
+const target = options[0] === '--target' ? options.splice(0, 2)[1] : `lima-${vm}`;
 const path = `/runner/${vm}`;
 const directory = mkdtempSync('/tmp/cloud-link-');
 const local = `${directory}/runner.sock`;
@@ -35,7 +36,7 @@ server.on('upgrade', (req, guest, head) => {
   upstream.end();
 });
 server.listen(local, () => {
-  const ssh = spawn('ssh', [...options, '-R', `${socket}:${local}`, `lima-${vm}`, `chmod 660 ${socket} && exec sleep infinity`], { stdio: 'inherit' });
+  const ssh = spawn('ssh', [...options, '-R', `${socket}:${local}`, target, `chmod 660 ${socket} && exec sleep infinity`], { stdio: 'inherit' });
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => ssh.kill(signal));
   ssh.on('exit', code => process.exit(code ?? 1));
 });

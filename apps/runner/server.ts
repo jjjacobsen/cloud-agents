@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
 import { guestBackupSocket, handoffLimit, type ProviderEvent, type RunnerConfig, type RunnerMessage, type ServerMessage, type View } from '../../packages/protocol/index.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
+import { validUsageChallenge } from '../../packages/protocol/usage.ts';
 import { providerUsage } from './usage.ts';
 import { environment } from './environment.ts';
 import { readPicture } from './images.ts';
@@ -16,6 +17,7 @@ import { guestBrowser } from './browser.ts';
 import { guestTerminals } from './terminal.ts';
 import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
+import { LocalModelsError } from './local-models.ts';
 import type { AdminToolResult } from '../../packages/protocol/admin-tools.ts';
 import type { AdminSend } from './admin-tools.ts';
 
@@ -99,25 +101,28 @@ const configPath = join(state, `${id}-profile.json`);
 const initialConfig: RunnerConfig = existsSync(configPath)
   ? JSON.parse(readFileSync(configPath, 'utf8'))
   : { name: id, instructions: '' };
-function start(config: RunnerConfig) {
-  if (!model && config.orchestrator?.provider) {
-    const { provider, modelId } = config.orchestrator;
-    model = { provider, modelId };
-  }
-  const database = join(state, model ? `${id}-real.sqlite` : `${id}.sqlite`);
-  return openSession(database, (next, thread) => {
+async function start(config: RunnerConfig) {
+  const selected = model ?? (config.orchestrator?.provider
+    ? { provider: config.orchestrator.provider, modelId: config.orchestrator.modelId } : undefined);
+  const database = join(state, selected ? `${id}-real.sqlite` : `${id}.sqlite`);
+  const started = await openSession(database, (next, thread) => {
     if (!thread) view = next;
     if (socket) send(socket, { type: 'view', view: next, thread, supportsThreads: true });
-  }, model, guest, config, runId => {
+  }, selected, guest, config, runId => {
     // Bind the alert to the connection that saw the settlement, not a later reconnect.
     const connection = socket;
     if (connection?.readyState === WebSocket.OPEN) return () => send(connection, { type: 'completion', id: runId });
   }, sendAdmin, sendHandoff, (thread, message) => send(socket, { type: 'threadError', thread, message }));
+  model = selected;
+  return started;
 }
 if (guest) startGitHub();
 let session = await start(initialConfig);
 let managingWorkspace = false;
 let cloning = false;
+let startingReal: Promise<void> | undefined;
+let localChange: Promise<string | undefined> | undefined;
+let submitting = 0;
 
 // A web link can close while a workspace request or terminal cleanup is in progress.
 let guestRequests = 0;
@@ -237,7 +242,9 @@ function connect() {
       return;
     }
     if (message.type === 'usage') {
-      return send(connection, { type: 'usage', id: message.id, result: await providerUsage() });
+      const { id, challenge } = message;
+      const result = validUsageChallenge(challenge) ? await providerUsage(challenge) : { error: 'Invalid usage challenge' };
+      return send(connection, { type: 'usage', id, result });
     }
     if (message.type === 'mcp') {
       const result = session.mcp ? await session.mcp.manage(message.request) : { error: 'MCP requires an agent VM' };
@@ -307,8 +314,11 @@ function connect() {
       logins.set(id, { controller, replies });
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(960_000)]);
       const notify = (event: ProviderEvent) => send(connection, { type: 'authorization', id, event });
+      const local = request.method === 'local-save' || request.method === 'local-remove';
+      let changes: Promise<string | undefined> | undefined;
       try {
-        const detail = await session.authorize(request, {
+        if (local && (startingReal || localChange || submitting)) throw new LocalModelsError('The agent is busy. Try again shortly');
+        const operation = session.authorize(request, {
           signal,
           notify,
           async prompt(prompt, promptSignal) {
@@ -329,13 +339,17 @@ function connect() {
             }
           },
         });
+        if (local) localChange = changes = operation;
+        const detail = await operation;
         send(connection, { type: 'catalog', catalog: session.catalog });
         signal.throwIfAborted();
         notify({ status: 'done', catalog: session.catalog, message: detail });
-      } catch {
-        notify({ status: 'error', error: request.method === 'refresh'
-          ? 'Could not refresh models' : 'Provider sign-in failed. Check your credentials and try again' });
+      } catch (error) {
+        notify({ status: 'error', error: local
+          ? error instanceof LocalModelsError ? error.message : 'Could not change the local endpoint'
+          : request.method === 'refresh' ? 'Could not refresh models' : 'Provider sign-in failed. Check your credentials and try again' });
       } finally {
+        if (changes) localChange = undefined;
         controller.abort();
         logins.delete(id);
       }
@@ -343,12 +357,17 @@ function connect() {
     }
     if (message.type === 'configure') {
       try {
-        if (!model && message.config.orchestrator?.provider) {
-          const demo = session;
-          session = await start(message.config);
-          send(connection, { type: 'catalog', catalog: session.catalog });
-          await demo.close();
+        const config = message.config;
+        if (!model && config.orchestrator?.provider) {
+          startingReal ??= (async () => {
+            await localChange?.catch(() => {});
+            const demo = session;
+            session = await start(config);
+            send(connection, { type: 'catalog', catalog: session.catalog });
+            await demo.close();
+          })().finally(() => { startingReal = undefined; });
         }
+        if (startingReal) await startingReal;
         const refreshed = session.configure(message.config);
         writeFileSync(configPath + '.tmp', JSON.stringify(message.config), { mode: 0o600 });
         renameSync(configPath + '.tmp', configPath);
@@ -372,7 +391,8 @@ function connect() {
     if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || (!text.trim() && !images?.length)) return;
     const invalid = images !== undefined && pictureError(images);
     if (invalid) return send(connection, { type: 'error', id, message: invalid });
-    if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select a model in agent settings first' });
+    if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select available models in agent settings first' });
+    if (localChange) return send(connection, { type: 'error', id, message: 'Wait for the local endpoint change to finish' });
     if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the workspace change to finish' });
     if (handoff !== undefined && (!handoff || typeof handoff.name !== 'string' || !handoff.name.trim()
         || !Number.isInteger(handoff.step) || handoff.step < 0 || handoff.step > 2 * handoffLimit)) {
@@ -382,6 +402,7 @@ function connect() {
     if (adminGrant !== undefined && (typeof adminGrant !== 'string' || !/^[a-f0-9-]{36}$/.test(adminGrant) || handoff || message.thread !== undefined || message.fresh !== undefined)) {
       return send(connection, { type: 'error', id, message: 'Invalid admin permission' });
     }
+    submitting++;
     try {
       await session.submit(id, author, text, images, options, handoff, message.thread, message.fresh, adminGrant);
       send(connection, { type: 'ack', id });
@@ -390,6 +411,8 @@ function connect() {
       const message = files ? guest ? 'Could not submit attachments' : 'Files require an agent VM'
         : images?.length ? 'Could not submit images. Use PNG, JPEG or WebP with a vision model' : 'Could not submit prompt';
       send(connection, { type: 'error', id, message });
+    } finally {
+      submitting--;
     }
   }
 }

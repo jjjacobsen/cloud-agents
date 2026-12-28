@@ -1,5 +1,5 @@
 #!/bin/bash
-# Apply an archive from the installed Mac host. The web client must block work.
+# Apply a guest source archive. The web client must block work.
 set -euo pipefail
 export PATH=/usr/local/bin:$PATH
 action=$1 stage=$2
@@ -9,7 +9,6 @@ unit=/etc/systemd/system/cloud-runner.service
 service=cloud-runner.service
 runner=$source_dir/apps/runner
 installed=$app/apps/runner
-tool=@earendil-works/pi-env/bin/pi-env-linux-arm64/pi-env
 failure_stage=check-guest
 recover_runner=false
 
@@ -84,6 +83,7 @@ apply_update() {
     mv -T -- "$runner/node_modules" "$installed/node_modules"
   fi
   cp -a -- "$source_dir/apps" "$source_dir/packages" "$source_dir/images" "$app/"
+  ln -sfnT "$installed/node_modules/$tool" /usr/local/bin/cloud-agent-tools
   test -x /usr/local/bin/cloud-agent-tools
   install -m 644 "$source_dir/images/base/$service" "$unit"
   activate_runtime
@@ -95,6 +95,7 @@ base=$source_dir/images/base
 # shellcheck source=images/base/upgrade.sh
 source "$base/upgrade.sh"
 check_guest
+tool=$(pi_env)
 check_idle
 
 failure_stage=runtime

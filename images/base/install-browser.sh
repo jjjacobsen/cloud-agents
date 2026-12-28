@@ -1,15 +1,11 @@
 #!/bin/bash
-# Run via sudo after installing Chromium in an Ubuntu 24.04 ARM64 guest.
+# Run via sudo after installing Chromium in an Ubuntu 24.04 guest.
 set -euo pipefail
 
-# shellcheck source=/dev/null
-. /etc/os-release
-if [[ $EUID != 0 || $ID != ubuntu || $VERSION_ID != 24.04 || $(uname -m) != aarch64 ]]; then
-  echo 'Run via sudo in an Ubuntu 24.04 ARM64 guest.' >&2
-  exit 1
-fi
-
 base_dir=$(dirname "$(realpath "$0")")
+# shellcheck source=images/base/upgrade.sh
+source "$base_dir/upgrade.sh"
+check_guest
 agent_uid=$(id -u agent)
 cd /
 

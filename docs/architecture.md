@@ -69,6 +69,8 @@ Agent access includes browser viewing and control and read-only access to the at
 
 Networking determines which devices can reach the host. HTTPS authenticates the host and encrypts traffic. Pairing authorizes a browser profile, not the whole physical device. The [web client](../README.md#pair-a-browser) stores credential hashes and grants in its own SQLite database. Only the browser listener goes behind the HTTPS proxy. Runner links still depend on trusted SSH tunnels
 
+[Proxmox VE](proxmox.md) uses a separate privileged worker per node, a local AMD64 template and a per-VM SSH identity. The worker verifies ownership before VM operations. It uses the same scoped runner link as Lima. Proxmox backups stay outside the client
+
 The Mac forwards only the WebSocket upgrade for each VM's own runner ID through its guest socket. A Mac provisioning worker uses the private tunnel directly. The host controller and its locally staged template stay outside the guest VMs. Only an administrator can request creation. The worker accepts a generated VM ID and resource sizes for creation, not shell commands, paths or an image URL. It reports capacity and manages only VMs registered with a Cloud Agents tunnel. An administrator can delete only a stopped VM after confirming its name. The web host retires the ID after the worker reports success. The web process has no VM host SSH keys
 
 Each installation has its own trust records. No central login, organization directory, or private network required. Before internet access:

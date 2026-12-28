@@ -33,6 +33,12 @@
   padding: 0;
   border: 0;
 }
+.backup-schedule-time {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5.5rem;
+  align-items: end;
+  gap: 8px;
+}
 .backup-schedule-history { overflow-wrap: anywhere; }
 .backup-schedule-history:not(:has(p:not(:empty))), .backup-schedule-history p:empty { display: none; }
 .backup-schedule .save-actions > p { overflow-wrap: anywhere; }

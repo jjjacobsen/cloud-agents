@@ -5,7 +5,7 @@ import { setupUsage } from './usage.ts';
 import { openViewer } from './viewer.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown, type MarkdownImage } from './markdown.ts';
-import { setupBackups } from './backups.ts';
+import { closeBackups, setupBackups } from './backups.ts';
 import { setupBackupSchedule } from './backup-schedule.ts';
 import { setupRuns, renderRun } from './runs.ts';
 import { openAutomation, setupAutomations } from './automations.ts';
@@ -132,7 +132,6 @@ let timelineMessages: TimelineMessage[] = [];
 const readingPositions = new Map<string, { id: string; offset: number }>();
 const outboxes = new Map<string, Outbox>();
 const pasting = new WeakSet<Outbox>();
-const adminDrafts = new WeakSet<Outbox>();
 let outbox = loadOutbox();
 let sending = Promise.resolve();
 const renderDraftImages = setupDraftImages(draftImages, id => {
@@ -161,6 +160,16 @@ const voice = setupVoice(prompt, send, {
 
 const more = document.querySelector<HTMLButtonElement>('#more-actions')!;
 const actions = document.querySelector<HTMLElement>('#chat-actions')!;
+const sendChanges = document.querySelector<HTMLButtonElement>('#send-agent-changes')!;
+sendChanges.onclick = () => {
+  if (!selected || sendChanges.disabled || sendChanges.hidden) return;
+  saveOutbox();
+  submitDraft(selected, outbox, true);
+};
+const agentSettingsButton = document.querySelector<HTMLButtonElement>('#open-agent-settings')!;
+agentSettingsButton.onclick = () => {
+  if (currentDevice?.admin && selected && !conversation.hidden) navigate(agentSettingsPath(selected.id, 'general'));
+};
 const automationButton = document.querySelector<HTMLButtonElement>('#new-chat-automation')!;
 const automationDialog = document.querySelector<HTMLDialogElement>('#automation-dialog')!;
 automationButton.onclick = () => {
@@ -192,14 +201,12 @@ browserButton.onclick = () => openTool('browser');
 deviceButton.onclick = () => openTool('device');
 
 const attach = setupAttachments(composer, prompt, attachFiles);
-const runs = setupRuns(prompt, (options, recipient, admin) => {
+const runs = setupRuns(prompt, (options, recipient) => {
   outbox.options = options;
   outbox.recipient = recipient;
-  if (admin) adminDrafts.add(outbox);
-  else adminDrafts.delete(outbox);
+  updateSend();
   saveOutbox();
-}, () => selected?.thread ? [] : agents.filter(agent => agent.id !== selected?.id),
-() => Boolean(currentDevice?.admin && selected && !selected.thread));
+}, () => selected?.thread ? [] : agents.filter(agent => agent.id !== selected?.id));
 
 function agentPath(agent: Agent) {
   return `/c/${encodeURIComponent(agent.slug)}`;
@@ -344,6 +351,7 @@ function updateSend() {
   attach.disabled = prompt.disabled || voiceBusy || pasting.has(outbox);
   send.disabled = !connected || !stop &&
     ((!voice.recording && (!draft || voiceBusy)) || view?.modelRequired || pasting.has(outbox) || Boolean(imageLimit(outbox.images)));
+  sendChanges.disabled = send.disabled || !draft || voiceBusy || Boolean(outbox.recipient);
 }
 
 function renderFeedback() {
@@ -992,7 +1000,6 @@ function completeSubmission(id: string, error?: string, agent = selected!, state
       state.draft = request.text;
       state.options = request.options;
       state.recipient = request.recipient;
-      adminDrafts.delete(state);
       if (state === outbox) {
         prompt.value = state.draft;
         runs.restore(state.options, state.recipient);
@@ -1079,7 +1086,8 @@ function receiveLive(data: string, socket: WebSocket) {
 function selectChat(agent: Chat | undefined) {
   const previous = selected;
   selected = agent;
-  automationButton.hidden = !agent || !currentDevice?.admin;
+  sendChanges.hidden = !agent || Boolean(agent.thread) || !currentDevice?.admin;
+  agentSettingsButton.hidden = automationButton.hidden = !agent || !currentDevice?.admin;
   deviceButton.hidden = !agent?.android;
   terminalButton.disabled = browserButton.disabled = !agent || agent.status === 'offline';
   if (previous?.id === agent?.id && previous?.thread === agent?.thread) {
@@ -1110,7 +1118,7 @@ function selectChat(agent: Chat | undefined) {
   queue.open = false;
   compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
-  runs.restore(outbox.options, outbox.recipient, adminDrafts.has(outbox));
+  runs.restore(outbox.options, outbox.recipient);
   prompt.value = outbox.draft;
   prompt.disabled = !agent;
   renderAgent();
@@ -1181,6 +1189,7 @@ function syncRoute() {
   closeImagePreview();
   const previous = settingsSection;
   settingsSection = (currentDevice?.admin || section === 'voice' || section === 'notifications') ? section : undefined;
+  if (previous === 'backups' && settingsSection !== previous) closeBackups();
   if (settingsSection) stopTyping();
   sidebar.hidden = Boolean(settingsSection);
   settingsPage.hidden = !settingsSection;
@@ -1249,6 +1258,7 @@ function readPairLink() {
 }
 
 function showPairing(error = '') {
+  closeBackups();
   voice.cancel();
   voice.showAgent();
   stopDirectory?.();
@@ -2083,12 +2093,11 @@ composer.addEventListener('submit', event => {
   submitDraft(selected!, outbox);
 });
 
-function submitDraft(agent: Chat, state: Outbox) {
+function submitDraft(agent: Chat, state: Outbox, adminTools = false) {
   const text = state.draft.trim();
   if (!text && !state.images.length) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: state.options, recipient: state.recipient };
-  if (adminDrafts.has(state) && currentDevice?.admin && !agent.thread && !state.recipient) request.adminTools = true;
-  adminDrafts.delete(state);
+  if (adminTools) request.adminTools = true;
   state.recipient = undefined;
   state.options = undefined;
   if (state.images.length) request.images = state.images;

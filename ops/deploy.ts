@@ -9,8 +9,9 @@ if (process.platform !== 'linux' || (action !== 'update' && action !== 'upgrade'
 }
 
 const path = join(homedir(), '.config/cloud-agents/deploy.json');
-const { web, hosts = {} }: { web?: string; hosts?: Record<string, string> } =
+const { web, hosts = {}, proxmoxHosts = {} }: { web?: string; hosts?: Record<string, string>; proxmoxHosts?: Record<string, string> } =
   existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+if (Object.keys(proxmoxHosts).some(id => Object.hasOwn(hosts, id))) throw new Error('Each host ID can belong to only one worker');
 
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
 function run(host: string | undefined, script: string, args: string[], input?: Buffer) {
@@ -75,9 +76,11 @@ function deploy() {
   });
   const deployWeb = execFileSync('git', ['show', `${revision}:ops/deploy-web.sh`], { encoding: 'utf8' });
   run(web, deployWeb, [revision], archive('apps/client', 'packages/protocol', 'ops', 'mise.toml'));
-  if (Object.keys(hosts).length) {
+  const workers = [...Object.entries(hosts).map(([id, host]) => ({ id, host, installer: 'enable-mac.sh' })),
+    ...Object.entries(proxmoxHosts).map(([id, host]) => ({ id, host, installer: 'enable-proxmox.sh' }))];
+  if (workers.length) {
     const source = archive('ops', 'apps/runner', 'images/base', 'packages/protocol', 'mise.toml');
-    for (const [id, host] of Object.entries(hosts)) {
+    for (const { id, host, installer } of workers) {
       run(host, `
         set -euo pipefail
         stage=$(mktemp -d "\${TMPDIR:-/tmp}/cloud-agents.XXXXXXXX")
@@ -85,8 +88,8 @@ function deploy() {
         tar -xf - -C "$stage"
         cd "$stage"
         printf '%s\n' "$1" > packages/protocol/REVISION
-        bash ops/enable-mac.sh --refresh-host "$2"
-      `, [revision, id], source);
+        bash "ops/$3" --refresh-host "$2"
+      `, [revision, id, installer], source);
     }
   }
 }

@@ -1,4 +1,4 @@
-import type { ModelCatalog, ModelChoice, ProviderEvent, Settings } from '../../../packages/protocol/index.ts';
+import { localProviderId, type AuthorizationRequest, type LocalProviderRequest, type ModelCatalog, type ModelChoice, type ProviderEvent, type Settings } from '../../../packages/protocol/index.ts';
 
 const refreshers = new WeakMap<HTMLSelectElement, () => void>();
 let nextId = 0;
@@ -115,9 +115,10 @@ export function enhanceSelect(select: HTMLSelectElement) {
   }
 
   function filter() {
-    const query = search.value.trim().toLowerCase();
+    const searchKey = (value: string) => value.toLowerCase().replaceAll('_', ' ');
+    const query = searchKey(search.value.trim());
     const matches = Array.from(select.options).flatMap((option, index) => {
-      if (option.hidden || option.closest('optgroup')?.hidden || !option.label.toLowerCase().includes(query)) return [];
+      if (option.hidden || option.closest('optgroup')?.hidden || !searchKey(option.label).includes(query)) return [];
       const item = document.createElement('span');
       item.id = `${id}-option-${index}`;
       item.textContent = option.label;
@@ -328,26 +329,36 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
 
   function renderModels() {
     const { provider: defaultProvider, defaultModel, providers, models } = catalog!;
-    sections.hidden = sections.disabled = !models.length;
-    if (!models.length) {
+    sections.hidden = sections.disabled = !models.length && !(primary?.modelId || defaultModel);
+    if (sections.hidden) {
       showNotice(providers.some(provider => provider.connected) ? 'No chat models available' : 'Connect a provider to choose a model');
       return;
     }
     const names = new Map(providers.map(provider => [provider.id, provider.name]));
     const available = [...new Set(models.map(model => model.provider))];
-    const providerName = (id: string) => names.get(id) ?? id;
-    const providerOptions = () => available.map(id => new Option(providerName(id), id));
+    const providerName = (id: string) => names.get(id) ?? (id === localProviderId ? 'Local OpenAI-compatible' : id);
+    const providerOptions = (selected: string) => [...new Set([...available, ...(selected ? [selected] : [])])]
+      .map(id => new Option(providerName(id), id));
     const forProvider = (id: string) => models.filter(model => model.provider === id);
-    const modelOptions = (id: string) => forProvider(id).map(model => new Option(model.id, model.id));
+    const modelOptions = (id: string, selected: string) => {
+      const options = forProvider(id).map(model => new Option(model.id, model.id));
+      if (selected && !options.some(option => option.value === selected)) {
+        const unavailable = new Option(`${selected} (unavailable)`, selected);
+        unavailable.disabled = true;
+        options.unshift(unavailable);
+      }
+      return options;
+    };
     const thinkingOptions = (supported: string[]) => supported.map(level => new Option(levelLabel(level), level));
 
     const selectedProvider = primary?.provider ?? defaultProvider;
     const selectedModel = primary?.modelId ?? defaultModel;
-    setOptions(orchestrator.provider, [placeholder('Choose a provider'), ...providerOptions()], selectedProvider || (available.length === 1 ? available[0] : ''));
+    setOptions(orchestrator.provider, [placeholder('Choose a provider'), ...providerOptions(selectedProvider)], selectedProvider || (available.length === 1 ? available[0] : ''));
     const primaryProvider = orchestrator.provider.value;
     const primaryModel = primaryProvider === selectedProvider ? forProvider(primaryProvider).find(model => model.id === selectedModel) : undefined;
     orchestrator.model.disabled = !primaryProvider;
-    setOptions(orchestrator.model, [placeholder('Choose a model'), ...modelOptions(primaryProvider)], primaryModel?.id ?? '');
+    const shownPrimary = primaryProvider === selectedProvider ? selectedModel : '';
+    setOptions(orchestrator.model, [placeholder('Choose a model'), ...modelOptions(primaryProvider, shownPrimary)], shownPrimary);
     orchestrator.thinking.disabled = !primaryModel;
     setOptions(orchestrator.thinking, primaryModel
       ? [new Option('Provider default', ''), ...thinkingOptions(primaryModel.levels)]
@@ -361,18 +372,19 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
 
     const inherited = (value: string) => new Option(`${value} (inherited)`, '');
     const selectedWorkerProvider = secondary?.provider ?? (secondary?.modelId ? defaultProvider : '');
-    setOptions(worker.provider, [inherited(providerName(primaryProvider)), ...providerOptions()], selectedWorkerProvider);
+    setOptions(worker.provider, [inherited(providerName(primaryProvider)), ...providerOptions(selectedWorkerProvider)], selectedWorkerProvider);
     const workerProvider = worker.provider.value;
     const canInherit = !workerProvider || workerProvider === primaryProvider;
-    setOptions(worker.model, [canInherit ? inherited(primaryModel.id) : placeholder('Choose a model'), ...modelOptions(workerProvider || primaryProvider)],
-      workerProvider === selectedWorkerProvider ? secondary?.modelId ?? '' : '');
+    const selectedWorkerModel = workerProvider === selectedWorkerProvider ? secondary?.modelId ?? '' : '';
+    setOptions(worker.model, [canInherit ? inherited(primaryModel.id) : placeholder('Choose a model'),
+      ...modelOptions(workerProvider || primaryProvider, selectedWorkerModel)], selectedWorkerModel);
     const workerModel = forProvider(workerProvider || primaryProvider).find(model => model.id === worker.model.value);
     const workerLevels = workerModel?.levels ?? primaryModel.levels;
-    const waiting = !canInherit && !workerModel;
+    const waiting = !workerModel && (!canInherit || Boolean(selectedWorkerModel));
     worker.thinking.disabled = waiting;
-    const options = waiting ? [placeholder('Select a model first')] : thinkingOptions(workerLevels);
-    if (!waiting && (!primaryThinking || workerLevels.includes(primaryThinking))) options.unshift(inherited(primaryThinking ? levelLabel(primaryThinking) : 'Provider default'));
-    if (!options.length) options.push(new Option('Not supported', ''));
+    const defaultThinking = !primaryThinking || workerLevels.includes(primaryThinking)
+      ? inherited(primaryThinking ? levelLabel(primaryThinking) : 'Provider default') : new Option('Provider default', '');
+    const options = waiting ? [placeholder('Select a model first')] : [defaultThinking, ...thinkingOptions(workerLevels)];
     setOptions(worker.thinking, options, secondary?.thinking ?? '');
     showNotice(waiting ? 'Choose a subagent model, then save' : '');
   }
@@ -396,10 +408,10 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   renderImage();
   renderClassifier();
   renderModels();
-  savedModels.set(form, { ...modelChoices(new FormData(form)), image: agent.image ?? null, classifier: agent.classifier ?? null });
-  if (catalog.providers.length) form.append(providerLogin(agent.id, catalog, next => {
+  savedModels.set(form, { ...modelChoices(form), image: agent.image ?? null, classifier: agent.classifier ?? null });
+  form.append(providerLogin(agent.id, catalog, next => {
     const saved = savedModels.get(form)!;
-    const textChanged = textChoicesChanged(modelChoices(new FormData(form)), saved);
+    const textChanged = textChoicesChanged(modelChoices(form), saved);
     const provider = orchestrator.provider.value;
     const modelId = orchestrator.model.value;
     if (!primary && next.models.some(model => model.provider === provider && model.id === modelId)) {
@@ -410,7 +422,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
     renderClassifier();
     renderModels();
     if (!textChanged) {
-      const { orchestrator, worker } = modelChoices(new FormData(form));
+      const { orchestrator, worker } = modelChoices(form);
       if (orchestrator) Object.assign(saved, { orchestrator, worker });
     }
     onCatalogChange(form);
@@ -424,7 +436,8 @@ type ModelChoices = {
   classifier?: Settings['agents'][number]['classifier'] | null;
 };
 
-function modelChoices(data: FormData): ModelChoices {
+function modelChoices(form: HTMLFormElement): ModelChoices {
+  const data = new FormData(form);
   const optional: ModelChoices = {};
   for (const name of ['image', 'classifier'] as const) {
     const provider = data.get(`${name}Provider`);
@@ -433,7 +446,8 @@ function modelChoices(data: FormData): ModelChoices {
     else if (provider && modelId) optional[name] = { provider: String(provider), modelId: String(modelId) };
   }
   const workerProvider = data.get('workerProvider');
-  if (!data.get('orchestrator') || (workerProvider && workerProvider !== data.get('orchestratorProvider') && !data.get('worker'))) return optional;
+  if (!data.get('orchestrator') || (workerProvider && workerProvider !== data.get('orchestratorProvider') && !data.get('worker')) ||
+      form.querySelector<HTMLSelectElement>('select[name="worker"]')?.selectedOptions[0]?.disabled) return optional;
   const choice = (role: string): ModelChoice => ({
     provider: data.get(role) ? String(data.get(`${role}Provider`) || data.get('orchestratorProvider')) : '',
     modelId: String(data.get(role) ?? ''),
@@ -454,7 +468,7 @@ function textChoicesChanged(choices: ModelChoices, saved: ModelChoices) {
 export function changedModelChoices(form: HTMLFormElement): ModelChoices {
   const saved = savedModels.get(form);
   if (!saved) return {};
-  const choices = modelChoices(new FormData(form));
+  const choices = modelChoices(form);
   const { orchestrator, worker } = choices;
   const changed: ModelChoices = textChoicesChanged(choices, saved) ? { orchestrator, worker } : {};
   for (const name of ['image', 'classifier'] as const) {
@@ -476,7 +490,9 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   header.className = 'provider-login-header';
   const heading = document.createElement('h3');
   heading.textContent = 'Provider connections';
-  const refreshButton = button('Refresh models', () => authorize('refresh'));
+  const refreshButton = button('Refresh models', () => {
+    if (refreshButton.ariaDisabled !== 'true') connect({ method: 'refresh' });
+  });
   const refreshStatus = document.createElement('p');
   refreshStatus.className = 'provider-status provider-refresh-status';
   refreshStatus.setAttribute('role', 'status');
@@ -545,12 +561,53 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   keyField.append(keyLabel, keyButton);
   keyField.hidden = true;
   section.append(keyField, status, auth);
+
+  const local = document.createElement('section');
+  local.className = 'provider-login';
+  const localHeading = document.createElement('h3');
+  localHeading.textContent = 'Local OpenAI-compatible endpoint';
+  const localFields = document.createElement('div');
+  localFields.className = 'model-fields';
+  function localInput(label: string, type: 'text' | 'password' | 'checkbox', parent = localFields) {
+    const field = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = type;
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    field.append(label, input);
+    parent.append(field);
+    return input;
+  }
+  const baseUrl = localInput('Base URL (include /v1)', 'text');
+  baseUrl.inputMode = 'url';
+  const localKey = localInput('API key (optional)', 'password');
+  const modelId = localInput('Model ID (skip discovery)', 'text');
+  const fallback = localInput('Fallback context length (tokens)', 'text');
+  fallback.inputMode = 'numeric';
+  fallback.placeholder = '32768';
+  const localActions = document.createElement('div');
+  localActions.className = 'provider-login-actions local-provider-actions';
+  const clearKey = localInput('Clear saved key', 'checkbox', localActions);
+  const saveLocal = button('Save endpoint', () => changeLocal({
+    method: 'local-save', baseUrl: baseUrl.value, modelId: modelId.value.trim() || undefined, key: clearKey.checked && !localKey.value.trim() ? null : localKey.value,
+    contextWindow: fallback.value.trim() ? Number(fallback.value) : undefined,
+  }));
+  const removeLocal = button('Remove endpoint', () => {
+    if (catalog.local) changeLocal({ method: 'local-remove' });
+  });
+  const localStatus = document.createElement('p');
+  localStatus.className = 'provider-status';
+  localStatus.setAttribute('role', 'status');
+  localActions.append(saveLocal, removeLocal);
+  local.append(localHeading, localFields, localActions, localStatus);
+  section.append(local);
   let socket: WebSocket | undefined;
   let refreshing = false;
+  let changingLocal = false;
   const prompts = new Map<string, HTMLDivElement>();
 
   function setStatus(message: string, error = false) {
-    const target = refreshing ? refreshStatus : status;
+    const target = changingLocal ? localStatus : refreshing ? refreshStatus : status;
     target.textContent = message;
     target.toggleAttribute('data-error', error);
   }
@@ -558,14 +615,18 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   function updateActions() {
     const provider = catalog.providers.find(item => item.id === select.value);
     select.disabled = Boolean(socket);
-    const signingIn = (Boolean(socket) && !refreshing) || !keyField.hidden;
+    const signingIn = (Boolean(socket) && !refreshing && !changingLocal) || !keyField.hidden;
     oauthButton.hidden = signingIn || provider?.oauth === false;
     apiButton.hidden = signingIn || provider?.apiKey === false;
     oauthButton.textContent = provider?.connected ? 'Sign in again (OAuth)' : 'OAuth';
     apiButton.textContent = provider?.connected ? 'Replace API key' : 'API key';
     oauthButton.disabled = apiButton.disabled = !provider || refreshing;
     cancel.hidden = !signingIn;
-    refreshButton.ariaDisabled = String(Boolean(socket) || signingIn || !catalog.providers.some(item => item.connected));
+    refreshButton.ariaDisabled = String(Boolean(socket) || signingIn || !catalog.providers.some(item => item.connected && item.id !== localProviderId));
+    modelId.readOnly = baseUrl.readOnly = localKey.readOnly = fallback.readOnly = changingLocal;
+    saveLocal.ariaDisabled = String(Boolean(socket));
+    removeLocal.ariaDisabled = String(Boolean(socket) || !catalog.local);
+    clearKey.disabled = changingLocal || !catalog.local?.hasKey;
     refreshSelect(select);
   }
 
@@ -577,6 +638,26 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     fields.hidden = !options.length;
     setOptions(select, [placeholder('Choose a provider'), ...options], select.value);
     updateActions();
+  }
+
+  function updateLocalFields() {
+    baseUrl.value = catalog.local?.baseUrl ?? '';
+    modelId.value = catalog.local?.modelId ?? '';
+    fallback.value = catalog.local?.contextWindow?.toString() ?? '';
+    localKey.placeholder = catalog.local?.hasKey ? 'Saved for this URL' : '';
+    clearKey.checked = false;
+  }
+
+  function changeLocal(request: LocalProviderRequest) {
+    if (socket) return;
+    if (request.method === 'local-save' && request.contextWindow !== undefined && !Number.isSafeInteger(request.contextWindow)) {
+      localStatus.textContent = 'Enter a whole number for the context length';
+      localStatus.setAttribute('data-error', '');
+      fallback.focus();
+      return;
+    }
+    localKey.value = '';
+    connect(request);
   }
 
   function clearPrompt(promptId: string) {
@@ -673,33 +754,41 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     link.removeAttribute('href');
     for (const promptId of prompts.keys()) clearPrompt(promptId);
     setStatus(message, error);
-    refreshing = false;
+    refreshing = changingLocal = false;
     updateActions();
   }
 
-  function authorize(method: 'api_key' | 'oauth' | 'refresh') {
+  function authorize(method: 'api_key' | 'oauth') {
     const provider = select.value;
-    const refresh = method === 'refresh';
-    if (socket || (refresh ? refreshButton.ariaDisabled === 'true' : !provider)) return;
-    let key = method === 'api_key' ? password.value.trim() : undefined;
+    if (socket || !provider) return;
+    const key = method === 'api_key' ? password.value.trim() : undefined;
     if (method === 'api_key' && !key) {
       setStatus('Enter an API key', true);
       password.focus();
       return;
     }
     password.value = '';
+    connect({ method, provider, key });
+  }
+
+  function connect(request: AuthorizationRequest) {
+    const { method } = request;
+    const refresh = method === 'refresh';
+    const local = method === 'local-save' || method === 'local-remove';
     const url = new URL(`/authorize/${encodeURIComponent(agentId)}`, location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const connection = new WebSocket(url);
     socket = connection;
     refreshing = refresh;
-    refreshStatus.textContent = '';
+    changingLocal = local;
+    if (!local) refreshStatus.textContent = '';
     keyField.hidden = true;
-    setStatus(refresh ? 'Refreshing models…' : 'Connecting…');
+    setStatus(method === 'local-save' ? 'Saving endpoint…' : local ? 'Removing endpoint…' : refresh ? 'Refreshing models…' : 'Connecting…');
     updateActions();
+    const forgetKey = () => { if ('key' in request) delete request.key; };
     connection.addEventListener('open', () => {
-      if (socket === connection) connection.send(JSON.stringify(refresh ? { method } : { provider, method, key }));
-      key = undefined;
+      if (socket === connection) connection.send(JSON.stringify(request));
+      forgetKey();
     }, { once: true });
     connection.addEventListener('message', event => {
       if (socket !== connection) return;
@@ -725,11 +814,12 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
             catalog = message.catalog;
             onCatalog(catalog);
             updateProviders();
-          } else if (refresh) {
+            if (local) updateLocalFields();
+          } else if (refresh || local) {
             finish('No model catalog returned', true);
             break;
           }
-          finish(message.message || (refresh ? 'Models refreshed' : method === 'api_key' ? 'API key saved' : 'Provider connected'));
+          finish(message.message || (local ? 'Local endpoint updated' : refresh ? 'Models refreshed' : method === 'api_key' ? 'API key saved' : 'Provider connected'));
           break;
         }
         case 'error':
@@ -737,14 +827,17 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
           break;
       }
     });
-    connection.addEventListener('close', () => {
-      key = undefined;
-      if (socket === connection) finish(refresh ? 'Model refresh connection closed' : 'Provider connection closed', true);
+    connection.addEventListener('close', ({ code }) => {
+      forgetKey();
+      if (socket === connection) finish(code === 4004 ? 'Agent offline' : code === 4003 ? 'Agent unavailable or admin access required'
+        : local ? 'Local endpoint change connection closed' : refresh ? 'Model refresh connection closed' : 'Provider connection closed', true);
     });
   }
 
   select.addEventListener('change', () => finish(''));
   submitOnEnter(password, keyButton);
+  for (const input of [baseUrl, localKey, modelId, fallback]) submitOnEnter(input, saveLocal);
+  updateLocalFields();
   updateProviders();
   return section;
 }

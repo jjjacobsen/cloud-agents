@@ -2,13 +2,12 @@ import { enhanceSelect, refreshSelect } from './controls.ts';
 import { setupCopy } from './copy.ts';
 import { openTerminal } from './terminal.ts';
 import type { AgentLayout } from '../../../packages/protocol/index.ts';
+import type { HostAndroid, HostCapacity as Capacity, HostPlatform, VmSize as Sizes } from '../../../packages/protocol/provisioning.ts';
 
-type Sizes = { cpus: number; memory: number; disk: number };
-type Capacity = Sizes & { availableMemory: number; availableDisk: number };
-type Host = Capacity & { id: string; busy: boolean };
+type Host = Capacity & HostPlatform & { id: string; busy: boolean };
 type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
 type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string; fromList?: boolean };
-type Create = Pick<Job, 'host' | 'name'> & { group: string } & (Sizes | { source: string });
+type Create = Pick<Job, 'host' | 'name'> & { group: string } & (Sizes & { storage?: string } | { source: string });
 const groupField = '<label>Group<select name="group"></select></label>';
 const timeout = 10_000;
 const active = (job: Job) => job.status === 'creating' || job.status === 'connecting';
@@ -30,8 +29,18 @@ function readSizes(fields: HTMLInputElement[]): Sizes {
   return { cpus, memory, disk };
 }
 
-function hostResources(host: Capacity) {
-  return `CPU: ${host.cpus} logical · RAM: ~${size.format(host.availableMemory)}/${size.format(host.memory)} GiB available · Disk: ${size.format(host.availableDisk)}/${size.format(host.disk)} GiB free`;
+function diskResources({ disk, availableDisk }: Pick<Capacity, 'disk' | 'availableDisk'>) {
+  return `${size.format(availableDisk)}/${size.format(disk)} GiB free`;
+}
+
+function hostResources(host: Capacity, disk: Pick<Capacity, 'disk' | 'availableDisk'> | null = host) {
+  const resources = `CPU: ${host.cpus} logical · RAM: ~${size.format(host.availableMemory)}/${size.format(host.memory)} GiB available`;
+  return disk ? `${resources} · Disk: ${diskResources(disk)}` : resources;
+}
+
+function hostLabel(id: string, { kind, node }: { kind?: HostPlatform['kind']; node?: string }) {
+  if (kind === 'proxmox') return `${id} · Proxmox VE${node ? ` (${node})` : ''}`;
+  return kind === 'lima' ? `${id} · Lima` : id;
 }
 
 function text(element: HTMLElement, value: string) {
@@ -56,7 +65,10 @@ function mountHosts() {
   const mount = document.querySelector<HTMLElement>('#hosts')!;
   const command = 'bash ops/enable-mac.sh WEB_HOST --host HOST_ID';
   const example = 'bash ops/enable-mac.sh ops@web.example.com --host build-mac';
-  const prompt = 'Register this Apple silicon Mac as a Cloud Agents VM host. Follow “Register a Mac host” in docs/arm64.md in the Cloud Agents repository. Ask for the web server SSH destination and a unique host ID. Verify the host appears in Settings → Hosts. Do not create a VM.';
+  const prompts = {
+    lima: 'Register this Apple silicon Mac as a Cloud Agents VM host. Follow “Register a Mac host” in docs/arm64.md in the Cloud Agents repository. Ask for the web server SSH destination and a unique host ID. Verify the host appears in Settings → Hosts. Do not create a VM.',
+    proxmox: 'Register this Proxmox VE node as a Cloud Agents VM host. Follow docs/proxmox.md in the Cloud Agents repository. Ask for the cloud-init template ID, guest subnet and client SSH destination. Register one unique host ID for the node. Verify the host appears in Settings → Hosts. Do not create a VM.',
+  };
   mount.innerHTML = `
     <section class="settings-card" aria-labelledby="connected-hosts-title">
       <h3 id="connected-hosts-title">Connected hosts</h3>
@@ -65,21 +77,34 @@ function mountHosts() {
     </section>
     <section class="settings-card" aria-labelledby="register-host-title">
       <h3 id="register-host-title">Register a host</h3>
-      <label>Host type<select name="host-type"><option>Apple silicon Mac (Lima)</option></select></label>
-      <p>Give this prompt to an agent on the new Mac with access to the Cloud Agents repository</p>
+      <label>Host type<select name="host-type"><option value="lima">Apple silicon Mac (Lima)</option><option value="proxmox">Proxmox VE</option></select></label>
+      <p>Give this prompt to an agent on the Mac or Proxmox node with access to the Cloud Agents repository</p>
       <pre data-host-prompt></pre>
       <button type="button" class="secondary">Copy prompt</button>
       <h4>Manual setup</h4>
-      <p>On the Mac, use Lima 2.3 or later and Node 24 from PATH or mise. Run this from the Cloud Agents repository as the user who owns the VMs:</p>
-      <pre><code>${command}</code></pre>
-      <p><code>WEB_HOST</code> is the SSH destination of the server running the web client. Only the Mac needs passwordless SSH access to that server, not the reverse</p>
-      <p><code>HOST_ID</code> is a unique name you choose for this Mac. Use up to 32 lowercase letters, digits and single hyphens</p>
-      <p>Example: <code>${example}</code></p>
-      <p>At macOS login, the worker, tunnels and provisioned VMs start automatically. If a VM stays offline, check <code>limactl list</code> on the Mac</p>
+      <div data-host-setup="lima">
+        <p>On the Mac, use Lima 2.3 or later and Node 24 from PATH or mise. Run this from the Cloud Agents repository as the user who owns the VMs:</p>
+        <pre><code>${command}</code></pre>
+        <p><code>WEB_HOST</code> is the SSH destination of the server running the web client. Only the Mac needs passwordless SSH access to that server, not the reverse</p>
+        <p><code>HOST_ID</code> is a unique name you choose for this Mac. Use up to 32 lowercase letters, digits and single hyphens</p>
+        <p>Example: <code>${example}</code></p>
+        <p>At macOS login, the worker, tunnels and provisioned VMs start automatically. If a VM stays offline, check <code>limactl list</code> on the Mac</p>
+      </div>
+      <div data-host-setup="proxmox" hidden>
+        <p>Run one worker on each Proxmox node with its own host ID. Prepare an Ubuntu 24.04 AMD64 cloud-init template, then run <code>ops/enable-proxmox.sh</code> from the Cloud Agents repository as described in <code>docs/proxmox.md</code></p>
+      </div>
     </section>`;
-  mount.querySelector<HTMLElement>('[data-host-prompt]')!.textContent = prompt;
-  setupCopy(mount.querySelector('button')!, () => prompt);
-  enhanceSelect(mount.querySelector('select')!);
+  const type = mount.querySelector('select')!;
+  const prompt = mount.querySelector<HTMLElement>('[data-host-prompt]')!;
+  const setup = mount.querySelectorAll<HTMLElement>('[data-host-setup]');
+  const showSetup = () => {
+    prompt.textContent = prompts[type.value as HostPlatform['kind']];
+    for (const item of setup) item.hidden = item.dataset.hostSetup !== type.value;
+  };
+  showSetup();
+  setupCopy(mount.querySelector('button')!, () => prompt.textContent);
+  enhanceSelect(type);
+  type.addEventListener('change', showSetup);
   const status = mount.querySelector<HTMLElement>('.save-status')!;
   const list = mount.querySelector('ul')!;
   const visible = () => location.pathname === '/settings/hosts' && !mount.closest('[hidden]');
@@ -103,8 +128,14 @@ function mountHosts() {
         const row = document.createElement('li');
         const resources = document.createElement('span');
         resources.className = 'provisioning-resources';
-        resources.textContent = hostResources(host);
-        row.append(`${host.id} (${host.busy ? 'busy' : 'available'})`, resources);
+        resources.textContent = hostResources(host, host.kind === 'proxmox' ? null : host);
+        row.append(`${hostLabel(host.id, host)} · ${host.busy ? 'busy' : 'available'}`, resources);
+        if (host.kind === 'proxmox') {
+          const stores = document.createElement('span');
+          stores.className = 'provisioning-resources';
+          stores.textContent = host.storages.map(store => `${store.id}: ${diskResources(store)}`).join(' · ') || 'No active VM image storage';
+          row.append(stores);
+        }
         return row;
       }));
     }
@@ -133,6 +164,7 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
         <label>Name<input name="name" maxlength="64" required autofocus></label>
         ${groupField}
         <label>Host<select name="host" disabled></select></label>
+        <label>Disk storage<select name="storage" disabled></select></label>
         <div class="provisioning-capacity">
           <p class="provisioning-resources"></p>
           <p class="provisioning-host-status" role="status"></p>
@@ -158,6 +190,7 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   const form = dialog.querySelector('form')!;
   const name = form.querySelector<HTMLInputElement>('[name="name"]')!;
   const select = form.querySelector<HTMLSelectElement>('[name="host"]')!;
+  const storageSelect = form.querySelector<HTMLSelectElement>('[name="storage"]')!;
   const groupSelect = form.querySelector<HTMLSelectElement>('[name="group"]')!;
   const details = form.querySelector('details')!;
   const resources = form.querySelector<HTMLElement>('.provisioning-resources')!;
@@ -166,6 +199,8 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   const cancel = form.querySelector<HTMLButtonElement>('button[type="button"]')!;
   const create = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   enhanceSelect(select);
+  enhanceSelect(storageSelect);
+  const storageField = storageSelect.closest<HTMLElement>('.select-field')!;
   enhanceSelect(groupSelect);
 
   function showGroups(field: HTMLSelectElement) {
@@ -176,6 +211,7 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   }
 
   let hosts: Host[] | undefined;
+  let storageHost: string | undefined;
   let jobs: Job[] = [];
   let request: AbortController | undefined;
   let timer: number | undefined;
@@ -184,41 +220,66 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   const visible = () => location.pathname === '/settings/agents' && !mount.closest('[hidden]');
   const focused = () => visible() ? history.state?.provisioning as Focus | undefined : undefined;
 
+  function showStorages(host: Host | undefined) {
+    const stores = host?.kind === 'proxmox' ? host.storages : undefined;
+    storageField.hidden = !stores;
+    storageSelect.toggleAttribute('disabled', !stores?.length || Boolean(host?.busy || status.textContent));
+    if (!stores) {
+      storageHost = undefined;
+      return;
+    }
+    const sameHost = storageHost === host?.id;
+    if (!sameHost || stores.length + 1 !== storageSelect.options.length ||
+        stores.some((store, index) => store.id !== storageSelect.options[index + 1].value)) {
+      const selected = sameHost ? storageSelect.value : '';
+      storageSelect.replaceChildren(new Option('Choose a storage', ''), ...stores.map(store => new Option(store.id, store.id)));
+      storageSelect.value = stores.some(store => store.id === selected) ? selected : '';
+      storageHost = host?.id;
+      refreshSelect(storageSelect);
+    }
+    return stores.find(store => store.id === storageSelect.value);
+  }
+
   function updateControls() {
     const host = hosts?.find(host => host.id === select.value);
-    const capacity = host && [host.cpus, host.availableMemory, host.availableDisk];
+    const storage = showStorages(host);
+    const disk = host?.kind === 'proxmox' ? storage ?? null : host;
+    const capacity = [host?.cpus, host?.availableMemory, disk?.availableDisk];
     fields.forEach((field, index) => {
       const { max } = sizing[index];
-      field.max = String(capacity ? Math.min(max, Math.floor(capacity[index])) : max);
+      field.max = String(Math.min(max, Math.floor(capacity[index] ?? max)));
     });
     const fits = fields.every(field => field.validity.valid);
     const message = status.textContent || (!hosts ? 'Checking for online hosts…' : !hosts.length ? 'No hosts are online'
       : !host ? 'All online hosts are busy' : host.busy ? 'This host is busy'
-      : fields.some(field => Number(field.max) < Number(field.min)) ? 'This host has too few free resources'
+      : host.kind === 'proxmox' && !host.storages.length ? 'This node has no active storage that supports VM images'
+      : host.kind === 'proxmox' && !storage ? 'Choose a disk storage'
+      : fields.some(field => Number(field.max) < Number(field.min)) ? 'Not enough free CPU, RAM or disk space'
       : !fits ? 'Check the CPU, RAM and disk sizes in Advanced' : '');
-    text(resources, host && !status.textContent ? hostResources(host) : '');
+    text(resources, host && !status.textContent ? hostResources(host, disk) : '');
     text(guide, message);
     open.disabled = submitting;
-    select.disabled = Boolean(status.textContent || !hosts?.some(host => !host.busy));
-    create.disabled = select.disabled || !host || host.busy || !name.value.trim() || !fits;
+    select.toggleAttribute('disabled', Boolean(status.textContent || !hosts?.some(host => !host.busy)));
+    create.disabled = select.disabled || !host || host.busy || !name.value.trim() || !fits || host.kind === 'proxmox' && !storage;
   }
 
   function showHosts(next: Host[]) {
     const previous = hosts;
     const sameOptions = previous?.length === next.length && next.every((host, index) =>
-      host.id === previous[index].id && host.busy === previous[index].busy);
+      host.id === previous[index].id && host.busy === previous[index].busy && hostLabel(host.id, host) === hostLabel(host.id, previous[index]));
     hosts = next;
     if (sameOptions) return;
     const selected = select.value;
     const options = next.map(host => {
-      const option = new Option(host.busy ? `${host.id} (busy)` : host.id, host.id);
+      const label = hostLabel(host.id, host);
+      const option = new Option(host.busy ? `${label} · busy` : label, host.id);
       option.disabled = host.busy;
       return option;
     });
     const available = next.find(host => !host.busy);
     if (!available) options.unshift(new Option('No available hosts', ''));
     select.replaceChildren(...options);
-    select.value = next.some(host => host.id === selected && !host.busy) ? selected : available?.id ?? '';
+    select.value = next.some(host => host.id === selected && (dialog.open || !host.busy)) ? selected : available?.id ?? '';
     refreshSelect(select);
   }
 
@@ -284,7 +345,7 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
     }
     if (!target.id) history.replaceState({ provisioning: { ...target, id: job.id } }, '');
     if (job.status === 'failed') {
-      showProgress('Agent creation failed', true);
+      showProgress('Agent creation failed. Check the host worker logs', true);
       return false;
     }
     showProgress(job.status === 'creating' ? 'Creating VM…' : 'Connecting agent…');
@@ -360,7 +421,8 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   form.addEventListener('input', updateControls);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (!create.disabled) void submit({ host: select.value, name: name.value.trim(), group: groupSelect.value, ...readSizes(fields) }, dialog);
+    if (!create.disabled) void submit({ host: select.value, name: name.value.trim(), group: groupSelect.value, ...readSizes(fields),
+      storage: storageField.hidden ? undefined : storageSelect.value }, dialog);
   });
 
   async function submit(agent: Create, activeDialog: HTMLDialogElement) {
@@ -427,14 +489,18 @@ const machineResult: Partial<Record<MachineAction, { status: Machine['status']; 
 };
 type Machine = Sizes & {
   host: string;
+  kind?: HostPlatform['kind'];
+  node?: string;
   arch?: string;
+  storage?: string;
   status: 'running' | 'stopped' | 'unknown' | 'host-offline' | 'unmanaged';
   capacity?: Capacity;
-  android?: { name: string; serial: string; assigned?: string; ready: boolean };
+  android?: HostAndroid;
   runner: 'offline' | 'idle' | 'running' | 'finished' | 'error';
   busy: boolean;
   action?: string;
   backupComplete?: boolean;
+  backupBlock?: string;
   error?: string;
   name: string;
 };
@@ -468,7 +534,8 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
       <button type="button" class="secondary" value="duplicate" aria-haspopup="dialog">Duplicate</button>
       <button type="button" class="secondary machine-delete" value="delete">Delete</button>
     </div>
-    <p class="provisioning-resources"><span id="backup-machine-note">Backup stops and restarts a running VM. </span><a href="/settings/backups">View backups</a></p>
+    <p class="provisioning-resources" data-lima-backup><span id="backup-machine-note">Backup stops and restarts a running VM. </span><a href="/settings/backups">View backups</a></p>
+    <p class="provisioning-resources" data-proxmox-note hidden></p>
     <p class="machine-status save-status" role="status"></p>
     <div class="machine-android" hidden>
       <p id="machine-android-status" class="provisioning-resources" role="status"></p>
@@ -521,6 +588,8 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
   const status = section.querySelector<HTMLElement>('.machine-status')!;
   const terminalButton = section.querySelector<HTMLButtonElement>('.machine-heading button')!;
   const buttons = section.querySelectorAll<HTMLButtonElement>('.machine-actions button, .machine-android button');
+  const limaBackup = section.querySelector<HTMLElement>('[data-lima-backup]')!;
+  const proxmoxNote = section.querySelector<HTMLElement>('[data-proxmox-note]')!;
   const androidRow = section.querySelector<HTMLElement>('.machine-android')!;
   const androidStatus = androidRow.querySelector('p')!;
   const androidButton = androidRow.querySelector('button')!;
@@ -561,6 +630,7 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
 
   function can(action: MachineAction) {
     if (!machine || loadError || machine.action || commands.has(id) || working()) return false;
+    if (machine.kind === 'proxmox' && (action === 'duplicate' || action === 'backup' || action === 'attach-android' || action === 'detach-android')) return false;
     const android = machine.android;
     if (action === 'attach-android') return Boolean(android && !android.assigned) && machine.status === 'running' &&
       (machine.runner === 'idle' || machine.runner === 'finished');
@@ -585,7 +655,8 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
         field.max = String(Math.min(max, Math.floor(Math.max(current[name], limits[index]))));
       });
       resizeFields[2].min = String(Math.max(sizing[2].min, current.disk));
-      text(resizeResources, hostResources(capacity));
+      text(resizeResources, current.kind === 'proxmox' && !capacity.disk
+        ? `${hostResources(capacity, null)} · Disk growth requires active VM storage` : hostResources(capacity));
     }
     const pending = commands.get(id);
     const available = can('resize');
@@ -634,12 +705,19 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
     const android = machine?.android;
     const assigned = android?.assigned === id;
     const assignment = assigned ? 'Assigned to this agent' : android?.assigned ? 'Assigned to another agent' : 'Not assigned';
-    androidRow.hidden = !android;
+    const proxmox = machine?.kind === 'proxmox';
+    limaBackup.hidden = proxmox;
+    proxmoxNote.hidden = !proxmox;
+    text(proxmoxNote, proxmox ? `Android and duplication require Lima. ${machine?.backupBlock ?? ''}` : '');
+    androidRow.hidden = !android || proxmox;
     text(androidStatus, android ? `Android: ${android.name} · ${assignment}${android.assigned ? android.ready ? ' · Connected' : ' · Waiting for connection' : ''}` : '');
     androidButton.hidden = Boolean(android?.assigned && !assigned);
     androidButton.value = assigned ? 'detach-android' : 'attach-android';
     text(androidButton, assigned ? 'Detach device' : 'Attach device');
-    for (const button of buttons) button.disabled = !can(button.value as MachineAction);
+    for (const button of buttons) {
+      if (button.value === 'backup' || button.value === 'duplicate') button.hidden = proxmox;
+      button.disabled = !can(button.value as MachineAction);
+    }
     updateResize();
     if (duplicateDialog.open) {
       if (!can('duplicate')) duplicateDialog.close();
@@ -654,12 +732,13 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
   }
 
   function showMachine(info?: Machine) {
-    ssh.hidden = !info?.host;
+    ssh.hidden = !info?.host || info.kind === 'proxmox';
     text(ssh.querySelector('strong')!, info?.host ?? '');
-    text(host, info?.status === 'host-offline' ? `${info.host} (offline)` : info?.host || '—');
+    const owner = info?.host ? hostLabel(info.host, info) : '—';
+    text(host, info?.status === 'host-offline' ? `${owner} (offline)` : owner);
     text(runner, !info ? '—' : info.runner === 'running' ? 'Working'
       : info.runner === 'finished' ? 'Idle' : label(info.runner));
-    text(resources, info?.cpus ? `${info.arch ? info.arch + ' · ' : ''}CPU: ${info.cpus} · RAM: ${size.format(info.memory)} GiB · Disk: ${size.format(info.disk)} GiB` : '—');
+    text(resources, info?.cpus ? `${info.arch ? info.arch + ' · ' : ''}CPU: ${info.cpus} · RAM: ${size.format(info.memory)} GiB · Disk: ${size.format(info.disk)} GiB${info.storage ? ` (${info.storage})` : ''}` : '—');
   }
 
   function stopRefresh() {

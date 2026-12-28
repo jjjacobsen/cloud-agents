@@ -27,8 +27,6 @@
 }
 .run-fields :is(input, select, textarea):focus-visible { background: var(--subtle); }
 .run-fields textarea { resize: vertical; }
-.run-admin { display: flex; align-items: start; gap: 8px; font-size: 14px; }
-.run-admin input { flex: none; width: 1rem; height: 1rem; margin: 2px 0 0; accent-color: var(--accent); }
 #run-dialog .run-actions { justify-content: end; }
 .run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 

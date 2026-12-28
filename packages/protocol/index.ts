@@ -2,7 +2,7 @@ import type { ViewerRequest, ViewerResponse } from './viewer.ts';
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
 import type { RunOptions, RunStats } from './runs.ts';
-import type { UsageResult } from './usage.ts';
+import type { UsageRequest, UsageResult } from './usage.ts';
 import type { McpRequest, McpResult } from './mcp.ts';
 import type { SkillRequest, SkillResult } from './skills.ts';
 import type { AdminToolRequest, AdminToolResult } from './admin-tools.ts';
@@ -41,6 +41,7 @@ export type WorkerActivity = {
 export type ModelChoice = { provider?: string; modelId: string; thinking: string };
 export type ClassifierChoice = { provider: string; modelId: string };
 export type ModelCatalog = {
+  local?: { baseUrl: string; hasKey: boolean; modelId?: string; contextWindow?: number };
   imageModels?: ImageModel[];
   classifierModels?: ClassifierChoice[];
   provider: string;
@@ -49,6 +50,11 @@ export type ModelCatalog = {
   providers: { id: string; name: string; apiKey: boolean; oauth: boolean; connected: boolean }[];
 };
 export type ProviderRequest = { provider: string; method: 'api_key' | 'oauth'; key?: string };
+export const localProviderId = 'local-openai';
+export type LocalProviderRequest =
+  | { method: 'local-save'; baseUrl: string; modelId?: string; key?: string | null; contextWindow?: number }
+  | { method: 'local-remove' };
+export type AuthorizationRequest = ProviderRequest | LocalProviderRequest | { method: 'refresh' };
 export type ProviderPrompt =
   | { type: 'text' | 'secret' | 'manual_code'; message: string; placeholder?: string }
   | { type: 'select'; message: string; options: readonly { id: string; label: string; description?: string }[] };
@@ -116,13 +122,13 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: strin
   | { type: 'handoffResult'; id: string; error?: string }
   | { type: 'adminToolResult'; id: string; result: AdminToolResult }
   | { type: 'history'; id: string; before: number; tools?: number; thread?: string }
-  | { type: 'usage'; id: string }
+  | (UsageRequest & { id: string })
   | { type: 'mcp'; id: string; request: McpRequest }
   | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
   | { type: 'environment'; id: string; request: EnvironmentRequest }
   | { type: 'workspace'; id: string; request: WorkspaceRequest }
-  | { type: 'authorize'; id: string; request: ProviderRequest | { method: 'refresh' } }
+  | { type: 'authorize'; id: string; request: AuthorizationRequest }
   | { type: 'authReply'; id: string; promptId: string; answer: string }
   | { type: 'cancelAuth'; id: string }
   | { type: 'configure'; config: RunnerConfig };
@@ -134,7 +140,7 @@ export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'adminTool'; id: string; runId: string; grant: string; request: AdminToolRequest }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
-  | { type: 'usage'; id: string; result: UsageResult }
+  | { type: 'usage'; id: string; result: UsageResult | { error: string } }
   | { type: 'mcp'; id: string; result: McpResult }
   | { type: 'skills'; id: string; result: SkillResult }
   | { type: 'image'; id: string; picture?: Picture }

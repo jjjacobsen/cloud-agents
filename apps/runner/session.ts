@@ -33,7 +33,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { Handoff, HistoryPage, ProviderRequest, RunnerConfig, ThreadSpec, View } from '../../packages/protocol/index.ts';
+import { localProviderId, type AuthorizationRequest, type Handoff, type HistoryPage, type RunnerConfig, type ThreadSpec, type View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
 import { saveAttachments } from './attachments.ts';
@@ -45,7 +45,8 @@ import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.t
 import { makeSkillInstaller, manageSkills } from './skills.ts';
 import { search } from './search.ts';
 import { makeCodemodeSandbox } from './codemode.ts';
-import { authorize, makeModelSelection, makeRealModels } from './models.ts';
+import { authorize, makeModelSelection, makeRealModels, updateLocalCatalog } from './models.ts';
+import { LocalModelsError } from './local-models.ts';
 import type { ProviderInteraction } from './providers.ts';
 import { makeMcp } from './mcp.ts';
 import { makeRunConfig } from './run-config.ts';
@@ -102,8 +103,16 @@ function makeDemoModels() {
 
 function realCompactionSettings(models: Models): CompactionSettings {
   const stock = DEFAULT_COMPACTION_POLICY;
-  const modelOverrides: Record<string, { backgroundTokens: number }> = {};
+  const modelOverrides: Record<string, Partial<typeof stock>> = {};
   for (const { provider, id, contextWindow } of models.getModels()) {
+    if (provider === localProviderId) {
+      modelOverrides[`${provider}/${id}`] = {
+        reserveTokens: Math.min(stock.reserveTokens, Math.floor(contextWindow / 8)),
+        keepRecentTokens: Math.min(stock.keepRecentTokens, Math.floor(contextWindow / 4)),
+        backgroundTokens: Math.min(stock.backgroundTokens, Math.floor(contextWindow / 4)),
+      };
+      continue;
+    }
     // Change only the background trigger. The reserve also sets the summary output limit.
     const backgroundTokens = contextWindow - stock.reserveTokens - 200_000;
     if (backgroundTokens > stock.backgroundTokens) modelOverrides[`${provider}/${id}`] = { backgroundTokens };
@@ -225,11 +234,12 @@ export async function openSession(path: string, publish: (view: View, thread?: s
     throw new Error('--guest requires the Linux guest cloud-runner account');
   }
   const model = modelConfig ?? demoModel;
-  const models = modelConfig ? await makeRealModels(modelConfig) : makeDemoModels();
+  const { models: providerModels, local } = await makeRealModels(modelConfig);
+  const models = modelConfig ? providerModels : makeDemoModels();
   let compaction = modelConfig ? realCompactionSettings(models) : { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 };
   const { catalog, select } = await makeModelSelection(models, model);
-  const providerModels = modelConfig ? models : await makeRealModels();
   const providerCatalog = modelConfig ? catalog : (await makeModelSelection(providerModels, { provider: '', modelId: '' })).catalog;
+  providerCatalog.local = local.info;
   const runConfig = makeRunConfig(initialConfig, select);
   const runs = makeRuns(completionFor, runConfig, sendAdmin, sendHandoff);
   const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
@@ -413,7 +423,9 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       if (closing || (thread !== undefined && !wanted.has(thread))) return;
       const { model, thinkingLevel } = runConfig.orchestrator;
       const { provider, modelId } = model!;
-      const contextWindow = models.getModel(provider, modelId)!.contextWindow;
+      const contextWindow = models.getModel(provider, modelId)?.contextWindow;
+      const worker = runConfig.worker?.model;
+      const workerMissing = worker?.provider === localProviderId && !models.getModel(worker.provider, worker.modelId);
       const view: View = {
         ...current,
         queue: [...current.queue, ...runs.queue.map(({ text, target }) =>
@@ -424,7 +436,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
         status: runs.failed ? 'error' : runs.busy ? 'running' : current.status,
         compacting: current.compacting || runs.compacting,
         gitStatus,
-        ...(guest && !modelConfig ? { modelRequired: true } : {
+        ...(guest && !modelConfig || !contextWindow || workerMissing ? { modelRequired: true } : {
           context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
         }),
       };
@@ -608,7 +620,15 @@ export async function openSession(path: string, publish: (view: View, thread?: s
           return run ? { ...message, run } : message;
         }) };
       },
-      async authorize(request: ProviderRequest | { method: 'refresh' }, interaction: ProviderInteraction) {
+      async authorize(request: AuthorizationRequest, interaction: ProviderInteraction) {
+        if (request.method === 'local-save' || request.method === 'local-remove') {
+          if (runs.busy || runs.queue.length) throw new LocalModelsError('Wait for the agent to be idle before changing the local endpoint');
+          const detail = await local.manage(request, interaction.signal);
+          await updateLocalCatalog(providerModels, providerCatalog, local.info);
+          if (modelConfig) compaction = realCompactionSettings(models);
+          emitViews();
+          return detail;
+        }
         const detail = await authorize(providerModels, providerCatalog, request, interaction);
         if (modelConfig) compaction = realCompactionSettings(models);
         return detail;

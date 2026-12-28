@@ -3,15 +3,27 @@
 set -euo pipefail
 
 mise_version=2026.12.17 node_version=24.24.0 mise_data=/opt/mise
+mise_sha_arm64=c7d8159bbfa8539d91153066784d19de8f7c204f870dd2ad11f1bb12590dfb6a
+mise_sha_x64=1329f4460fb0b3cb086a9ed41d638bc962061e2830371bbc2d3e2e9828c12da6
 node_bin=$mise_data/installs/node/$node_version/bin
 
 check_guest() {
+  local machine
+  machine=$(uname -m)
   # shellcheck source=/dev/null
   source /etc/os-release
-  if [[ $EUID != 0 || $ID != ubuntu || $VERSION_ID != 24.04 || $(uname -m) != aarch64 ]]; then
-    echo 'Expected an Ubuntu 24.04 ARM64 guest.' >&2
+  if [[ $EUID != 0 || $ID != ubuntu || $VERSION_ID != 24.04 || ( $machine != aarch64 && $machine != x86_64 ) ]]; then
+    echo 'Expected an Ubuntu 24.04 ARM64 or AMD64 guest.' >&2
     return 1
   fi
+  case $machine in
+    aarch64) linux_arch=arm64 mise_sha=$mise_sha_arm64 ;;
+    x86_64) linux_arch=x64 mise_sha=$mise_sha_x64 ;;
+  esac
+}
+
+pi_env() {
+  printf '@earendil-works/pi-env/bin/pi-env-linux-%s/pi-env\n' "$linux_arch"
 }
 
 ubuntu_packages() {
@@ -46,8 +58,8 @@ install_mise() (
   tmp=$(mktemp -d)
   trap 'rm -rf -- "$tmp"' EXIT
   cd "$tmp"
-  wget -q --timeout=30 --tries=3 "https://github.com/jdx/mise/releases/download/v$mise_version/mise-v$mise_version-linux-arm64.tar.gz" -O mise.tar.gz
-  echo 'c7d8159bbfa8539d91153066784d19de8f7c204f870dd2ad11f1bb12590dfb6a  mise.tar.gz' | sha256sum -c -
+  wget -q --timeout=30 --tries=3 "https://github.com/jdx/mise/releases/download/v$mise_version/mise-v$mise_version-linux-$linux_arch.tar.gz" -O mise.tar.gz
+  printf '%s  mise.tar.gz\n' "$mise_sha" | sha256sum -c -
   tar -xzf mise.tar.gz mise/bin/mise
   install -m 755 mise/bin/mise /usr/local/bin/mise
 )

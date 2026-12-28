@@ -1,20 +1,25 @@
 import { setupBackupSchedule } from './backup-schedule.ts';
+import { setupCopy } from './copy.ts';
 
 type Backup = { directory: string; file: string; version: string; name?: string; host?: string; kind: 'vm' | 'installation' | 'unknown'; encrypted: boolean; created: string; bytes: number; canRestore: boolean; reason?: string; existing: boolean };
 type Storage = { encrypted: boolean; locations: { directory: string; selected: boolean; isDefault: boolean; error?: string }[] };
 type Operation = { id: string; name: string; action: 'backup' | 'restore' | 'start'; error?: string; done?: boolean };
-type Installation = { queued: boolean; running: boolean; last?: number; error?: string };
+type Installation = { queued: boolean; running: boolean; last?: number; error?: string; blocked?: string };
 type Backups = { storage: Storage; backups: Backup[]; operations: Operation[]; installation: Installation };
 
 const timeout = 10_000;
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const size = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const progress = { backup: ['Backing up…', 'Backup complete'], restore: ['Restoring…', 'Restore complete'], start: ['Starting…', 'VM started'] };
-let refreshBackups: (() => Promise<void>) | undefined;
+let view: ReturnType<typeof mountBackups> | undefined;
 
 export function setupBackups() {
-  void (refreshBackups ??= mountBackups())();
+  void (view ??= mountBackups()).refresh();
   setupBackupSchedule(document.querySelector<HTMLElement>('#installation-backup-schedule')!);
+}
+
+export function closeBackups() {
+  view?.close();
 }
 
 function fileSize(bytes: number) {
@@ -35,17 +40,16 @@ function status(element: HTMLElement, message: string, error = false) {
 function mountBackups() {
   const mount = document.querySelector<HTMLElement>('#backups')!;
   mount.innerHTML = `
-    <section class="settings-card">
-      <h3>Installation backup</h3>
-      <p>Save the web state and all managed VMs in one archive. Idle running VMs stop and restart one at a time</p>
-      <div class="save-actions"><button type="button" class="installation-backup" disabled>Back up installation</button><p class="save-status installation-status" role="status"></p></div>
+    <section class="settings-card full-backup">
+      <h3>Full backup</h3>
+      <div class="save-actions"><button type="button" class="installation-backup" aria-haspopup="dialog" disabled>Back up everything</button><p class="save-status installation-status" role="status"></p></div>
     </section>
     <section id="installation-backup-schedule"></section>
     <section class="settings-card backup-storage" aria-label="Backup storage">
       <h3>Destinations</h3>
       <div class="backup-destinations"></div>
       <form class="backup-add">
-        <label>Existing private directory on the web host<input type="text" required autocomplete="off" spellcheck="false" placeholder="/absolute/path"></label>
+        <label>Directory on the client server<input type="text" required autocomplete="off" spellcheck="false" placeholder="/absolute/path"></label>
         <button type="submit" class="secondary" disabled>Add destination</button>
       </form>
       <h3>Encryption</h3>
@@ -56,8 +60,7 @@ function mountBackups() {
       </div>
       <p class="save-status backup-storage-status" role="status"></p>
     </section>
-    <p>Copy archives from the listed web-host path. Decrypt offline with <code>ops/decrypt-backup.ts</code>. See <code>docs/installation-backups.md</code> for installation recovery</p>
-    <p>Restore a stopped or deleted VM on its original host. Only restore trusted archives</p>
+    <p>Decrypt offline with <code>ops/decrypt-backup.ts</code>. See <code>docs/installation-backups.md</code> for full backup recovery</p>
     <p class="save-status backup-status" role="status">Loading backups…</p>
     <p class="save-status backup-action-status" role="status"></p>
     <ul class="backup-operations" aria-live="polite" hidden></ul>
@@ -76,6 +79,16 @@ function mountBackups() {
         </div>
       </li>
     </template>
+    <dialog class="provisioning-dialog backup-confirmation" aria-labelledby="full-backup-title" aria-describedby="full-backup-description">
+      <form class="settings-card">
+        <h3 id="full-backup-title">Back up everything?</h3>
+        <p id="full-backup-description">A full backup saves client data and all managed VMs in one archive. It waits for agents to finish their work, then stops and restarts each running VM, one at a time. Stopped VMs stay stopped</p>
+        <div class="provisioning-actions">
+          <button type="button" class="secondary" autofocus>Cancel</button>
+          <button type="submit">Back up everything</button>
+        </div>
+      </form>
+    </dialog>
     <dialog class="provisioning-dialog backup-confirmation" aria-labelledby="restore-backup-title">
       <form class="settings-card">
         <h3 id="restore-backup-title">Restore backup</h3>
@@ -103,8 +116,8 @@ function mountBackups() {
     <dialog class="provisioning-dialog backup-confirmation backup-recovery" aria-labelledby="backup-recovery-title">
       <form class="settings-card" autocomplete="off">
         <h3 id="backup-recovery-title">Save the recovery secret</h3>
-        <p>Save this secret offline now. The web host never receives it. Without it, you cannot decrypt these backups</p>
-        <label>Recovery secret<textarea readonly rows="5" spellcheck="false"></textarea></label>
+        <p>Save this secret offline now. The client server never receives it. Without it, you cannot decrypt these backups</p>
+        <div class="key-value"><code></code><button type="button" class="secondary" aria-label="Copy recovery secret">Copy</button></div>
         <label class="choice"><input type="checkbox" required>I saved the recovery secret offline</label>
         <p class="save-status backup-recovery-status" role="status"></p>
         <div class="provisioning-actions">
@@ -128,9 +141,12 @@ function mountBackups() {
   const operations = mount.querySelector<HTMLUListElement>('.backup-operations')!;
   const list = mount.querySelector<HTMLUListElement>('.backup-list')!;
   const template = mount.querySelector('template')!;
-  const [dialog, deleteDialog, recoveryDialog] = mount.querySelectorAll('dialog');
+  const [fullDialog, dialog, deleteDialog, recoveryDialog] = mount.querySelectorAll('dialog');
+  const fullForm = fullDialog.querySelector('form')!;
+  const confirmFull = fullForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const recoveryForm = recoveryDialog.querySelector('form')!;
-  const recoverySecret = recoveryForm.querySelector('textarea')!;
+  const recoverySecret = recoveryForm.querySelector('code')!;
+  const resetCopy = setupCopy(recoveryForm.querySelector<HTMLButtonElement>('.key-value button')!, () => recoverySecret.textContent);
   const saved = recoveryForm.querySelector('input')!;
   const recoveryStatus = recoveryForm.querySelector<HTMLElement>('.backup-recovery-status')!;
   const enable = recoveryForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
@@ -251,9 +267,7 @@ function mountBackups() {
       ]);
       if (visible() && !storage?.encrypted) {
         pendingKey = encode(publicKey);
-        recoverySecret.value = encode(privateKey);
-        saved.checked = false;
-        enable.disabled = true;
+        recoverySecret.textContent = encode(privateKey);
         status(recoveryStatus, '');
         recoveryDialog.showModal();
       }
@@ -266,19 +280,25 @@ function mountBackups() {
       void changeStorage({ action: 'unencrypt', confirmation: true });
     }
   });
-  function clearRecovery() { pendingKey = recoverySecret.value = ''; }
-  recoveryDialog.addEventListener('close', clearRecovery);
-  window.addEventListener('pagehide', () => { clearRecovery(); recoveryDialog.close(); });
-  recoveryForm.querySelector('button[type="button"]')!.addEventListener('click', () => recoveryDialog.close());
+  function closeRecovery() {
+    pendingKey = recoverySecret.textContent = '';
+    saved.checked = false;
+    enable.disabled = true;
+    resetCopy();
+    recoveryDialog.close();
+  }
+  recoveryDialog.addEventListener('cancel', event => { event.preventDefault(); closeRecovery(); });
+  window.addEventListener('pagehide', closeRecovery);
+  recoveryForm.querySelector('.provisioning-actions button[type="button"]')!.addEventListener('click', closeRecovery);
   saved.addEventListener('change', () => { enable.disabled = !saved.checked; });
   recoveryForm.addEventListener('submit', async event => {
     event.preventDefault();
-    if (pendingKey && saved.checked && await changeStorage({ action: 'encrypt', publicKey: pendingKey, saved: true })) recoveryDialog.close();
+    if (pendingKey && saved.checked && await changeStorage({ action: 'encrypt', publicKey: pendingKey, saved: true })) closeRecovery();
   });
 
   function backupRow(backup: Backup) {
     const row = template.content.cloneNode(true) as DocumentFragment;
-    const kind = backup.kind === 'installation' ? 'Installation backup' : backup.kind === 'vm' ? 'VM backup' : 'Backup';
+    const kind = backup.kind === 'installation' ? 'Full backup' : backup.kind === 'vm' ? 'VM backup' : 'Backup';
     const name = backup.name ?? (backup.encrypted ? `Encrypted ${kind.toLowerCase()}` : kind);
     row.querySelector('h3')!.textContent = name;
     const [host, bytes] = row.querySelectorAll('span');
@@ -289,7 +309,7 @@ function mountBackups() {
     created.textContent = date.format(new Date(backup.created));
     const path = `${backup.directory.replace(/\/$/, '')}/${backup.file}`;
     row.querySelector('code')!.textContent = path;
-    const reason = backup.encrypted ? 'Decrypt offline first' : backup.kind === 'installation' ? 'Use the installation recovery procedure' : backup.reason;
+    const reason = backup.encrypted ? 'Decrypt offline first' : backup.kind === 'installation' ? 'Use the full backup recovery procedure' : backup.reason;
     row.querySelector('.backup-reason')!.textContent = backup.canRestore ? '' : reason || 'Restore unavailable';
     const restore = row.querySelector<HTMLButtonElement>('button[value="restore"]')!;
     restore.setAttribute('aria-label', `Restore backup for ${name}`);
@@ -349,12 +369,18 @@ function mountBackups() {
     deleteDialog.close();
   }
 
+  function close() {
+    fullDialog.close();
+    closeConfirmations();
+    closeRecovery();
+  }
+
   function renderInstallation(installation: Installation) {
-    backUpInstallation.disabled = postingInstallation || installation.queued || installation.running;
-    if (installation.queued || installation.running) installationRequestError = '';
-    const error = installationRequestError || installation.error;
-    status(installationStatus, installation.running ? 'Backup running…' : installation.queued ? 'Waiting for idle hosts and agents' :
-      error || (installation.last ? `Last manual backup: ${date.format(installation.last)}` : ''), Boolean(error && !installation.running && !installation.queued));
+    confirmFull.disabled = backUpInstallation.disabled = postingInstallation || installation.queued || installation.running || Boolean(installation.blocked);
+    if (installation.queued || installation.running || installation.blocked) installationRequestError = '';
+    const error = installation.blocked || installationRequestError || installation.error;
+    status(installationStatus, installation.blocked || (installation.running ? 'Backup running…' : installation.queued ? 'Waiting for idle hosts and agents' :
+      error || (installation.last ? `Last manual backup: ${date.format(installation.last)}` : '')), Boolean(installation.blocked || error && !installation.running && !installation.queued));
   }
 
   function render(next: Backups) {
@@ -382,11 +408,7 @@ function mountBackups() {
 
   async function refresh() {
     window.clearTimeout(timer);
-    if (!visible()) {
-      closeConfirmations();
-      recoveryDialog.close();
-      return;
-    }
+    if (!visible()) return close();
     if (document.hidden || request || posting || postingInstallation || updatingStorage) return;
     const controller = request = new AbortController();
     const { signal } = controller;
@@ -434,8 +456,11 @@ function mountBackups() {
     void refresh();
   }
 
-  backUpInstallation.addEventListener('click', async () => {
-    if (!data || postingInstallation || !visible()) return;
+  backUpInstallation.addEventListener('click', () => fullDialog.showModal());
+  fullForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!data || confirmFull.disabled || !visible()) return;
+    fullDialog.close();
     postingInstallation = true;
     installationRequestError = '';
     backUpInstallation.disabled = true;
@@ -449,7 +474,7 @@ function mountBackups() {
       if (!response.ok) installationRequestError = (await response.json()).error;
       else data.installation = { ...data.installation, queued: true, error: undefined };
     } catch {
-      installationRequestError = 'Could not queue the installation backup';
+      installationRequestError = 'Could not queue the full backup';
     } finally {
       postingInstallation = false;
       renderInstallation(data.installation);
@@ -459,7 +484,7 @@ function mountBackups() {
 
   confirmation.addEventListener('input', () => { submit.disabled = confirmation.value !== target?.name; });
   checkbox.addEventListener('change', () => { confirmDelete.disabled = !checkbox.checked; });
-  for (const confirmationDialog of [dialog, deleteDialog]) {
+  for (const confirmationDialog of [fullDialog, dialog, deleteDialog]) {
     confirmationDialog.querySelector('button[type="button"]')!.addEventListener('click', () => confirmationDialog.close());
   }
   form.addEventListener('submit', event => {
@@ -473,5 +498,5 @@ function mountBackups() {
   window.addEventListener('popstate', () => void refresh());
   window.addEventListener('pageshow', event => { if (event.persisted) void refresh(); });
   document.addEventListener('visibilitychange', () => void refresh());
-  return refresh;
+  return { refresh, close };
 }

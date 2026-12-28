@@ -1,17 +1,17 @@
-import { createHash } from 'node:crypto';
-import type { ProviderUsage, UsageProvider, UsageResult, UsageWindow } from '../../packages/protocol/usage.ts';
+import { createHash, createHmac } from 'node:crypto';
+import type { CreditProvider, ProviderUsage, UsageProvider, UsageResult, UsageWindow } from '../../packages/protocol/usage.ts';
 import { AgentCredentials } from './providers.ts';
 
 const endpoints = {
   'openai-codex': 'https://chatgpt.com/backend-api/wham/usage',
   'opencode-go': 'https://opencode.ai/inference/go/v1/usage',
-  openrouter: 'https://openrouter.ai/api/v1/key',
+  openrouter: 'https://openrouter.ai/api/v1/credits',
+  'vercel-ai-gateway': 'https://ai-gateway.vercel.sh/v1/credits',
 };
 const credentials = new AgentCredentials();
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const bearer = /^[\w.~+/-]+=*$/;
 const responseLimit = 256 * 1024;
-const dayMs = 86_400_000;
 
 const object = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined;
@@ -101,30 +101,24 @@ async function openCodeUsage(token: string, now: number): Promise<ProviderUsage>
   return windows.length ? { provider: 'opencode-go', status: 'ok', windows } : { provider: 'opencode-go', status: 'unavailable' };
 }
 
-function routerReset(schedule: unknown, now: number) {
-  const date = new Date(now);
-  const midnight = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-  if (schedule === 'daily') return midnight + dayMs;
-  if (schedule === 'weekly') return midnight + (7 - (date.getUTCDay() + 6) % 7) * dayMs;
-  if (schedule === 'monthly') return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
-}
-
-async function openRouterUsage(token: string, now: number): Promise<ProviderUsage> {
-  const data = object((await fetchUsage('openrouter', token))?.data);
-  const usageUsd = finite(data?.usage);
-  const limitUsd = data?.limit === null ? null : finite(data?.limit);
-  if (usageUsd === undefined || usageUsd < 0 || limitUsd === undefined || (limitUsd !== null && limitUsd < 0)) {
-    return { provider: 'openrouter', status: 'unavailable' };
+async function creditUsage(provider: CreditProvider, token: string): Promise<ProviderUsage> {
+  const payload = await fetchUsage(provider, token);
+  let balanceUsd;
+  if (provider === 'openrouter') {
+    const data = object(payload?.data);
+    // Grant credits can have separate restrictions. Do not count them as prepaid balance.
+    const purchased = finite(data?.total_credits);
+    const used = finite(data?.total_usage);
+    if (purchased !== undefined && purchased >= 0 && used !== undefined && used >= 0) balanceUsd = purchased - used;
+  } else {
+    const balance = payload?.balance;
+    if (typeof balance === 'string' && /^-?\d+(?:\.\d+)?$/.test(balance)) balanceUsd = finite(Number(balance));
   }
-  const remaining = finite(data?.limit_remaining);
-  return {
-    provider: 'openrouter', status: 'ok', usageUsd, limitUsd,
-    remainingUsd: limitUsd === null || remaining === undefined ? null : Math.max(0, remaining),
-    resetsAt: limitUsd === null ? undefined : routerReset(data?.limit_reset, now),
-  };
+  return balanceUsd === undefined ? { provider, status: 'unavailable' } : { provider, status: 'ok', balanceUsd };
 }
 
-async function query(provider: UsageProvider, now: number): Promise<ProviderUsage> {
+async function query(provider: UsageProvider, now: number, challenge: Buffer): Promise<ProviderUsage> {
+  let keyGroup: string | undefined;
   try {
     const auth = await credentials.read(provider);
     if (provider === 'openai-codex') {
@@ -138,13 +132,17 @@ async function query(provider: UsageProvider, now: number): Promise<ProviderUsag
     const key = auth?.type === 'api_key' ? auth.key : provider === 'openrouter' && auth?.type === 'oauth' ? auth.access : undefined;
     if (!key) return { provider, status: 'not_configured' };
     if (typeof key !== 'string' || !bearer.test(key)) return { provider, status: 'unavailable' };
-    return await (provider === 'opencode-go' ? openCodeUsage(key, now) : openRouterUsage(key, now));
+    keyGroup = createHmac('sha256', key).update(`cloud-agents:usage:${provider}:v1\0`).update(challenge).digest('hex');
+    const result = await (provider === 'opencode-go' ? openCodeUsage(key, now) : creditUsage(provider, key));
+    return { ...result, keyGroup };
   } catch (error) {
-    return { provider, status: error instanceof Denied ? 'denied' : 'unavailable' };
+    return { provider, status: error instanceof Denied ? 'denied' : 'unavailable', keyGroup };
   }
 }
 
-export async function providerUsage(): Promise<UsageResult> {
+export async function providerUsage(challenge: string): Promise<UsageResult> {
   const fetchedAt = Date.now();
-  return { fetchedAt, providers: await Promise.all((['openai-codex', 'opencode-go', 'openrouter'] as const).map(provider => query(provider, fetchedAt))) };
+  const nonce = Buffer.from(challenge, 'hex');
+  const providers = Object.keys(endpoints) as UsageProvider[];
+  return { fetchedAt, providers: await Promise.all(providers.map(provider => query(provider, fetchedAt, nonce))) };
 }
