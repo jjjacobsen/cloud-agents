@@ -8,9 +8,15 @@ type Viewer = {
   source: WebSocket;
   peer: WebSocket;
   awaiting: boolean;
+  browser: boolean;
   close: (reason?: string) => void;
 };
 const viewers = new Map<string, Viewer>();
+
+export function activeViewer(agent: string, device: string, kind: 'browser' | 'device') {
+  return [...viewers.values()].find(viewer => viewer.agent === agent && viewer.device === device &&
+    viewer.browser === (kind === 'browser') && viewer.peer.readyState === WebSocket.OPEN)?.peer;
+}
 
 export function revokeViewers(device: string, grants?: string[]) {
   for (const viewer of viewers.values()) {
@@ -50,7 +56,7 @@ export function openViewer(peer: WebSocket, agent: string, device: string, sourc
     if (source.readyState !== WebSocket.OPEN) return disconnected();
     source.send(JSON.stringify({ type: 'deviceFrame', id: agent, requestId: id }));
   }
-  const viewer: Viewer = { agent, device, peer, source, awaiting: false, close };
+  const viewer: Viewer = { agent, device, peer, source, browser, awaiting: false, close };
   viewers.set(id, viewer);
   source.once('close', disconnected);
   peer.once('close', () => close());

@@ -3,14 +3,14 @@ import type { MouseInput, KeyInput, ViewerResponse } from '../../../packages/pro
 let dismissViewer: (() => void) | undefined;
 
 function browserControl(
-  dialog: HTMLDialogElement,
+  panel: HTMLElement,
   frame: HTMLCanvasElement,
   send: (event: MouseInput | KeyInput) => void,
   getSize: () => { width: number; height: number },
   report: (message: string, error?: boolean) => void,
 ) {
-  const input = dialog.querySelector('textarea')!;
-  const [control, keyboard, paste] = dialog.querySelectorAll<HTMLButtonElement>('.viewer-actions button');
+  const input = panel.querySelector('textarea')!;
+  const [control, keyboard, paste] = panel.querySelectorAll<HTMLButtonElement>('.viewer-actions button');
   let active = false;
   let pointer: { id: number; touch: boolean; scrolling: boolean; x: number; y: number } | undefined;
   const keys = new Map<string, { key: string; code: string }>();
@@ -49,7 +49,7 @@ function browserControl(
       releaseKeys();
     }
     active = next;
-    dialog.toggleAttribute('data-control', active);
+    panel.toggleAttribute('data-control', active);
     control.setAttribute('aria-pressed', String(active));
     control.textContent = active ? 'Watch only' : 'Take control';
     input.disabled = keyboard.disabled = paste.disabled = !active;
@@ -146,7 +146,7 @@ function browserControl(
   };
   input.addEventListener('compositionend', () => requestAnimationFrame(flushInput));
   input.onblur = releaseKeys;
-  dialog.onpaste = event => {
+  panel.onpaste = event => {
     if (!active) return;
     event.preventDefault();
     sendText(event.clipboardData!.getData('text/plain'));
@@ -169,14 +169,11 @@ function browserControl(
   };
 }
 
-export function openViewer(id: string, name: string, kind: 'browser' | 'device'): HTMLDialogElement {
-  dismissViewer?.();
-  const dialog = document.createElement('dialog');
-  dialog.className = 'viewer';
-  dialog.setAttribute('aria-labelledby', 'viewer-title');
+type ViewerKind = 'browser' | 'device';
+
+function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
   const label = kind === 'browser' ? 'Browser' : 'Device';
-  dialog.innerHTML = `
-    <header><h3 id="viewer-title"></h3><button type="button" class="secondary" autofocus>Close</button></header>
+  panel.insertAdjacentHTML('beforeend', `
     <div class="viewer-screen"><canvas role="img" aria-label="${label} view" hidden></canvas></div>
     <footer>
       <span role="status">Connecting…</span>
@@ -186,11 +183,9 @@ export function openViewer(id: string, name: string, kind: 'browser' | 'device')
         <button type="button" class="secondary" disabled>Paste</button>
       </div>` : ''}
     </footer>
-    ${kind === 'browser' ? '<textarea aria-label="Guest keyboard input" tabindex="-1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" disabled></textarea>' : ''}`;
-  dialog.querySelector('h3')!.textContent = `${label} · ${name}`;
-  const close = dialog.querySelector('button')!;
-  const status = dialog.querySelector<HTMLElement>('[role="status"]')!;
-  const frame = dialog.querySelector('canvas')!;
+    ${kind === 'browser' ? '<textarea aria-label="Guest keyboard input" tabindex="-1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" disabled></textarea>' : ''}`);
+  const status = panel.querySelector<HTMLElement>('[role="status"]')!;
+  const frame = panel.querySelector('canvas')!;
   const context = frame.getContext('2d')!;
   const socket = new WebSocket(`/viewer/${kind}/${encodeURIComponent(id)}`);
   let ended = false;
@@ -204,7 +199,7 @@ export function openViewer(id: string, name: string, kind: 'browser' | 'device')
   function send(event: MouseInput | KeyInput | { type: 'ack' }) {
     if (!disposed && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
   }
-  const enableInput = kind === 'browser' ? browserControl(dialog, frame, send, () => size, report) : undefined;
+  const enableInput = kind === 'browser' ? browserControl(panel, frame, send, () => size, report) : undefined;
   function end(message: string, error = false) {
     if (disposed || ended) return;
     enableInput?.(false);
@@ -245,7 +240,7 @@ export function openViewer(id: string, name: string, kind: 'browser' | 'device')
       frame.hidden = false;
       if (first) enableInput?.(true);
       if (first || frameFailed) {
-        report(kind === 'device' ? 'Read-only' : dialog.hasAttribute('data-control') ? 'Control shared with agent' : 'Watching');
+        report(kind === 'device' ? 'Read-only' : panel.hasAttribute('data-control') ? 'Control shared with agent' : 'Watching');
         frameFailed = false;
       }
       // Background tabs stop requesting frames until the viewer is visible again.
@@ -256,6 +251,35 @@ export function openViewer(id: string, name: string, kind: 'browser' | 'device')
   socket.onerror = () => end(frame.hidden ? 'Cannot connect to viewer' : 'Viewer connection failed', true);
   socket.onclose = event => end(event.reason || (event.code === 4003 ? 'Access denied' : 'Viewer disconnected'), true);
 
+  return () => {
+    enableInput?.(false);
+    disposed = true;
+    socket.close();
+  };
+}
+
+export function mountViewer(host: HTMLElement, id: string, kind: ViewerKind) {
+  const panel = document.createElement('div');
+  panel.className = 'viewer viewer-embedded';
+  host.append(panel);
+  const disconnect = connectViewer(panel, id, kind);
+  return () => {
+    disconnect();
+    panel.remove();
+  };
+}
+
+export function openViewer(id: string, name: string, kind: ViewerKind): HTMLDialogElement {
+  dismissViewer?.();
+  const dialog = document.createElement('dialog');
+  dialog.className = 'viewer';
+  dialog.setAttribute('aria-labelledby', 'viewer-title');
+  dialog.innerHTML = '<header><h3 id="viewer-title"></h3><button type="button" class="secondary" autofocus>Close</button></header>';
+  const label = kind === 'browser' ? 'Browser' : 'Device';
+  dialog.querySelector('h3')!.textContent = `${label} · ${name}`;
+  const close = dialog.querySelector('button')!;
+  const disconnect = connectViewer(dialog, id, kind);
+
   // The software keyboard can shrink only the visual viewport, not the layout viewport.
   const viewport = window.visualViewport;
   function fit() {
@@ -263,12 +287,10 @@ export function openViewer(id: string, name: string, kind: 'browser' | 'device')
     dialog.style.setProperty('--viewer-top', `${viewport!.offsetTop}px`);
   }
   function dismiss() {
-    if (disposed) return;
-    enableInput?.(false);
-    disposed = true;
+    dialog.onclose = null;
+    disconnect();
     if (dialog.open) dialog.close();
     dialog.remove();
-    socket.close();
     viewport?.removeEventListener('resize', fit);
     viewport?.removeEventListener('scroll', fit);
     window.removeEventListener('pagehide', dismiss);

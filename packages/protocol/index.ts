@@ -113,6 +113,9 @@ export type TerminalEvent =
   | { type: 'ready' }
   | { type: 'output'; data: string }
   | { type: 'exit'; error?: string };
+export type FeedbackRequest = { type: 'feedback'; kind: 'browser' | 'device'; text: string; history: string[] };
+export type FeedbackResult = { note?: string; message?: string; error?: string };
+
 export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec; adminGrant?: string })
   | { type: 'watchThreads'; ids: string[] }
   | { type: 'threads'; id: string; automation: string }
@@ -122,6 +125,8 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: strin
   | { type: 'handoffResult'; id: string; error?: string }
   | { type: 'adminToolResult'; id: string; result: AdminToolResult }
   | { type: 'history'; id: string; before: number; tools?: number; thread?: string }
+  | (FeedbackRequest & { id: string })
+  | { type: 'cancelFeedback'; id: string }
   | (UsageRequest & { id: string })
   | { type: 'mcp'; id: string; request: McpRequest }
   | { type: 'skills'; id: string; request: SkillRequest }
@@ -140,6 +145,7 @@ export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'adminTool'; id: string; runId: string; grant: string; request: AdminToolRequest }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
+  | { type: 'feedback'; id: string; result: FeedbackResult }
   | { type: 'usage'; id: string; result: UsageResult | { error: string } }
   | { type: 'mcp'; id: string; result: McpResult }
   | { type: 'skills'; id: string; result: SkillResult }

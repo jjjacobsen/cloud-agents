@@ -3,7 +3,7 @@ import { enhanceSelect, refreshSelect } from './controls.ts';
 const shortcutKey = 'cloud-agents-voice-shortcut';
 const deviceKey = 'cloud-agents-voice-device';
 const maxBytes = 64 * 1024 * 1024;
-const maxDuration = 60 * 60 * 1000;
+export const maxDuration = 60 * 60 * 1000;
 const formats = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
 
 const getVoiceShortcut = () => localStorage.getItem(shortcutKey) ?? '';
@@ -57,7 +57,7 @@ function voiceButton() {
   return button;
 }
 
-async function checkModel(signal: AbortSignal) {
+export async function checkModel(signal: AbortSignal) {
   const response = await fetch('/api/voice/prepare', { method: 'POST', credentials: 'same-origin', signal }).catch(() => undefined);
   const result = response?.ok ? await response.json().catch(() => undefined) : undefined;
   signal.throwIfAborted();
@@ -82,7 +82,7 @@ function waitToRetry(signal: AbortSignal) {
   });
 }
 
-async function requestTranscript(signal: AbortSignal, mime: string, body: Blob | Float32Array<ArrayBuffer>) {
+export async function requestTranscript(signal: AbortSignal, mime: string, body: Blob | Float32Array<ArrayBuffer>) {
   for (let attempt = 0; attempt < 2; attempt++) {
     signal.throwIfAborted();
     const response = await fetch('/api/voice/transcribe', {
@@ -102,13 +102,13 @@ async function requestTranscript(signal: AbortSignal, mime: string, body: Blob |
   throw new Error('Voice transcription was interrupted. Try recording again');
 }
 
-function withDeadline(work: Promise<boolean>, ms: number) {
+export function withDeadline(work: Promise<boolean>, ms: number) {
   let timer: number;
   const timeout = new Promise<false>(resolve => { timer = window.setTimeout(() => resolve(false), ms); });
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
-function loadProcessor(audio?: AudioContext) {
+export function loadProcessor(audio?: AudioContext) {
   if (!audio?.audioWorklet || typeof AudioWorkletNode === 'undefined') return false;
   return withDeadline(audio.audioWorklet.addModule('/voice-processor.js').then(() => true, () => false), 2000);
 }
@@ -196,7 +196,16 @@ function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSo
   };
 }
 
-function stopTracks(stream: MediaStream) {
+export function openVoiceMicrophone() {
+  const device = getVoiceDevice();
+  return navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, deviceId: device ? { exact: device } : undefined } }).catch((error: DOMException) => {
+    if (error.name === 'NotAllowedError') throw new Error('Microphone access was not granted');
+    if (error.name === 'NotFoundError' || error.name === 'OverconstrainedError') throw new Error('Microphone not found');
+    throw new Error('Could not open the microphone');
+  });
+}
+
+export function stopTracks(stream: MediaStream) {
   for (const track of stream.getTracks()) track.stop();
 }
 
@@ -222,6 +231,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   returnToAgent: (id: string) => void;
   onBusy: (busy: boolean) => void;
 }) {
+  voiceSettings ??= bindVoiceSettings();
   const toggle = voiceButton();
   const returnButton = voiceButton();
   returnButton.classList.add('voice-return');
@@ -397,21 +407,16 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     show('opening');
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('This browser cannot record audio');
-      const device = getVoiceDevice();
       try {
         if (typeof AudioContext !== 'undefined') capture.audio = new AudioContext();
       } catch {
         // MediaRecorder does not need a working audio context.
       }
       // Start the microphone request in the gesture, but wait for the model before recording.
-      const media = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, deviceId: device ? { exact: device } : undefined } }).then(stream => {
+      const media = openVoiceMicrophone().then(stream => {
         if (active === capture) capture.stream = stream;
         else stopTracks(stream);
         return stream;
-      }, (error: DOMException) => {
-        if (error.name === 'NotAllowedError') throw new Error('Microphone access was not granted');
-        if (error.name === 'NotFoundError' || error.name === 'OverconstrainedError') throw new Error('Microphone not found');
-        throw new Error('Could not open the microphone');
       });
       // A suspended analyser must not block audio recording.
       if (capture.audio?.state === 'suspended') void capture.audio.resume().catch(() => {});
@@ -484,7 +489,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   discard.addEventListener('click', cancel);
   returnButton.addEventListener('click', returnToOrigin);
   document.addEventListener('keydown', event => {
-    if (!visibleAgent || event.defaultPrevented) return;
+    if (!visibleAgent || event.defaultPrevented || document.querySelector('.feedback-dialog[open]')) return;
     const focus = document.activeElement;
     if (focus !== prompt && focus instanceof HTMLElement && (focus.isContentEditable || focus.matches('input, textarea, select, [role="textbox"]'))) return;
     const shortcut = shortcutFor(event);
@@ -505,89 +510,96 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   };
 }
 
-const microphone = document.querySelector<HTMLSelectElement>('#voice-device')!;
-const detect = document.querySelector<HTMLButtonElement>('#voice-detect')!;
-const deviceError = document.querySelector<HTMLElement>('#voice-device-error')!;
-const shortcut = document.querySelector<HTMLButtonElement>('#voice-shortcut')!;
-const clear = document.querySelector<HTMLButtonElement>('#voice-clear')!;
-const download = document.querySelector<HTMLButtonElement>('#voice-download')!;
-const modelStatus = document.querySelector<HTMLElement>('#voice-model')!;
-enhanceSelect(microphone);
+let voiceSettings: ReturnType<typeof bindVoiceSettings> | undefined;
 
-async function listMicrophones(requestAccess: boolean) {
-  deviceError.hidden = true;
-  try {
-    if (requestAccess) stopTracks(await navigator.mediaDevices.getUserMedia({ audio: true }));
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const options = devices.filter(item => item.kind === 'audioinput' && item.deviceId && item.deviceId !== 'default')
-      .map((item, index) => new Option(item.label || `Microphone ${index + 1}`, item.deviceId));
-    const preferred = getVoiceDevice();
-    if (preferred && !options.some(item => item.value === preferred)) options.push(new Option('Saved microphone unavailable', preferred));
-    microphone.replaceChildren(new Option('System default', ''), ...options);
-    microphone.value = preferred;
-    refreshSelect(microphone);
-  } catch {
-    deviceError.textContent = 'Allow microphone access in your browser to detect inputs';
-    deviceError.hidden = false;
+function bindVoiceSettings() {
+  const microphone = document.querySelector<HTMLSelectElement>('#voice-device')!;
+  const detect = document.querySelector<HTMLButtonElement>('#voice-detect')!;
+  const deviceError = document.querySelector<HTMLElement>('#voice-device-error')!;
+  const shortcut = document.querySelector<HTMLButtonElement>('#voice-shortcut')!;
+  const clear = document.querySelector<HTMLButtonElement>('#voice-clear')!;
+  const download = document.querySelector<HTMLButtonElement>('#voice-download')!;
+  const modelStatus = document.querySelector<HTMLElement>('#voice-model')!;
+  enhanceSelect(microphone);
+
+  async function listMicrophones(requestAccess: boolean) {
+    deviceError.hidden = true;
+    try {
+      if (requestAccess) stopTracks(await navigator.mediaDevices.getUserMedia({ audio: true }));
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const options = devices.filter(item => item.kind === 'audioinput' && item.deviceId && item.deviceId !== 'default')
+        .map((item, index) => new Option(item.label || `Microphone ${index + 1}`, item.deviceId));
+      const preferred = getVoiceDevice();
+      if (preferred && !options.some(item => item.value === preferred)) options.push(new Option('Saved microphone unavailable', preferred));
+      microphone.replaceChildren(new Option('System default', ''), ...options);
+      microphone.value = preferred;
+      refreshSelect(microphone);
+    } catch {
+      deviceError.textContent = 'Allow microphone access in your browser to detect inputs';
+      deviceError.hidden = false;
+    }
   }
-}
 
-detect.onclick = () => void listMicrophones(true);
-microphone.onchange = () => setVoiceDevice(microphone.value);
+  detect.onclick = () => void listMicrophones(true);
+  microphone.onchange = () => setVoiceDevice(microphone.value);
 
-function renderShortcut() {
-  shortcut.textContent = getVoiceShortcut() || 'Set shortcut';
-  clear.hidden = !getVoiceShortcut();
-}
+  function renderShortcut() {
+    shortcut.textContent = getVoiceShortcut() || 'Set shortcut';
+    clear.hidden = !getVoiceShortcut();
+  }
 
-shortcut.onclick = () => {
-  shortcut.focus();
-  shortcut.textContent = 'Press Ctrl, Alt or Meta + a key';
-  shortcut.onkeydown = event => {
-    if (event.key === 'Tab') return;
-    event.preventDefault();
-    const value = shortcutFor(event);
-    if (value && !event.repeat) setVoiceShortcut(value);
-    if (value || event.key === 'Escape') shortcut.blur();
+  shortcut.onclick = () => {
+    shortcut.focus();
+    shortcut.textContent = 'Press Ctrl, Alt or Meta + a key';
+    shortcut.onkeydown = event => {
+      if (event.key === 'Tab') return;
+      event.preventDefault();
+      const value = shortcutFor(event);
+      if (value && !event.repeat) setVoiceShortcut(value);
+      if (value || event.key === 'Escape') shortcut.blur();
+    };
   };
-};
-shortcut.onblur = () => {
-  shortcut.onkeydown = null;
-  renderShortcut();
-};
-clear.onclick = () => {
-  setVoiceShortcut('');
-  renderShortcut();
-};
+  shortcut.onblur = () => {
+    shortcut.onkeydown = null;
+    renderShortcut();
+  };
+  clear.onclick = () => {
+    setVoiceShortcut('');
+    renderShortcut();
+  };
 
-type VoiceState = 'missing' | 'ready' | 'downloading' | 'unavailable';
-let poll: number | undefined;
-async function modelState(admin: boolean, install = false) {
-  clearTimeout(poll);
-  download.hidden = true;
-  modelStatus.removeAttribute('data-error');
-  modelStatus.textContent = install ? 'Downloading…' : 'Checking model…';
-  try {
-    const response = await fetch(install ? '/api/voice/download' : '/api/voice', { method: install ? 'POST' : 'GET' });
-    const { state, error }: { state: VoiceState; error?: string } = await response.json();
-    if (!response.ok) throw new Error(error);
-    modelStatus.textContent = {
-      missing: admin ? 'Not downloaded' : 'Ask an administrator to download the model',
-      downloading: 'Downloading…', ready: 'Downloaded', unavailable: 'Voice tools unavailable on the web server',
-    }[state];
-    download.hidden = !admin || state !== 'missing';
-    if (state === 'downloading' && modelStatus.getClientRects().length) poll = window.setTimeout(() => void modelState(admin), 3000);
-  } catch (error) {
-    modelStatus.textContent = (error as Error).message;
-    modelStatus.setAttribute('data-error', '');
-    download.hidden = !admin || !install;
+  type VoiceState = 'missing' | 'ready' | 'downloading' | 'unavailable';
+  let poll: number | undefined;
+  async function modelState(admin: boolean, install = false) {
+    clearTimeout(poll);
+    download.hidden = true;
+    modelStatus.removeAttribute('data-error');
+    modelStatus.textContent = install ? 'Downloading…' : 'Checking model…';
+    try {
+      const response = await fetch(install ? '/api/voice/download' : '/api/voice', { method: install ? 'POST' : 'GET' });
+      const { state, error }: { state: VoiceState; error?: string } = await response.json();
+      if (!response.ok) throw new Error(error);
+      modelStatus.textContent = {
+        missing: admin ? 'Not downloaded' : 'Ask an administrator to download the model',
+        downloading: 'Downloading…', ready: 'Downloaded', unavailable: 'Voice tools unavailable on the web server',
+      }[state];
+      download.hidden = !admin || state !== 'missing';
+      if (state === 'downloading' && modelStatus.getClientRects().length) poll = window.setTimeout(() => void modelState(admin), 3000);
+    } catch (error) {
+      modelStatus.textContent = (error as Error).message;
+      modelStatus.setAttribute('data-error', '');
+      download.hidden = !admin || !install;
+    }
   }
-}
 
-download.onclick = () => void modelState(true, true);
+  download.onclick = () => void modelState(true, true);
+  return (admin: boolean) => {
+    renderShortcut();
+    void listMicrophones(false);
+    void modelState(admin);
+  };
+}
 
 export function showVoiceSettings(admin: boolean) {
-  renderShortcut();
-  void listMicrophones(false);
-  void modelState(admin);
+  (voiceSettings ??= bindVoiceSettings())(admin);
 }

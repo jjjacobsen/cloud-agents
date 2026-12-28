@@ -8,7 +8,7 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
 import { validUsageChallenge, type UsageRequest, type UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
-import type { AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { FeedbackRequest, FeedbackResult, AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { backupUploadActive, deleteBackup } from './backups.ts';
@@ -221,6 +221,7 @@ export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
+    (agent: string, payload: FeedbackRequest, session: { signal: AbortSignal; device: string }): Promise<FeedbackResult>;
     (agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
     (agent: string, payload: { type: 'threads'; automation: string }): Promise<{ threads: AutomationThread[] } | { error: string }>;
     (agent: string, payload: { type: 'mcp'; request: McpRequest }): Promise<McpResult>;
@@ -235,6 +236,7 @@ export async function api(
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
   const history = path?.match(/^\/api\/history\/([a-z0-9-]{1,32})\/([1-9]\d{0,15})$/);
   const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
+  const feedback = path?.match(/^\/api\/feedback\/([a-z0-9-]{1,32})$/)?.[1];
   const usage = path?.match(/^\/api\/usage\/([a-z0-9-]{1,32})$/)?.[1];
   const mcp = path?.match(/^\/api\/mcp\/([a-z0-9-]{1,32})$/)?.[1];
   const threads = path?.match(/^\/api\/threads\/([a-z0-9-]{1,32})$/)?.[1];
@@ -246,7 +248,7 @@ export async function api(
   const installation = path === '/api/installation-backups';
   const method = vm || schedule || installation || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
     : image || history || threads || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
-    : usage || mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
+    : feedback || usage || mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
     res.setHeader('Allow', schedule || installation ? 'GET, POST' : method);
@@ -280,6 +282,21 @@ export async function api(
   }
   if (path !== '/api/pair' && !device?.admin) {
     return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
+  }
+  if (feedback) {
+    const body = await readBody(req, res);
+    if (!body) return;
+    const { kind, text, history } = body;
+    if ((kind !== 'browser' && kind !== 'device') || typeof text !== 'string' || !text.trim() || text.length > 4000 ||
+      !Array.isArray(history) || history.length > 4 || history.some(line => typeof line !== 'string' || line.length > 4000)) {
+      return fail(res, 400, 'Invalid feedback direction');
+    }
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    const result = await requestRunner(feedback, { type: 'feedback', kind, text, history }, { signal: controller.signal, device: device!.id });
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+    return json(res, result.error ? 409 : 200, result);
   }
   if (path === '/api/usage') return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })) });
   if (usage) {

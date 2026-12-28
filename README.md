@@ -100,7 +100,7 @@ Under **Settings → Agents → MCP**, enter a name, an HTTPS Streamable HTTP en
 
 Use **Edit** in the sidebar to organize agents. Administrators save groups, order and short names for the installation. For example, two groups can each have a **Dev** agent. The full name, such as **Atlas - Dev**, must have a unique chat URL. Moving or renaming an agent can change its URL. Collapsed groups stay local to each browser
 
-Use **+ → Agent settings** to open the current agent’s settings. To request a change in chat, type the request and select **+ → Send with edit access** instead of Send. Only administrators can do this, for one main chat turn. This gives the agent permission to list, create, change or delete its automations and append or replace its instructions. Use only with trusted input. The permission cannot be combined with a handoff and expires on disconnect or after 24 hours
+Use **+ → Agent settings** to open the current agent’s settings. To request a change in chat, send the request from a paired administrator device in the main chat. The agent can list, create, change or delete its own automations and append or replace its own instructions during that turn, with or without a time or token target. Use only trusted input in administrator chats. Handoffs in either direction, thread turns, member turns, automations and workers do not get this permission. The permission ends with the turn, when the runner disconnects or after 24 hours
 
 Under **Models**, connect a provider with classifier support to show **Classifier**. Select a model and save to let the agent and its workers use structured judgments through Code Mode. Use provider credentials here, not shell environment variables. Classifier calls use the selected provider’s account
 
@@ -130,6 +130,14 @@ The primary repository stays in `/home/agent/workspace`. **Add repository** clon
 Anyone with access to the agent can select **+ → Browser** to watch the VM's default browser session. Ask the agent to open the page and pause before you select **Take control**. This enables input without locking out the agent. On a phone, tap a field and select **Keyboard**. Closing the viewer does not close the browser or sign you out
 
 **+ → Android viewer** shows the attached emulator when connected. It is read-only. Opening either viewer replaces the previous viewer for that agent. Frames and input do not enter chat. Trust anyone with agent access with the signed-in browser session
+
+## Interactive feedback
+
+As an administrator, open **+ → Interactive feedback** in main chat with the agent idle. Use an existing test environment and synthetic accounts. This uses the actual VM browser or assigned Android emulator, not an isolated copy. Navigation can change application state. Use **Take control** for manual browser steps. The terminal accepts manual commands only
+
+Type a direction or select **Start mic** and pause between requests. Start with a full test URL or open the correct page first. Try “Click Dashboard”, then “The totals should align on the right”. The configured classifier or chat model separates feedback from directions. More complex navigation uses the chat model with the latest assistant reply and current control labels. Each direction can run up to six steps. **Add note** skips model calls
+
+Review the notes before you finish. **Exit to draft** puts them in the composer without sending. **End and submit** sends a single implementation request without sending an existing chat draft. Closing the tab can lose unsaved notes
 
 ## Sign in to a CLI
 

@@ -82,7 +82,7 @@ function mountBackups() {
     <dialog class="provisioning-dialog backup-confirmation" aria-labelledby="full-backup-title" aria-describedby="full-backup-description">
       <form class="settings-card">
         <h3 id="full-backup-title">Back up everything?</h3>
-        <p id="full-backup-description">A full backup saves client data and all managed VMs in one archive. It waits for agents to finish their work, then stops and restarts each running VM, one at a time. Stopped VMs stay stopped</p>
+        <p id="full-backup-description">A full backup saves client data and all managed VMs in one archive. It waits for agents to finish their work, then backs up one VM at a time. VMs that were running stop for their backup and restart automatically. VMs that were off stay off</p>
         <div class="provisioning-actions">
           <button type="button" class="secondary" autofocus>Cancel</button>
           <button type="submit">Back up everything</button>
@@ -113,10 +113,10 @@ function mountBackups() {
         </div>
       </form>
     </dialog>
-    <dialog class="provisioning-dialog backup-confirmation backup-recovery" aria-labelledby="backup-recovery-title">
+    <dialog class="provisioning-dialog backup-confirmation backup-recovery" aria-labelledby="backup-recovery-title" aria-describedby="backup-recovery-note">
       <form class="settings-card" autocomplete="off">
         <h3 id="backup-recovery-title">Save the recovery secret</h3>
-        <p>Save this secret offline now. The client server never receives it. Without it, you cannot decrypt these backups</p>
+        <p id="backup-recovery-note">Save this secret offline now. The client server never receives it. Without it, you cannot decrypt these backups</p>
         <div class="key-value"><code></code><button type="button" class="secondary" aria-label="Copy recovery secret">Copy</button></div>
         <label class="choice"><input type="checkbox" required>I saved the recovery secret offline</label>
         <p class="save-status backup-recovery-status" role="status"></p>

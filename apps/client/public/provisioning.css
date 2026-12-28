@@ -59,7 +59,10 @@
 .provisioning-hosts li + li { margin-top: 6px; }
 #backups { display: grid; gap: 12px; }
 .full-backup { display: grid; gap: 8px; }
+.backup-recovery { width: min(32rem, 94vw); }
+.backup-recovery > form { grid-template-columns: minmax(0, 1fr); }
 .backup-recovery .key-value code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.backup-recovery .key-value button { flex: none; min-height: 32px; padding-inline: 8px; }
 .backup-storage, .backup-destinations, .backup-add { display: grid; gap: 6px; }
 .backup-add button { justify-self: start; }
 .backup-destinations label.choice { display: flex; }

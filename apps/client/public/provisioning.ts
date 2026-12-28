@@ -77,12 +77,12 @@ function mountHosts() {
     </section>
     <section class="settings-card" aria-labelledby="register-host-title">
       <h3 id="register-host-title">Register a host</h3>
-      <label>Host type<select name="host-type"><option value="lima">Apple silicon Mac (Lima)</option><option value="proxmox">Proxmox VE</option></select></label>
+      <label>Host type<select name="host-type"><option value="proxmox">Proxmox VE</option><option value="lima">Apple silicon Mac (Lima)</option></select></label>
       <p>Give this prompt to an agent on the Mac or Proxmox node with access to the Cloud Agents repository</p>
       <pre data-host-prompt></pre>
       <button type="button" class="secondary">Copy prompt</button>
       <h4>Manual setup</h4>
-      <div data-host-setup="lima">
+      <div data-host-setup="lima" hidden>
         <p>On the Mac, use Lima 2.3 or later and Node 24 from PATH or mise. Run this from the Cloud Agents repository as the user who owns the VMs:</p>
         <pre><code>${command}</code></pre>
         <p><code>WEB_HOST</code> is the SSH destination of the server running the web client. Only the Mac needs passwordless SSH access to that server, not the reverse</p>
@@ -90,7 +90,7 @@ function mountHosts() {
         <p>Example: <code>${example}</code></p>
         <p>At macOS login, the worker, tunnels and provisioned VMs start automatically. If a VM stays offline, check <code>limactl list</code> on the Mac</p>
       </div>
-      <div data-host-setup="proxmox" hidden>
+      <div data-host-setup="proxmox">
         <p>Run one worker on each Proxmox node with its own host ID. Prepare an Ubuntu 24.04 AMD64 cloud-init template, then run <code>ops/enable-proxmox.sh</code> from the Cloud Agents repository as described in <code>docs/proxmox.md</code></p>
       </div>
     </section>`;
@@ -232,7 +232,9 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
     if (!sameHost || stores.length + 1 !== storageSelect.options.length ||
         stores.some((store, index) => store.id !== storageSelect.options[index + 1].value)) {
       const selected = sameHost ? storageSelect.value : '';
-      storageSelect.replaceChildren(new Option('Choose a storage', ''), ...stores.map(store => new Option(store.id, store.id)));
+      const placeholder = new Option('Choose a storage', '');
+      placeholder.hidden = true;
+      storageSelect.replaceChildren(placeholder, ...stores.map(store => new Option(store.id, store.id)));
       storageSelect.value = stores.some(store => store.id === selected) ? selected : '';
       storageHost = host?.id;
       refreshSelect(storageSelect);

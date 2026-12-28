@@ -78,3 +78,102 @@ class VoiceCapture extends AudioWorkletProcessor {
 }
 
 registerProcessor('voice-capture', VoiceCapture);
+
+const speechPower = 0.005 ** 2;
+
+class FeedbackVoiceCapture extends AudioWorkletProcessor {
+  #frame = Math.round(sampleRate / 50);
+  #preRoll = this.#frame * 15;
+  #samples = new Float32Array(this.#frame * 2250);
+  #used = 0;
+  #power = 0;
+  #onset = 0;
+  #quiet = 0;
+  #speechEnd = 0;
+  #speaking = false;
+  #started = false;
+  #stopped = false;
+  #remaining;
+
+  constructor({ processorOptions }) {
+    super();
+    this.#remaining = processorOptions.maxSamples;
+    this.port.onmessage = () => this.#finish('done');
+  }
+
+  #emit() {
+    if (this.#speechEnd) {
+      const clip = this.#samples.slice(0, Math.min(this.#used, this.#speechEnd + this.#frame * 10));
+      this.port.postMessage(clip, [clip.buffer]);
+    }
+    this.#used = 0;
+    this.#speechEnd = 0;
+  }
+
+  #finish(reason) {
+    if (this.#stopped) return;
+    this.#stopped = true;
+    if (this.#speaking) {
+      const partial = this.#used % this.#frame;
+      if (partial && this.#power > partial * speechPower) this.#speechEnd = this.#used;
+      this.#emit();
+    }
+    this.port.postMessage(reason);
+  }
+
+  #readFrame() {
+    const voiced = this.#power > this.#frame * speechPower;
+    this.#power = 0;
+    if (!this.#speaking) {
+      // Require 60 ms of energy to reject a brief click. Keep the sound before it.
+      this.#onset = voiced ? this.#onset + 1 : 0;
+      if (this.#onset === 3) {
+        this.#speaking = true;
+        this.#speechEnd = this.#used;
+        this.#quiet = 0;
+      } else if (this.#used > this.#preRoll) {
+        this.#samples.copyWithin(0, this.#used - this.#preRoll, this.#used);
+        this.#used = this.#preRoll;
+      }
+      return;
+    }
+    if (voiced) {
+      this.#speechEnd = this.#used;
+      this.#quiet = 0;
+    } else if (++this.#quiet === 40) {
+      // After 800 ms of quiet, send the phrase. Keep only 200 ms of trailing quiet in it.
+      const end = this.#used;
+      this.#emit();
+      this.#used = Math.min(end, this.#preRoll);
+      this.#samples.copyWithin(0, end - this.#used, end);
+      this.#speaking = false;
+      this.#onset = 0;
+    }
+    // Keep continuous speech within the PCM endpoint's clip limit.
+    if (this.#used === this.#samples.length) this.#emit();
+  }
+
+  process(inputs) {
+    if (this.#stopped) return false;
+    const input = inputs[0][0];
+    if (!input) {
+      if (!this.#started) return true;
+      this.#stopped = true;
+      this.port.postMessage('gap');
+      return false;
+    }
+    this.#started = true;
+    const count = Math.min(input.length, this.#remaining);
+    this.#remaining -= count;
+    for (let i = 0; i < count; i++) {
+      const sample = input[i];
+      this.#samples[this.#used++] = sample;
+      this.#power += sample * sample;
+      if (this.#used % this.#frame === 0) this.#readFrame();
+    }
+    if (!this.#remaining) this.#finish('limit');
+    return !this.#stopped;
+  }
+}
+
+registerProcessor('feedback-voice-capture', FeedbackVoiceCapture);

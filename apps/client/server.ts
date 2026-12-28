@@ -11,12 +11,12 @@ import { installationScheduleId, startBackupSchedules } from './backup-schedule.
 import { startInstallationBackup, startManualInstallationBackups } from './installation-backups.ts';
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
-import { openViewer, revokeViewers, viewerResponse } from './viewers.ts';
+import { activeViewer, openViewer, revokeViewers, viewerResponse } from './viewers.ts';
 import { androidHost, installationVmPlan, registerHost, machine, managing, scheduleBackup, vmBackupBlock } from './provisioning.ts';
 import { agentLayout, machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob, updateAgentInstructions } from './settings.ts';
 import type { UsageRequest, UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
-import type { Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
@@ -39,6 +39,9 @@ const files = new Map([
   ['/markdown.ts', ['text/javascript', stripTypeScriptTypes(asset('markdown.ts'))]],
   ['/controls.css', ['text/css', asset('controls.css')]],
   ['/controls.ts', ['text/javascript', stripTypeScriptTypes(asset('controls.ts'))]],
+  ['/feedback.ts', ['text/javascript', stripTypeScriptTypes(asset('feedback.ts'))]],
+  ['/feedback-voice.ts', ['text/javascript', stripTypeScriptTypes(asset('feedback-voice.ts'))]],
+  ['/feedback.css', ['text/css', asset('feedback.css')]],
   ['/viewer.ts', ['text/javascript', stripTypeScriptTypes(asset('viewer.ts'))]],
   ['/viewer.css', ['text/css', asset('viewer.css')]],
   ['/terminal.ts', ['text/javascript', stripTypeScriptTypes(asset('terminal.ts'))]],
@@ -250,6 +253,7 @@ function revoke(id: string, grants?: string[]) {
   for (const entry of agents.values()) {
     for (const [runId, turn] of entry.adminTurns) if (turn.device === id) entry.adminTurns.delete(runId);
   }
+  for (const pending of requests.values()) if (pending.device === id) pending.cancel?.();
   revokeViewers(id, grants);
   for (const [key, terminal] of terminals) {
     if (terminal.device === id && !grants?.includes(terminal.agent)) {
@@ -278,10 +282,10 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-type Request = UsageRequest | { type: 'history'; before: number; tools?: number; thread?: string }
+type Request = FeedbackRequest | UsageRequest | { type: 'history'; before: number; tools?: number; thread?: string }
   | { type: 'threads'; automation: string } | { type: 'mcp'; request: McpRequest } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
-type Result = UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
-const requests = new Map<string, { runner: WebSocket; write: boolean; finish: (value: Result) => void }>();
+type Result = FeedbackResult | UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
+const requests = new Map<string, { runner: WebSocket; write: boolean; device?: string; cancel?: () => void; finish: (value: Result) => void }>();
 
 function machineWorking(entry: Registration) {
   return entry.queued || entry.compacting || entry.submitting.size > 0 || (entry.runner !== undefined && (
@@ -309,6 +313,7 @@ function removeMachine(id: string) {
   publishAgents();
 }
 
+function requestRunner(agent: string, payload: FeedbackRequest, session: { signal: AbortSignal; device: string }): Promise<FeedbackResult>;
 function requestRunner(agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'threads' }>): Promise<{ threads: AutomationThread[] } | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'mcp' }>): Promise<McpResult>;
@@ -317,15 +322,23 @@ function requestRunner(agent: string, payload: Extract<Request, { type: 'skills'
 function requestRunner(agent: string, payload: Extract<Request, { type: 'workspace' }>): Promise<WorkspaceResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'environment' }>): Promise<EnvironmentResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'image' }>): Promise<{ picture?: Picture } | { error: string }>;
-function requestRunner(agent: string, payload: Request): Promise<Result> {
+function requestRunner(agent: string, payload: Request, session?: { signal: AbortSignal; device: string }): Promise<Result> {
   if (managing(agent)) return Promise.resolve({ error: 'VM operation in progress' });
   const runner = agents.get(agent)?.runner;
   if (runner?.readyState !== WebSocket.OPEN) return Promise.resolve({ error: 'Agent offline' });
   return new Promise(resolve => {
     const id = randomUUID();
-    const write = 'request' in payload && !['status', 'list'].includes(payload.request.action);
+    const viewer = payload.type === 'feedback' && session ? activeViewer(agent, session.device, payload.kind) : undefined;
+    if (session && (!viewer || session.signal.aborted)) return resolve({ error: 'Reconnect the live view before running directions' });
+    viewer?.once('close', cancel);
+    function cancel() {
+      if (requests.has(id) && runner?.readyState === WebSocket.OPEN) runner.send(JSON.stringify({ type: 'cancelFeedback', id }));
+    }
+    session?.signal.addEventListener('abort', cancel, { once: true });
+    const write = payload.type === 'feedback' || 'request' in payload && !['status', 'list'].includes(payload.request.action);
     function finish(result: Result) {
       clearTimeout(timer);
+      viewer?.off('close', cancel);
       requests.delete(id);
       resolve(result);
     }
@@ -335,7 +348,7 @@ function requestRunner(agent: string, payload: Request): Promise<Result> {
       if (write) resolve(error);
       else finish(error);
     }, payload.type === 'usage' ? 13_000 : 80_000);
-    requests.set(id, { runner, write, finish });
+    requests.set(id, { runner, write, finish, device: session?.device, cancel: session && cancel });
     runner.send(JSON.stringify({ ...payload, id }));
   });
 }
@@ -527,10 +540,7 @@ for (const port of [4310, 4312]) {
             handoff = { name: recipient.info.name, step: 0 };
           }
           let adminGrant;
-          if (request.adminTools === true) {
-            if (thread || handoff || !lookupDevice(device.id)?.admin) {
-              return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Agent changes require an administrator in main chat without a handoff' }));
-            }
+          if (!thread && !handoff && lookupDevice(device.id)?.admin) {
             const now = Date.now();
             for (const [runId, turn] of entry.adminTurns) if (turn.expires <= now) entry.adminTurns.delete(runId);
             const previous = entry.adminTurns.get(request.id);
@@ -605,7 +615,7 @@ function register(peer: WebSocket, id: string) {
       }
       return;
     }
-    if (parsed.type === 'usage' || parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
+    if (parsed.type === 'feedback' || parsed.type === 'usage' || parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
       const pending = requests.get(parsed.id);
       if (pending?.runner === peer) pending.finish(parsed.type === 'image' ? { picture: parsed.picture } : parsed.result);
       return;

@@ -41,6 +41,7 @@ export function enhanceSelect(select: HTMLSelectElement) {
   popup.popover = 'auto';
   trigger.setAttribute('popovertarget', popup.id);
   search.type = 'search';
+  search.hidden = true;
   search.placeholder = 'Search…';
   search.autocomplete = 'off';
   search.setAttribute('role', 'combobox');
@@ -48,6 +49,7 @@ export function enhanceSelect(select: HTMLSelectElement) {
   search.setAttribute('aria-expanded', 'true');
   list.className = 'select-options';
   list.id = `${id}-options`;
+  list.tabIndex = -1;
   list.setAttribute('role', 'listbox');
   for (const element of [trigger, search]) element.setAttribute('aria-controls', list.id);
   empty.className = 'select-empty';
@@ -74,6 +76,8 @@ export function enhanceSelect(select: HTMLSelectElement) {
 
   const viewport = window.visualViewport;
   const isOpen = () => popup.matches(':popover-open');
+  const focusTarget = () => search.hidden ? list : search;
+  const optionVisible = (option: HTMLOptionElement) => !option.hidden && !option.closest('optgroup')?.hidden;
   let active: HTMLElement | undefined;
   let tracking: AbortController | undefined;
 
@@ -99,28 +103,32 @@ export function enhanceSelect(select: HTMLSelectElement) {
   function highlight(option?: HTMLElement) {
     active?.removeAttribute('data-active');
     active = option;
-    if (!option) return search.removeAttribute('aria-activedescendant');
+    if (!option) return focusTarget().removeAttribute('aria-activedescendant');
     option.setAttribute('data-active', '');
-    search.setAttribute('aria-activedescendant', option.id);
-    option.scrollIntoView({ block: 'nearest' });
+    focusTarget().setAttribute('aria-activedescendant', option.id);
+    const top = option.offsetTop;
+    const bottom = top + option.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
   }
 
   function choose(index: number) {
     popup.hidePopover();
-    trigger.focus();
+    trigger.focus({ preventScroll: true });
     if (select.selectedIndex === index) return;
     select.selectedIndex = index;
     select.dispatchEvent(new Event('input', { bubbles: true }));
     select.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function filter() {
+  function filter(preferred?: string, last = false) {
     const searchKey = (value: string) => value.toLowerCase().replaceAll('_', ' ');
-    const query = searchKey(search.value.trim());
+    const query = search.hidden ? '' : searchKey(search.value.trim());
     const matches = Array.from(select.options).flatMap((option, index) => {
-      if (option.hidden || option.closest('optgroup')?.hidden || !searchKey(option.label).includes(query)) return [];
+      if (!optionVisible(option) || !searchKey(option.label).includes(query)) return [];
       const item = document.createElement('span');
       item.id = `${id}-option-${index}`;
+      item.dataset.value = option.value;
       item.textContent = option.label;
       item.setAttribute('role', 'option');
       item.setAttribute('aria-selected', String(option.selected));
@@ -131,8 +139,8 @@ export function enhanceSelect(select: HTMLSelectElement) {
     list.replaceChildren(...matches);
     empty.hidden = Boolean(matches.length);
     const options = matches.filter(item => !item.hasAttribute('aria-disabled'));
-    const first = query || !select.selectedOptions[0]?.hidden ? options[0] : undefined;
-    highlight(options.find(item => item.getAttribute('aria-selected') === 'true') ?? first);
+    highlight(options.find(item => item.dataset.value === preferred) ??
+      options.find(item => item.getAttribute('aria-selected') === 'true') ?? options.at(last ? -1 : 0));
   }
 
   const refresh = () => {
@@ -143,7 +151,7 @@ export function enhanceSelect(select: HTMLSelectElement) {
     trigger.disabled = select.matches(':disabled');
     if (!isOpen()) return;
     if (trigger.disabled) popup.hidePopover();
-    else filter();
+    else filter(active?.dataset.value);
   };
   refreshers.set(select, refresh);
   refresh();
@@ -154,14 +162,16 @@ export function enhanceSelect(select: HTMLSelectElement) {
     trigger.focus();
   });
 
-  function open() {
+  function open(last = false) {
     if (select.matches(':disabled') || isOpen()) return;
     search.value = '';
+    search.hidden = !select.hasAttribute('data-select-search') &&
+      Array.from(select.options).filter(option => optionVisible(option) && !option.matches(':disabled')).length <= 5;
     popup.showPopover();
     position();
     if (!isOpen()) return;
-    filter();
-    search.focus({ preventScroll: true });
+    filter(undefined, last);
+    focusTarget().focus({ preventScroll: true });
   }
   trigger.addEventListener('click', event => {
     event.preventDefault();
@@ -171,7 +181,7 @@ export function enhanceSelect(select: HTMLSelectElement) {
   trigger.addEventListener('keydown', event => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();
-    open();
+    open(event.key === 'ArrowUp');
   });
   popup.addEventListener('beforetoggle', event => {
     const opened = (event as ToggleEvent).newState === 'open';
@@ -185,25 +195,37 @@ export function enhanceSelect(select: HTMLSelectElement) {
       }, { capture: true, passive: true, signal });
       viewport?.addEventListener('resize', position, { signal });
       viewport?.addEventListener('scroll', position, { signal });
-    } else tracking?.abort();
+    } else {
+      tracking?.abort();
+      highlight();
+    }
   });
   search.addEventListener('input', event => {
     event.stopPropagation();
     filter();
   });
-  search.addEventListener('keydown', event => {
+  popup.addEventListener('keydown', event => {
     if (event.isComposing) return;
     switch (event.key) {
+      case 'Home':
+      case 'End':
+        if (!search.hidden) return;
+        // Fall through to list navigation.
       case 'ArrowDown':
       case 'ArrowUp': {
         event.preventDefault();
         const options = Array.from(list.querySelectorAll<HTMLElement>('[role="option"]:not([aria-disabled])'));
         const current = active ? options.indexOf(active) : -1;
-        const step = event.key === 'ArrowDown' ? 1 : -1;
-        const next = current < 0 ? (step > 0 ? 0 : options.length - 1) : Math.min(Math.max(current + step, 0), options.length - 1);
+        const forward = event.key === 'ArrowDown';
+        const last = options.length - 1;
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? last :
+          current < 0 ? (forward ? 0 : last) : Math.min(Math.max(current + (forward ? 1 : -1), 0), last);
         highlight(options[next]);
         break;
       }
+      case ' ':
+        if (!search.hidden) return;
+        // Fall through to option selection.
       case 'Enter':
         event.preventDefault();
         active?.click();
@@ -211,21 +233,22 @@ export function enhanceSelect(select: HTMLSelectElement) {
       case 'Escape':
         event.preventDefault();
         popup.hidePopover();
-        trigger.focus();
+        trigger.focus({ preventScroll: true });
         break;
       case 'Tab':
         popup.hidePopover();
-        trigger.focus();
+        trigger.focus({ preventScroll: true });
         break;
     }
   });
   return trigger;
 }
 
-function selectField(labelText: string, name: string, container: HTMLElement) {
+function selectField(labelText: string, name: string, container: HTMLElement, searchable = false) {
   const label = document.createElement('label');
   const select = document.createElement('select');
   select.name = name;
+  select.toggleAttribute('data-select-search', searchable);
   label.append(labelText, select);
   container.append(label);
   enhanceSelect(select);
@@ -274,7 +297,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
     return {
       section, fields,
       provider: selectField('Provider', `${name}Provider`, fields),
-      model: selectField('Model', name, fields),
+      model: selectField('Model', name, fields, true),
     };
   }
   function textRole(title: string, name: string) {
@@ -568,26 +591,36 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   localHeading.textContent = 'Local OpenAI-compatible endpoint';
   const localFields = document.createElement('div');
   localFields.className = 'model-fields';
-  function localInput(label: string, type: 'text' | 'password' | 'checkbox', parent = localFields) {
+  function localInput(label: string, type: 'text' | 'password' | 'checkbox', parent: HTMLElement = localFields) {
     const field = document.createElement('label');
     const input = document.createElement('input');
     input.type = type;
     input.autocomplete = 'off';
     input.spellcheck = false;
-    field.append(label, input);
+    if (type === 'checkbox') {
+      field.className = 'choice';
+      field.append(input, label);
+    } else field.append(label, input);
     parent.append(field);
     return input;
   }
   const baseUrl = localInput('Base URL (include /v1)', 'text');
   baseUrl.inputMode = 'url';
   const localKey = localInput('API key (optional)', 'password');
-  const modelId = localInput('Model ID (skip discovery)', 'text');
-  const fallback = localInput('Fallback context length (tokens)', 'text');
+  const advanced = document.createElement('details');
+  const summary = document.createElement('summary');
+  const advancedFields = document.createElement('div');
+  advanced.className = 'local-provider-advanced';
+  summary.textContent = 'Advanced';
+  advancedFields.className = 'model-fields';
+  advanced.append(summary, advancedFields);
+  const modelId = localInput('Model ID (skip discovery)', 'text', advancedFields);
+  const fallback = localInput('Fallback context length (tokens)', 'text', advancedFields);
   fallback.inputMode = 'numeric';
   fallback.placeholder = '32768';
+  const clearKey = localInput('Clear saved key', 'checkbox', advanced);
   const localActions = document.createElement('div');
   localActions.className = 'provider-login-actions local-provider-actions';
-  const clearKey = localInput('Clear saved key', 'checkbox', localActions);
   const saveLocal = button('Save endpoint', () => changeLocal({
     method: 'local-save', baseUrl: baseUrl.value, modelId: modelId.value.trim() || undefined, key: clearKey.checked && !localKey.value.trim() ? null : localKey.value,
     contextWindow: fallback.value.trim() ? Number(fallback.value) : undefined,
@@ -599,7 +632,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   localStatus.className = 'provider-status';
   localStatus.setAttribute('role', 'status');
   localActions.append(saveLocal, removeLocal);
-  local.append(localHeading, localFields, localActions, localStatus);
+  local.append(localHeading, localFields, advanced, localActions, localStatus);
   section.append(local);
   let socket: WebSocket | undefined;
   let refreshing = false;
@@ -653,6 +686,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     if (request.method === 'local-save' && request.contextWindow !== undefined && !Number.isSafeInteger(request.contextWindow)) {
       localStatus.textContent = 'Enter a whole number for the context length';
       localStatus.setAttribute('data-error', '');
+      advanced.open = true;
       fallback.focus();
       return;
     }

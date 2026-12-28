@@ -123,6 +123,7 @@ let cloning = false;
 let startingReal: Promise<void> | undefined;
 let localChange: Promise<string | undefined> | undefined;
 let submitting = 0;
+let reviewing: { id: string; controller: AbortController } | undefined;
 
 // A web link can close while a workspace request or terminal cleanup is in progress.
 let guestRequests = 0;
@@ -179,6 +180,7 @@ function connect() {
   }
   connection.once('close', terminals.closeAll);
   connection.onclose = () => {
+    reviewing?.controller.abort();
     void session.watchThreads([]);
     for (const { controller } of logins.values()) controller.abort();
     setTimeout(connect, 1500);
@@ -238,6 +240,25 @@ function connect() {
         send(connection, { type: 'threads', id, result: { threads } });
       } catch {
         send(connection, { type: 'threads', id, result: { error: 'Could not load automation history' } });
+      }
+      return;
+    }
+    if (message.type === 'cancelFeedback') {
+      if (reviewing?.id === message.id) reviewing.controller.abort();
+      return;
+    }
+    if (message.type === 'feedback') {
+      const { id } = message;
+      if (!guest || reviewing || submitting || localChange || cloning || view.modelRequired || view.compacting || view.queue.length || view.status === 'running') {
+        return send(connection, { type: 'feedback', id, result: { error: 'Feedback requires an idle VM with a model selected' } });
+      }
+      const controller = new AbortController();
+      reviewing = { id, controller };
+      try {
+        const result = await session.feedback(message, controller.signal, view.messages.findLast(row => row.role === 'assistant')?.text.slice(-3500) ?? '');
+        send(connection, { type: 'feedback', id, result });
+      } finally {
+        reviewing = undefined;
       }
       return;
     }
@@ -317,7 +338,7 @@ function connect() {
       const local = request.method === 'local-save' || request.method === 'local-remove';
       let changes: Promise<string | undefined> | undefined;
       try {
-        if (local && (startingReal || localChange || submitting)) throw new LocalModelsError('The agent is busy. Try again shortly');
+        if (local && (startingReal || localChange || submitting || reviewing)) throw new LocalModelsError('The agent is busy. Try again shortly');
         const operation = session.authorize(request, {
           signal,
           notify,
@@ -391,6 +412,7 @@ function connect() {
     if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || (!text.trim() && !images?.length)) return;
     const invalid = images !== undefined && pictureError(images);
     if (invalid) return send(connection, { type: 'error', id, message: invalid });
+    reviewing?.controller.abort();
     if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select available models in agent settings first' });
     if (localChange) return send(connection, { type: 'error', id, message: 'Wait for the local endpoint change to finish' });
     if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the workspace change to finish' });

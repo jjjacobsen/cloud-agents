@@ -163,25 +163,12 @@ function terminalOutput(screen: HTMLElement, reply: (data: string) => void) {
   };
 }
 
-function createTerminal(id: string, name: string, chat = false) {
-  const dialog = template.content.querySelector('dialog')!.cloneNode(true) as HTMLDialogElement;
-  const heading = dialog.querySelector('h3')!;
-  function rename(name: string) {
-    const title = `Terminal · ${name}`;
-    if (heading.textContent !== title) {
-      heading.textContent = title;
-      dialog.setAttribute('aria-label', title);
-    }
-  }
-  rename(name);
-  const minimizeButton = dialog.querySelector<HTMLButtonElement>('[data-minimize]')!;
-  minimizeButton.hidden = !chat;
-  const close = dialog.querySelector<HTMLButtonElement>('[data-close]')!;
-  const interrupt = dialog.querySelector<HTMLButtonElement>('[data-interrupt]')!;
-  const paste = dialog.querySelector<HTMLButtonElement>('[data-paste]')!;
-  const status = dialog.querySelector<HTMLElement>('[role="status"]')!;
-  const input = dialog.querySelector('textarea')!;
-  const screen = dialog.querySelector<HTMLElement>('.terminal-screen')!;
+function connectTerminal(id: string, panel: HTMLElement, active: () => boolean, onAccessLost?: () => void) {
+  const interrupt = panel.querySelector<HTMLButtonElement>('[data-interrupt]')!;
+  const paste = panel.querySelector<HTMLButtonElement>('[data-paste]')!;
+  const status = panel.querySelector<HTMLElement>('[role="status"]')!;
+  const input = panel.querySelector('textarea')!;
+  const screen = panel.querySelector<HTMLElement>('.terminal-screen')!;
   const socket = new WebSocket(`/terminal/${encodeURIComponent(id)}`);
   function write(data: string) {
     if (socket.readyState === WebSocket.OPEN && !paste.disabled) socket.send(data);
@@ -189,7 +176,7 @@ function createTerminal(id: string, name: string, chat = false) {
   const output = terminalOutput(screen, write);
   const focus = () => input.focus({ preventScroll: true });
   function send(data: string) {
-    if (!data || !dialog.open || paste.disabled) return;
+    if (!data || !active() || paste.disabled) return;
     if (new TextEncoder().encode(data).length > 65536) {
       status.textContent = 'Paste exceeds 64 KiB';
       return;
@@ -200,7 +187,7 @@ function createTerminal(id: string, name: string, chat = false) {
   function ended(message: string) {
     status.textContent = message;
     input.disabled = paste.disabled = interrupt.disabled = true;
-    dialog.removeAttribute('data-connected');
+    panel.removeAttribute('data-connected');
   }
   socket.onmessage = event => {
     const message: TerminalEvent = JSON.parse(event.data);
@@ -209,17 +196,17 @@ function createTerminal(id: string, name: string, chat = false) {
     else {
       status.textContent = 'Connected';
       paste.disabled = interrupt.disabled = false;
-      dialog.toggleAttribute('data-connected', true);
+      panel.toggleAttribute('data-connected', true);
     }
   };
   socket.onclose = event => {
-    if (chat && (event.code === 4001 || event.code === 4003)) dismiss();
+    if (onAccessLost && (event.code === 4001 || event.code === 4003)) onAccessLost();
     else if (!input.disabled) ended(event.reason || (event.code === 4003 ? 'Access denied' : 'Disconnected'));
   };
 
   // Echo comes from the PTY, so hidden password prompts stay hidden.
   input.oninput = event => {
-    if ((event as InputEvent).isComposing || !dialog.open) return;
+    if ((event as InputEvent).isComposing || !active()) return;
     send(input.value);
     input.value = '';
   };
@@ -240,7 +227,7 @@ function createTerminal(id: string, name: string, chat = false) {
   function pasteText(text: string) {
     send(text.replace(/\r\n?/g, '\n').replace(/\n+$/, ''));
   }
-  dialog.onpaste = event => {
+  panel.onpaste = event => {
     event.preventDefault();
     pasteText(event.clipboardData!.getData('text/plain'));
     focus();
@@ -254,6 +241,43 @@ function createTerminal(id: string, name: string, chat = false) {
   screen.onclick = event => {
     if (!(event.target as Element).closest('a') && !window.getSelection()?.toString()) focus();
   };
+  function disconnect() {
+    socket.onmessage = socket.onclose = null;
+    socket.close();
+  }
+  return { disconnect, focus, input };
+}
+
+export function mountTerminal(host: HTMLElement, id: string) {
+  const contents = template.content.cloneNode(true) as DocumentFragment;
+  const panel = document.createElement('div');
+  panel.className = 'terminal terminal-embedded';
+  panel.append(...contents.querySelector('dialog')!.children);
+  panel.querySelector('header')!.remove();
+  panel.querySelector('textarea')!.removeAttribute('autofocus');
+  host.append(panel);
+  const { disconnect } = connectTerminal(id, panel, () => !host.inert);
+  return () => {
+    disconnect();
+    panel.remove();
+  };
+}
+
+function createTerminal(id: string, name: string, chat = false) {
+  const dialog = template.content.querySelector('dialog')!.cloneNode(true) as HTMLDialogElement;
+  const heading = dialog.querySelector('h3')!;
+  function rename(name: string) {
+    const title = `Terminal · ${name}`;
+    if (heading.textContent !== title) {
+      heading.textContent = title;
+      dialog.setAttribute('aria-label', title);
+    }
+  }
+  rename(name);
+  const minimizeButton = dialog.querySelector<HTMLButtonElement>('[data-minimize]')!;
+  minimizeButton.hidden = !chat;
+  const close = dialog.querySelector<HTMLButtonElement>('[data-close]')!;
+  const { disconnect, focus, input } = connectTerminal(id, dialog, () => dialog.open, chat ? dismiss : undefined);
   function minimize() {
     if (!dialog.open) return;
     // Keep the scroll box laid out while the dialog is out of the top layer.
@@ -272,8 +296,7 @@ function createTerminal(id: string, name: string, chat = false) {
   const onPopState = chat ? minimize : dismiss;
   function dismiss() {
     dialog.onclose = null;
-    socket.onclose = null;
-    socket.close();
+    disconnect();
     dialog.close();
     dialog.remove();
     window.removeEventListener('pagehide', dismiss);

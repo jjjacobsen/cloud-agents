@@ -53,7 +53,7 @@ export function setupBackupSchedule(section: HTMLElement, id?: string) {
           <label>Time<input name="time" type="text" pattern="${clockPattern.source.slice(1, -1)}" title="Enter a time such as 3:00" placeholder="h:mm" autocomplete="off" required></label>
           <select name="period" aria-label="AM or PM"><option>AM</option><option>PM</option></select>
         </div>
-        <label>Time zone<select name="timezone" required></select></label>
+        <label>Time zone<select name="timezone" required data-select-search></select></label>
       </fieldset>
       <div class="save-actions"><button type="submit" disabled>Save schedule</button><p class="save-status" role="status">Loading…</p></div>
       <div class="backup-schedule-history save-status" role="status">

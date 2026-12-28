@@ -1,4 +1,4 @@
-.viewer {
+dialog.viewer {
   --viewer-height: min(44rem, calc(var(--viewer-viewport, 100dvh) * .94));
   position: fixed;
   inset: calc(var(--viewer-top, 0px) + (var(--viewer-viewport, 100dvh) - var(--viewer-height)) / 2) 0 auto;
@@ -13,7 +13,9 @@
   background: var(--surface);
   color: var(--text);
 }
-.viewer[open] { display: flex; flex-direction: column; }
+.viewer:is([open], .viewer-embedded) { display: flex; flex-direction: column; }
+.viewer-embedded { position: relative; min-height: 0; height: 100%; }
+.viewer-embedded .viewer-screen { border-block-start: 0; }
 .viewer::backdrop { background: #0008; }
 .viewer header, .viewer footer, .viewer-actions {
   display: flex;

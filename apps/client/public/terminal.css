@@ -4,7 +4,7 @@
   gap: 8px;
 }
 .machine-heading h3, .terminal h3, .terminal-bar span { flex: 1; min-width: 0; }
-.terminal {
+dialog.terminal {
   position: fixed;
   inset: 0;
   margin: auto;
@@ -17,7 +17,9 @@
   background: var(--surface);
   color: var(--text);
 }
-.terminal:is([open], [inert]) { display: flex; flex-direction: column; }
+.terminal:is([open], [inert], .terminal-embedded) { display: flex; flex-direction: column; }
+.terminal-embedded { position: relative; min-height: 0; height: 100%; }
+.terminal-embedded .terminal-screen { border-block-start: 0; }
 .terminal[inert] { visibility: hidden; }
 .terminal::backdrop { background: #0008; }
 .terminal header, .terminal-bar { flex: none; padding: 8px 12px; }

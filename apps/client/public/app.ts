@@ -2,6 +2,7 @@ import { changedModelChoices, modelFields, saveModelChoices } from './controls.t
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { openChatTerminal, syncChatTerminals } from './terminal.ts';
 import { setupUsage } from './usage.ts';
+import { openFeedback } from './feedback.ts';
 import { openViewer } from './viewer.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown, type MarkdownImage } from './markdown.ts';
@@ -24,7 +25,7 @@ import type { Agent, AgentLayout, AutomationThread, HistoryPage, View, ClientMes
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 type Chat = Agent & { thread?: string };
-type Submission = Omit<ClientMessage, 'author' | 'images'> & { recipient?: string; images?: DraftImage[]; adminTools?: true };
+type Submission = Omit<ClientMessage, 'author' | 'images'> & { feedback?: true; recipient?: string; images?: DraftImage[] };
 type Outbox = { recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
 type TimelineMessage = Message & { toolCalls?: Message[] };
@@ -160,11 +161,27 @@ const voice = setupVoice(prompt, send, {
 
 const more = document.querySelector<HTMLButtonElement>('#more-actions')!;
 const actions = document.querySelector<HTMLElement>('#chat-actions')!;
-const sendChanges = document.querySelector<HTMLButtonElement>('#send-agent-changes')!;
-sendChanges.onclick = () => {
-  if (!selected || sendChanges.disabled || sendChanges.hidden) return;
-  saveOutbox();
-  submitDraft(selected, outbox, true);
+const feedbackButton = document.querySelector<HTMLButtonElement>('#open-feedback')!;
+feedbackButton.onclick = () => {
+  if (!currentDevice?.admin || !selected || selected.thread || voiceBusy) return;
+  const agent = selected;
+  chatDialog = openFeedback(agent, (text, submit) => {
+    if (!text) return;
+    if (submit && live?.readyState === WebSocket.OPEN && !view?.modelRequired) {
+      const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, feedback: true };
+      outbox.pending.push(request);
+      saveOutbox();
+      renderFeedback();
+      sendSubmission(request, live);
+    } else {
+      prompt.value = [prompt.value, text].filter(Boolean).join('\n\n');
+      saveOutbox();
+      resizePrompt();
+      updateSend();
+      prompt.focus();
+    }
+  }, currentDevice.id);
+  chatDialog.addEventListener('close', () => { chatDialog = undefined; }, { once: true });
 };
 const agentSettingsButton = document.querySelector<HTMLButtonElement>('#open-agent-settings')!;
 agentSettingsButton.onclick = () => {
@@ -249,7 +266,7 @@ function saveOutbox(agent = selected!, state = outbox) {
   if (state === outbox) state.draft = prompt.value;
   const key = outboxKey(agent);
   if (state.recipient || state.options || state.draft || state.images.length || state.pending.length || state.error) {
-    sessionStorage.setItem(key, JSON.stringify(state, (key, value) => key === 'adminTools' ? undefined : value));
+    sessionStorage.setItem(key, JSON.stringify(state));
   }
   else sessionStorage.removeItem(key);
 }
@@ -348,10 +365,10 @@ function updateSend() {
     send.title = stop ? 'Stop' : 'Send';
     send.setAttribute('aria-label', send.title);
   }
+  feedbackButton.disabled = !connected || voiceBusy;
   attach.disabled = prompt.disabled || voiceBusy || pasting.has(outbox);
   send.disabled = !connected || !stop &&
     ((!voice.recording && (!draft || voiceBusy)) || view?.modelRequired || pasting.has(outbox) || Boolean(imageLimit(outbox.images)));
-  sendChanges.disabled = send.disabled || !draft || voiceBusy || Boolean(outbox.recipient);
 }
 
 function renderFeedback() {
@@ -996,7 +1013,10 @@ function completeSubmission(id: string, error?: string, agent = selected!, state
   if (index < 0) return;
   const [request] = state.pending.splice(index, 1);
   if (error !== undefined) {
-    if (!state.draft) {
+    if (request.feedback) {
+      state.draft = [state.draft, request.text].filter(Boolean).join('\n\n');
+      if (state === outbox) prompt.value = state.draft;
+    } else if (!state.draft) {
       state.draft = request.text;
       state.options = request.options;
       state.recipient = request.recipient;
@@ -1016,7 +1036,7 @@ function sendSubmission(request: Submission, socket: WebSocket, agent = selected
   const ready = () => outboxes.get(chatKey(agent)) === state && socket.readyState === WebSocket.OPEN && state.pending.includes(request);
   sending = sending.then(async () => {
     if (!ready()) return;
-    const { images, ...submission } = request;
+    const { images, feedback: _, ...submission } = request;
     let pictures;
     try {
       pictures = images?.length ? await encodeImages(images) : undefined;
@@ -1086,7 +1106,7 @@ function receiveLive(data: string, socket: WebSocket) {
 function selectChat(agent: Chat | undefined) {
   const previous = selected;
   selected = agent;
-  sendChanges.hidden = !agent || Boolean(agent.thread) || !currentDevice?.admin;
+  feedbackButton.hidden = !agent || Boolean(agent.thread) || !currentDevice?.admin;
   agentSettingsButton.hidden = automationButton.hidden = !agent || !currentDevice?.admin;
   deviceButton.hidden = !agent?.android;
   terminalButton.disabled = browserButton.disabled = !agent || agent.status === 'offline';
@@ -2093,11 +2113,10 @@ composer.addEventListener('submit', event => {
   submitDraft(selected!, outbox);
 });
 
-function submitDraft(agent: Chat, state: Outbox, adminTools = false) {
+function submitDraft(agent: Chat, state: Outbox) {
   const text = state.draft.trim();
   if (!text && !state.images.length) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: state.options, recipient: state.recipient };
-  if (adminTools) request.adminTools = true;
   state.recipient = undefined;
   state.options = undefined;
   if (state.images.length) request.images = state.images;

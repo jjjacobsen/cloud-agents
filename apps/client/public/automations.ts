@@ -85,7 +85,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
       </div>
       <div class="automation-grid" data-schedule>
         <label>Repeat<select name="preset"><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="custom">Custom cron</option></select></label>
-        <label>Time zone<select name="timezone"></select></label>
+        <label>Time zone<select name="timezone" data-select-search></select></label>
         <label>Time<input type="time" name="time"></label>
         <div data-weekly><label>Day<select name="day"></select></label></div>
         <label data-cron>Cron expression<input name="cron" maxlength="256" placeholder="0 9 * * 1-5" aria-describedby="${cronHelp}" spellcheck="false" autocapitalize="none"></label>

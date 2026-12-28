@@ -46,7 +46,9 @@ maintain_packages() {
   if [[ $1 == upgrade ]]; then
     ubuntu_packages upgrade -y --with-new-pkgs
   fi
-  ubuntu_packages install -y --no-install-recommends git openssh-client unattended-upgrades snapd dbus-user-session
+  ubuntu_packages install -y --no-install-recommends \
+    git openssh-client unattended-upgrades snapd dbus-user-session \
+    fontconfig fonts-dejavu-core fonts-liberation
   configure_security_updates
 }
 

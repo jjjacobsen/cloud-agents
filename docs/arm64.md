@@ -32,6 +32,8 @@ Obsidian is not connected by default. To use [Obsidian Sync](https://obsidian.md
 
 The browser profile persists in the VM. All users and workers with access to the agent can use its signed-in sessions. Backups include those sessions. Use one browser worker at a time
 
+Provisioning and [upgrade](../README.md#maintain-an-installation) install fallback fonts for Chromium. A normal update does not install them. On an existing idle VM, save your browser work and run `agent-browser --session default close` as `agent` if the browser is open. Run the upgrade, then open the browser again to load the fonts. Closing the browser keeps its profile
+
 ## Manage a VM
 
 Managed VMs grant `agent` passwordless sudo at creation and on each managed start, including after restore. **Everyone who can prompt the agent can access its credentials and modify its services.** For a running VM from an earlier installation, run `bash ~/.local/share/cloud-agents/host/current/ops/allow-sudo.sh VM` as the Mac owner while the agent is idle to refresh the tunnel and enable sudo without rebooting

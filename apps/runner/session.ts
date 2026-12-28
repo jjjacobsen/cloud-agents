@@ -33,7 +33,8 @@ import {
 } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { localProviderId, type AuthorizationRequest, type Handoff, type HistoryPage, type RunnerConfig, type ThreadSpec, type View } from '../../packages/protocol/index.ts';
+import { guideFeedback } from './feedback.ts';
+import { localProviderId, type FeedbackRequest, type AuthorizationRequest, type Handoff, type HistoryPage, type RunnerConfig, type ThreadSpec, type View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
 import { saveAttachments } from './attachments.ts';
@@ -619,6 +620,11 @@ export async function openSession(path: string, publish: (view: View, thread?: s
           const run = receipts.get(message.entryId!);
           return run ? { ...message, run } : message;
         }) };
+      },
+      feedback(request: FeedbackRequest, signal: AbortSignal, summary: string) {
+        const { provider, modelId } = runConfig.orchestrator.model!;
+        return guideFeedback(models, { orchestrator: { provider, modelId, thinking: '' }, classifier: runConfig.classifier },
+          request, signal, summary);
       },
       async authorize(request: AuthorizationRequest, interaction: ProviderInteraction) {
         if (request.method === 'local-save' || request.method === 'local-remove') {
