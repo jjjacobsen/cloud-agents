@@ -40,7 +40,7 @@ import { saveAttachments } from './attachments.ts';
 import type { HandoffSend } from './handoffs.ts';
 import { makeImages, savePicture } from './images.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
-import { manageSkills } from './skills.ts';
+import { makeSkillInstaller, manageSkills } from './skills.ts';
 import { search } from './search.ts';
 import { makeCodemodeSandbox } from './codemode.ts';
 import { authorize, makeModelSelection, makeRealModels } from './models.ts';
@@ -232,6 +232,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
   const runs = makeRuns(completionFor, runConfig, sendHandoff);
   const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
   let skills = 'skills' in installed ? installed.skills : [];
+  function updateSkills(next: typeof skills) { skills = next; }
   let repositories: string[] = [];
   const library = defineExtension({
     name: 'cloud-skills',
@@ -247,6 +248,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
   const registry = createRegistry();
   const mcp = guest ? makeMcp(registry) : undefined;
   const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
+  const installSkill = modelConfig && workspace ? makeSkillInstaller(workspace.cwd, updateSkills) : undefined;
   const sandbox = modelConfig && makeCodemodeSandbox(workspace?.connection);
   let harness: Harness | undefined;
 
@@ -274,6 +276,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
       ...(workspace ? [workspace.extension] : []),
       ...(modelConfig && workspace ? [library, search, makeImages(models, () => runConfig.image, workspace)] : []),
+      ...(installSkill ? [defineExtension({ name: 'cloud-skill-installer', tools: [installSkill] })] : []),
     ];
     for (const extension of extensions) registry.install(extension);
     await mcp?.load();
@@ -282,7 +285,10 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       registry,
       env: workspace?.env,
       async conversationCreated(tx, conversation) {
-        if (conversation.owner || conversation.parent) await configure(tx, conversation.id, { tools: runs.handoffs.tools });
+        if (conversation.owner || conversation.parent) {
+          const remove = runs.handoffs.tools.remove;
+          await configure(tx, conversation.id, { tools: { remove: installSkill ? [...remove, installSkill] : remove } });
+        }
       },
       settings: () => ({
         extensions,
@@ -605,7 +611,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       async skills(request: SkillRequest): Promise<SkillResult> {
         if (!guest) return { error: 'Skills require an agent VM' };
         const result = await manageSkills(request);
-        if ('skills' in result) skills = result.skills;
+        if ('skills' in result) updateSkills(result.skills);
         return result;
       },
       async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec) {

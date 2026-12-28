@@ -84,8 +84,10 @@ const emptyAvatar = document.querySelector('#empty-avatar')!;
 const emptyName = document.querySelector('#empty-name')!;
 const messages = document.querySelector('#messages')!;
 const activityTemplate = document.querySelector<HTMLTemplateElement>('#activity-template')!;
-const queue = document.querySelector<HTMLElement>('#queue')!;
+const queue = document.querySelector<HTMLDetailsElement>('#queue')!;
+const queueSummary = queue.querySelector('summary')!;
 const queueCount = document.querySelector('#queue-count')!;
+const queuePreview = document.querySelector('#queue-preview')!;
 const queuedPrompts = document.querySelector('#queued-prompts')!;
 const typing = document.querySelector('#typing')!;
 const compacting = document.querySelector<HTMLElement>('#compacting')!;
@@ -754,6 +756,52 @@ function rememberReadingPosition(chat: Chat) {
   }
 }
 
+function renderQueue(next: View) {
+  if (next.queue.length === view?.queue.length && next.queue.every((text, index) => text === view?.queue[index] && next.queueIds?.[index] === view?.queueIds?.[index])) return;
+
+  const focused = queue.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+  const previous = Array.from(queuedPrompts.children);
+  const keyed = new Map<string, Element>();
+  view?.queueIds?.forEach((id, index) => { if (id) keyed.set(id, previous[index]); });
+  const rows = next.queue.map((text, index) => {
+    const id = next.queueIds?.[index];
+    let item = id ? keyed.get(id) : view?.queueIds?.[index] ? undefined : previous[index];
+    if (!item) {
+      item = document.createElement('li');
+      const row = document.createElement('div');
+      row.append(document.createElement('span'));
+      if (id) {
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.textContent = 'Cancel';
+        cancel.addEventListener('click', () => {
+          if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'control', id, action: 'cancel' }));
+        });
+        row.append(cancel);
+      }
+      item.append(row);
+    }
+    const label = item.querySelector('span')!;
+    const value = text || 'Image message';
+    if (label.textContent !== value) label.textContent = value;
+    return item;
+  });
+  const retained = new Set(rows);
+  for (const item of previous) if (!retained.has(item)) item.remove();
+  rows.forEach((item, index) => {
+    if (queuedPrompts.children[index] !== item) queuedPrompts.insertBefore(item, queuedPrompts.children[index] ?? null);
+  });
+  const count = String(rows.length);
+  const preview = rows[0]?.querySelector('span')!.textContent ?? '';
+  if (queueCount.textContent !== count) queueCount.textContent = count;
+  if (queuePreview.textContent !== preview) queuePreview.textContent = preview;
+  queue.hidden = !rows.length;
+  if (queue.hidden) queue.open = false;
+  if (focused && (queue.hidden || document.activeElement !== focused)) {
+    (queue.hidden ? more : focused.isConnected ? focused : queueSummary).focus({ preventScroll: true });
+  }
+}
+
 function scheduleView(next: View) {
   if (frame && latest.threadUpdates) next = { ...next, threadUpdates: [...latest.threadUpdates, ...next.threadUpdates ?? []] };
   latest = next;
@@ -835,28 +883,11 @@ function renderView(next: View) {
     }
   }
   while (messages.childElementCount > rows.length) messages.lastElementChild!.remove();
+  const contentChanged = first < rows.length || rows.length !== timelineMessages.length;
   timelineMessages = rows;
   empty.hidden = next.messages.length > 0 || Boolean(next.hasEarlier) || next.status === 'running';
 
-  if (next.queue.length !== view?.queue.length || next.queue.some((text, index) => text !== view?.queue[index] || next.queueIds?.[index] !== view?.queueIds?.[index])) {
-    queuedPrompts.replaceChildren(...next.queue.map((text, index) => {
-      const item = document.createElement('li');
-      item.textContent = text || 'Image message';
-      const id = next.queueIds?.[index];
-      if (id) {
-        const cancel = document.createElement('button');
-        cancel.type = 'button';
-        cancel.textContent = 'Cancel';
-        cancel.addEventListener('click', () => {
-          if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'control', id, action: 'cancel' }));
-        });
-        item.append(cancel);
-      }
-      return item;
-    }));
-    queueCount.textContent = String(next.queue.length);
-    queue.hidden = !next.queue.length;
-  }
+  renderQueue(next);
   const last = next.messages.at(-1);
   const previous = view?.messages.at(-1);
   // The runner appends live text without an entry ID, then commits it with the same message ID.
@@ -866,7 +897,7 @@ function renderView(next: View) {
   const initial = !view;
   view = next;
   updateSend();
-  scroll.followResponse(response, initial);
+  if (initial || contentChanged) scroll.followResponse(response, initial);
   const position = initial && readingPositions.get(chatKey(selected!));
   if (position) {
     const index = rows.findIndex(message => message.id === position.id);
@@ -1058,6 +1089,7 @@ function selectChat(agent: Chat | undefined) {
   git.textContent = context.textContent = modelInfo.textContent = '';
   messages.replaceChildren();
   queuedPrompts.replaceChildren();
+  queue.open = false;
   compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
   runs.restore(outbox.options, outbox.recipient);
@@ -1864,7 +1896,7 @@ function canFocusPrompt(event: Event) {
 
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) return;
-  if (event.key === ' ' && (event.target as HTMLElement).closest('button, a, summary, [role="button"]')) return;
+  if (event.key === ' ' && (event.target as HTMLElement).closest('button, a, summary, [role="button"], #queued-prompts')) return;
   if (canFocusPrompt(event)) prompt.focus({ preventScroll: true });
 });
 

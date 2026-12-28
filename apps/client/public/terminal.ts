@@ -66,38 +66,98 @@ function renderLine(row: HTMLElement, text: string) {
   row.append(text.slice(start));
 }
 
-function terminalOutput(screen: HTMLElement) {
-  let row = document.createElement('div');
-  screen.append(row);
-  let line = '';
+function terminalOutput(screen: HTMLElement, reply: (data: string) => void) {
+  // Match the runner PTY. Report its cursor without moving the browser scrollback.
+  const cols = 4000;
+  const rows = 24;
+  const visible: HTMLElement[] = [];
+  let line: string[] = [];
+  let drawn = '';
+  let column = 0;
+  let cursorRow = 0;
+  let saved = [0, 0];
   let escape = '';
-  let carriageReturn = false;
+  let params = '';
+
+  function paint() {
+    const text = line.join('');
+    if (text === drawn) return;
+    renderLine(visible[cursorRow], text);
+    drawn = text;
+  }
+
+  function moveTo(index: number) {
+    paint();
+    if (index === rows) {
+      visible.shift();
+      index--;
+    }
+    cursorRow = index;
+    drawn = visible[index]?.textContent ?? '';
+    line = Array.from(drawn);
+  }
+
+  function ensureRow() {
+    while (visible.length <= cursorRow) {
+      const row = document.createElement('div');
+      visible.push(row);
+      screen.append(row);
+    }
+  }
+  ensureRow();
+
+  function control(char: string) {
+    if (!/^\d*(;\d*)?$/.test(params)) return;
+    const [first, second] = params.split(';').map(Number);
+    const count = first || 1;
+    if (char === 'n' && params === '6') {
+      // Survey waits for this reply before it reads hidden input.
+      reply(`\x1b[${cursorRow + 1};${Math.min(column + 1, cols)}R`);
+    } else if (char === 'H' || char === 'f') {
+      moveTo(Math.min(count, rows) - 1);
+      column = Math.min(second || 1, cols) - 1;
+    } else if (char === 'A') moveTo(Math.max(0, cursorRow - count));
+    else if (char === 'B') moveTo(Math.min(rows - 1, cursorRow + count));
+    else if (char === 'C') column = Math.min(cols - 1, column + count);
+    else if (char === 'D') column = Math.max(0, column - count);
+    else if (char === 'G') column = Math.min(count, cols) - 1;
+    else if (char === 'K') {
+      if (first === 0) line.length = Math.min(column, line.length);
+      else if (first === 1) line.fill(' ', 0, column + 1);
+      else if (first === 2) line.length = 0;
+    }
+  }
+
   return (data: string) => {
     const follow = screen.scrollHeight - screen.scrollTop - screen.clientHeight < 32;
     for (const char of data) {
       // A control sequence, URL or CRLF can span multiple socket frames.
-      if (escape) {
-        if (escape === 'start') escape = char === '[' ? 'csi' : char === ']' ? 'osc' : '';
-        else if (escape === 'csi' ? /[@-~]/.test(char) : char === '\x07' || char === '\x1b') {
+      if (escape === 'start') {
+        escape = char === '[' ? 'csi' : char === ']' ? 'osc' : '';
+        if (char === '7') saved = [cursorRow, column];
+        else if (char === '8') { moveTo(saved[0]); column = saved[1]; }
+      } else if (escape === 'csi') {
+        if (/[@-~]/.test(char) || char === '\x1b') {
+          control(char);
+          params = '';
           escape = char === '\x1b' ? 'start' : '';
-        }
-        continue;
+        } else if (params.length < 32) params += char;
+      } else if (escape === 'osc') {
+        if (char === '\x07' || char === '\x1b') escape = char === '\x1b' ? 'start' : '';
+      } else if (char === '\x1b') escape = 'start';
+      else if (char === '\r') column = 0;
+      else if (char === '\b') column = Math.max(0, column - 1);
+      else if (char === '\n') {
+        moveTo(cursorRow + 1);
+        ensureRow();
+        column = 0;
+      } else if (char === '\t' || char >= ' ') {
+        if (!visible[cursorRow]) ensureRow();
+        while (line.length < column) line.push(' ');
+        line[column++] = char;
       }
-      if (char === '\x1b') { escape = 'start'; continue; }
-      if (char === '\r') { carriageReturn = true; continue; }
-      if (char === '\n') {
-        renderLine(row, line);
-        row = document.createElement('div');
-        screen.append(row);
-        line = '';
-      } else {
-        if (carriageReturn) line = '';
-        if (char === '\b') line = line.slice(0, -1);
-        else if (char === '\t' || char >= ' ') line += char;
-      }
-      carriageReturn = false;
     }
-    renderLine(row, line);
+    paint();
     while (screen.childElementCount > 1000) screen.firstElementChild!.remove();
     if (follow) screen.scrollTop = screen.scrollHeight;
   };
@@ -122,17 +182,20 @@ function createTerminal(id: string, name: string, chat = false) {
   const status = dialog.querySelector<HTMLElement>('[role="status"]')!;
   const input = dialog.querySelector('textarea')!;
   const screen = dialog.querySelector<HTMLElement>('.terminal-screen')!;
-  const output = terminalOutput(screen);
   const socket = new WebSocket(`/terminal/${encodeURIComponent(id)}`);
+  function write(data: string) {
+    if (socket.readyState === WebSocket.OPEN && !paste.disabled) socket.send(data);
+  }
+  const output = terminalOutput(screen, write);
   const focus = () => input.focus({ preventScroll: true });
   function send(data: string) {
-    if (!data || !dialog.open || socket.readyState !== WebSocket.OPEN || paste.disabled) return;
+    if (!data || !dialog.open || paste.disabled) return;
     if (new TextEncoder().encode(data).length > 65536) {
       status.textContent = 'Paste exceeds 64 KiB';
       return;
     }
     status.textContent = 'Connected';
-    socket.send(data);
+    write(data);
   }
   function ended(message: string) {
     status.textContent = message;

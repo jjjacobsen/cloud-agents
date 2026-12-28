@@ -143,19 +143,23 @@
         </div>
       </div>
       <footer class="column">
-        <button id="scroll-to-bottom" type="button" aria-label="Scroll to bottom" title="Scroll to bottom" aria-controls="timeline" hidden>
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 5v10m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-        <button id="restore-terminal" class="secondary" type="button" aria-haspopup="dialog" hidden>Restore terminal · <span></span></button>
-        <section class="queue" id="queue" aria-labelledby="queue-heading" hidden>
-          <h2 id="queue-heading">Queue <span id="queue-count"></span></h2>
-          <ol id="queued-prompts"></ol>
-        </section>
-        <form id="composer">
+        <div class="chat-overlays">
+          <details class="queue" id="queue" hidden>
+            <summary><strong>Queue <span id="queue-count"></span></strong><span id="queue-preview" aria-hidden="true"></span></summary>
+            <ol id="queued-prompts" tabindex="0" aria-label="Queued prompts"></ol>
+          </details>
           <div class="live-status" role="status">
             <span id="compacting" hidden>Compacting…</span>
             <span id="typing"></span>
           </div>
+          <div class="chat-overlay-actions">
+            <button id="scroll-to-bottom" type="button" aria-label="Scroll to bottom" title="Scroll to bottom" aria-controls="timeline" hidden>
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 5v10m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button id="restore-terminal" class="secondary" type="button" aria-haspopup="dialog" hidden>Restore terminal · <span></span></button>
+          </div>
+        </div>
+        <form id="composer">
           <div class="compose-box">
             <ul class="draft-images" id="draft-images" aria-label="Attachments" hidden></ul>
             <span id="prompt-measure" aria-hidden="true"></span>

@@ -41,6 +41,7 @@ export function guestTerminals(send: (message: ServerMessage) => void) {
         cwd,
         argv: ['/bin/bash', '--noprofile', '--norc', '--noediting', '-i'],
         env: { HISTFILE: '/dev/null', HISTSIZE: '0', TERM: 'dumb', NO_COLOR: '1', PS1: 'agent$ ' },
+        // Match the browser terminal's virtual dimensions for cursor reports.
         cols: 4000,
         rows: 24,
         onData(bytes) {

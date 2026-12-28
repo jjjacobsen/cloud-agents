@@ -76,7 +76,7 @@ In **Settings → Notifications**, enable alerts on each paired browser. The opt
 
 ## Turn controls and automations
 
-Use **Cancel** to remove a queued message before it starts. To ask another agent for work, use **+ → Target and handoff → Hand off to agent** and describe the request in your prompt. The sending device needs access to both agents. The same pair can exchange up to five requests and five replies. Follow-ups stop when the task is complete. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
+Expand **Queue** above the prompt to read pending messages. Use **Cancel** to remove one before it starts. To ask another agent for work, use **+ → Target and handoff → Hand off to agent** and describe the request in your prompt. The sending device needs access to both agents. The same pair can exchange up to five requests and five replies. Follow-ups stop when the task is complete. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner
 
 Use **+ → Target and handoff** to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a turn. Stop cancels the current turn, not queued messages or completed tool actions. Type a follow-up to queue it instead
 
@@ -97,6 +97,8 @@ Under **Settings → Agents → MCP servers**, enter a name, an HTTPS Streamable
 In **Settings → Agents**, choose a display name. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Administrators edit Global and Agent instructions. Changes apply on the next turn or after an offline runner reconnects
 
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
+
+Ask the agent to install a reviewed public GitHub skill, a VM folder or a VM `SKILL.md` with `install_skill`. You can also ask it to turn a workflow into a skill and install it. This uses the same store as Settings. Anyone who can prompt the agent can request installation. Installation does not execute scripts or replace an existing skill
 
 In **Settings → Agents → Skills**, upload a trusted folder or a single `SKILL.md`, or paste a public GitHub repository, folder or `SKILL.md` link. The skill folder must contain a `SKILL.md` with `name` and `description` in its YAML header. Use lowercase letters, numbers and single hyphens for the name. Limit: 200 files, 4 MiB total. Review scripts and instructions before installing. Agents and subagents can use them with the agent's permissions
 
