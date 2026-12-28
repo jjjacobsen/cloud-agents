@@ -207,17 +207,7 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 #thread-header time { display: block; }
 #thread-error { margin-bottom: 12px; }
 .timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.thread { position: relative; display: flex; min-height: 100%; flex-direction: column; padding-block: 24px 14px; }
-/* Allow scrolling past floating controls without resizing the thread when they open. */
-#conversation:has(#queue:not([hidden])) { --queue-space: 40px; }
-#conversation:has(#restore-terminal:not([hidden])) { --terminal-space: 48px; }
-.thread::after {
-  content: "";
-  position: absolute;
-  top: 100%;
-  width: 1px;
-  height: calc(var(--queue-space, 0px) + var(--terminal-space, 0px));
-}
+.thread { display: flex; min-height: 100%; flex-direction: column; padding-block: 24px 14px; }
 .empty { display: grid; gap: 7px; justify-items: center; margin: auto; padding-block: 16px; text-align: center; }
 .empty .avatar { width: 62px; height: 62px; margin-bottom: 8px; border-radius: 19px; box-shadow: 0 8px 24px var(--shadow); font-size: 29px; }
 .empty h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.04em; overflow-wrap: anywhere; }
