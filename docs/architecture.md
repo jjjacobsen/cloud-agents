@@ -85,12 +85,11 @@ For GitHub CLI, the admin browser returns a one-time app registration code throu
 
 The web server can see content and, if compromised, could impersonate a device under this design. Use a separate installation for sensitive agents until the runner can independently verify device authorization. Do not give the public web process host administration keys. Keep VM management on a separate operator path
 
-### Optional public access (not implemented)
+### Optional public access
 
-Keep the existing Tailscale access. Use one Cloudflare Tunnel with two separate public hostnames:
+[Cloudflare Access](cloudflare.md) adds a separate loopback browser listener on port 4313. It checks the configured hostname and verifies the signed application token before serving HTTP or upgrading WebSockets. Public invitations and device credentials require the same verified email. Private pairings have no email and cannot cross to the public listener. Both paths support administrators and members. Public sockets disconnect at token expiry
 
-- `family.example.com`: Cloudflare Access sends a one-time PIN to an allowlisted email address before browser pairing. Set global and application sessions to one month. Pair family browsers with non-admin grants to isolated agents only
-- `hooks.example.com`: Expose only `POST /hooks/:id`. Use existing webhook signature or bearer token checks. Do not use browser Access or expose any other routes on this hostname
+Private proxies and webhooks continue to work. The public hostname requires Access on all paths, including webhooks. Do not bypass Access for automated senders
 
 ## Interaction and tools
 

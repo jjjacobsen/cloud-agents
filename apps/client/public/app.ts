@@ -24,7 +24,7 @@ import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, enc
 import type { DraftImage } from './images.ts';
 import type { Agent, AgentLayout, AutomationThread, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
-type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
+type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number; publicOrigin?: string; email?: string };
 type Chat = Agent & { thread?: string };
 type Submission = Omit<ClientMessage, 'author' | 'images'> & { feedback?: true; recipient?: string; images?: DraftImage[] };
 type Outbox = { recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
@@ -68,6 +68,9 @@ const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
 const devicesError = document.querySelector('#devices-error')!;
 const refreshDeviceRows = new Map<string, () => void>();
 const inviteForm = document.querySelector<HTMLFormElement>('#invite-form')!;
+const inviteOptions = document.querySelector<HTMLElement>('#invite-options')!;
+const inviteType = document.querySelector<HTMLSelectElement>('#invite-type')!;
+const inviteEmail = document.querySelector<HTMLInputElement>('#invite-email')!;
 const inviteAdmin = document.querySelector<HTMLInputElement>('#invite-admin')!;
 const inviteAgents = document.querySelector<HTMLFieldSetElement>('#invite-agents')!;
 const inviteAgentList = document.querySelector('#invite-agent-list')!;
@@ -77,10 +80,15 @@ const inviteError = document.querySelector('#invite-error')!;
 const inviteResult = document.querySelector<HTMLElement>('#invite-result')!;
 const inviteUrl = document.querySelector<HTMLInputElement>('#invite-url')!;
 const copyInvite = document.querySelector<HTMLButtonElement>('#copy-invite')!;
+const inviteCodeField = document.querySelector<HTMLElement>('#invite-code-field')!;
+const inviteCode = document.querySelector<HTMLInputElement>('#invite-code')!;
+const copyInviteCode = document.querySelector<HTMLButtonElement>('#copy-invite-code')!;
 const inviteExpires = document.querySelector('#invite-expires')!;
 const inviteQr = document.querySelector<HTMLCanvasElement>('#invite-qr')!;
 const agentSidebar = setupSidebar(agentPath, body => api('/api/agent-groups', body));
 const home = document.querySelector<HTMLElement>('#home')!;
+const accessSignIn = document.querySelector<HTMLElement>('#access-sign-in')!;
+const retrySession = document.querySelector<HTMLButtonElement>('#retry-session')!;
 const threadHeader = document.querySelector<HTMLElement>('#thread-header')!;
 const threadBack = threadHeader.querySelector('a')!;
 const threadTitle = threadHeader.querySelector('h1')!;
@@ -1262,12 +1270,28 @@ function syncRoute() {
   else if (settingsSection === 'global') void loadSettings(currentDevice!);
 }
 
-async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, body === undefined ? undefined : {
+function publicSession(device: Device) {
+  return device.publicOrigin === location.origin || Boolean(device.email);
+}
+
+async function apiResponse(path: string, body?: unknown) {
+  const response = await fetch(path, body === undefined ? { redirect: 'manual' } : {
+    redirect: 'manual',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+  if ((!currentDevice || publicSession(currentDevice)) && (response.type === 'opaqueredirect' ||
+      (response.status === 401 || response.status === 403) && !response.headers.get('content-type')?.startsWith('application/json'))) {
+    accessSignIn.hidden = false;
+    throw new Error('Sign in to Cloudflare again');
+  }
+  if (response.ok) accessSignIn.hidden = true;
+  return response;
+}
+
+async function api<T>(path: string, body?: unknown): Promise<T> {
+  const response = await apiResponse(path, body);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
   return data;
@@ -1313,8 +1337,8 @@ function showPairing(error = '') {
   inviteAgentList.replaceChildren();
   inviteError.textContent = '';
   inviteForm.reset();
-  inviteResult.hidden = true;
-  inviteUrl.value = '';
+  inviteOptions.hidden = inviteResult.hidden = inviteCodeField.hidden = true;
+  inviteUrl.value = inviteCode.value = '';
   inviteQr.width = 0;
   home.hidden = sidebar.hidden = conversation.hidden = openSettings.hidden = settingsPage.hidden = true;
   document.body.classList.remove('loading');
@@ -1326,6 +1350,11 @@ function showPairing(error = '') {
 
 function startSession(profile: Device) {
   currentDevice = profile;
+  accessSignIn.hidden = true;
+  inviteOptions.hidden = !profile.admin || !profile.publicOrigin?.startsWith('https://');
+  inviteType.disabled = Boolean(profile.email);
+  inviteType.value = profile.email ? 'public' : 'private';
+  updateInvite();
   initNotifications();
   pairForm.reset();
   pairScreen.hidden = true;
@@ -1340,6 +1369,7 @@ function startSession(profile: Device) {
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
     const wasLoading = Boolean(listState);
+    if (wasLoading) accessSignIn.hidden = true;
     const active = settingsSection === 'agents' ? new URLSearchParams(location.search).get('agent') : null;
     const reconnected = active && !agents.some(agent => agent.id === active && agent.status !== 'offline') &&
       message.agents.some(agent => agent.id === active && agent.status !== 'offline');
@@ -1359,9 +1389,13 @@ function startSession(profile: Device) {
     if (active && agents.some(agent => agent.id === active && agent.status !== 'offline') &&
         !settings?.agents.find(entry => entry.id === active)?.catalog) void loadSettings(profile);
     if (reconnected) retryWorkspace();
-  }, () => {
+  }, code => {
     listState = 'reconnecting';
     syncAgents();
+    if (code === 1006 && publicSession(profile) && accessSignIn.hidden) {
+      // A failed upgrade does not expose the Access login redirect to JavaScript.
+      void apiResponse('/api/me').catch(() => {});
+    }
   });
 }
 
@@ -1785,10 +1819,14 @@ async function loadSettings(device: Device) {
 }
 
 function renderDevices(devices: Device[], profile: Device) {
+  refreshDeviceRows.clear();
   deviceList.replaceChildren(...devices.map(entry => {
     const row = deviceRow.content.firstElementChild!.cloneNode(true) as HTMLElement;
     const self = entry.id === profile.id;
     row.querySelector('.device-name')!.textContent = self ? `${entry.name} (this device)` : entry.name;
+    const email = row.querySelector<HTMLElement>('.device-email')!;
+    email.textContent = entry.email ?? '';
+    email.hidden = !entry.email;
     row.querySelector('.device-active')!.textContent = `Last active: ${new Date(entry.lastActive).toLocaleString()}`;
     const access = row.querySelector('.device-access')!;
     const actions = row.querySelector<HTMLElement>('.device-actions')!;
@@ -1803,14 +1841,14 @@ function renderDevices(devices: Device[], profile: Device) {
       const names = entry.agents.map(id => agents.find(agent => agent.id === id)?.name ?? id);
       access.textContent = entry.admin ? 'Admin access' : `Agents: ${names.join(', ') || 'None'}`;
       edit.disabled = revoke.disabled || Boolean(listState && !agents.length);
-      if (!form.hidden) grantList.replaceChildren(...grantChoices(selectedGrants(grantList)));
+      if (!form.hidden) renderGrantChoices(grantList);
     }
     refreshDeviceRows.set(entry.id, refresh);
     refresh();
     edit.hidden = entry.admin;
     edit.setAttribute('aria-label', `Edit access for ${entry.name}`);
     edit.addEventListener('click', () => {
-      grantList.replaceChildren(...grantChoices(entry.agents));
+      renderGrantChoices(grantList, entry.agents);
       grantError.textContent = '';
       actions.hidden = true;
       form.hidden = false;
@@ -1861,26 +1899,41 @@ function selectedGrants(list = inviteAgentList) {
   return Array.from(list.querySelectorAll<HTMLInputElement>('input:checked'), input => input.value);
 }
 
-function updateInvite() {
-  inviteAgents.hidden = inviteAdmin.checked;
-  inviteSubmit.disabled = creatingInvite || (!inviteAdmin.checked && !selectedGrants().length);
+function publicInvite() {
+  return !inviteOptions.hidden && inviteType.value === 'public';
 }
 
-function grantChoices(checked: string[]) {
-  return agents.map(agent => {
-    const label = document.createElement('label');
-    const input = document.createElement('input');
-    label.className = 'choice';
-    input.type = 'checkbox';
-    input.value = agent.id;
+function updateInvite() {
+  inviteEmail.required = publicInvite();
+  inviteEmail.disabled = !inviteEmail.required;
+  inviteAgents.hidden = inviteAdmin.checked;
+  inviteSubmit.disabled = !inviteAdmin.checked && !selectedGrants().length;
+  inviteSubmit.ariaDisabled = String(creatingInvite || inviteSubmit.disabled);
+}
+
+function renderGrantChoices(list: Element, checked = selectedGrants(list)) {
+  const focused = list.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+  const labels = new Map(Array.from(list.querySelectorAll('input'), input => [input.value, input.parentElement!]));
+  for (const [id, label] of labels) if (!agents.some(agent => agent.id === id)) label.remove();
+  agents.forEach((agent, index) => {
+    const label = labels.get(agent.id) ?? document.createElement('label');
+    if (!label.firstChild) {
+      const input = document.createElement('input');
+      label.className = 'choice';
+      input.type = 'checkbox';
+      input.value = agent.id;
+      label.append(input, agent.name);
+    }
+    const input = label.querySelector('input')!;
     input.checked = checked.includes(agent.id);
-    label.append(input, agent.name);
-    return label;
+    if (label.lastChild!.textContent !== agent.name) label.lastChild!.textContent = agent.name;
+    if (list.children[index] !== label) list.insertBefore(label, list.children[index] ?? null);
   });
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
 }
 
 function renderInviteAgents() {
-  inviteAgentList.replaceChildren(...grantChoices(selectedGrants()));
+  renderGrantChoices(inviteAgentList);
   noInviteAgents.hidden = agents.length > 0;
   updateInvite();
 }
@@ -1906,8 +1959,6 @@ pairForm.addEventListener('submit', async event => {
 
 async function loadDevices(profile: Device) {
   devicesError.textContent = '';
-  refreshDeviceRows.clear();
-  deviceList.replaceChildren();
   renderInviteAgents();
   try {
     const devices = await api<Device[]>('/api/devices');
@@ -1978,27 +2029,29 @@ settingsPage.addEventListener('submit', async event => {
 inviteForm.addEventListener('change', updateInvite);
 inviteForm.addEventListener('submit', async event => {
   event.preventDefault();
-  const profile = currentDevice!;
+  const profile = currentDevice;
+  if (!profile?.admin || inviteSubmit.ariaDisabled === 'true') return;
   const admin = inviteAdmin.checked;
   const grants = admin ? [] : selectedGrants();
+  const email = publicInvite() ? inviteEmail.value.trim() : undefined;
+  inviteResult.hidden = inviteQr.hidden = true;
+  inviteUrl.value = inviteCode.value = '';
   creatingInvite = true;
   updateInvite();
-  inviteResult.hidden = inviteQr.hidden = true;
   inviteError.textContent = '';
   try {
-    const { code, expires } = await api<{ code: string; expires: number }>('/api/invite', { admin, agents: grants });
+    const { code, expires, origin } = await api<{ code: string; expires: number; origin?: string }>('/api/invite', { admin, agents: grants, email });
     if (currentDevice !== profile) return;
-    const url = new URL('/', location.origin);
+    const url = new URL('/', origin ?? location.origin);
     url.hash = `pair=${encodeURIComponent(code)}`;
     inviteUrl.value = url.href;
+    inviteCode.value = email ? code : '';
+    inviteCodeField.hidden = !email;
     inviteExpires.textContent = `Expires: ${new Date(expires).toLocaleString()}`;
+    inviteQr.hidden = true;
     inviteResult.hidden = false;
 
-    const response = await fetch('/api/qr', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: url.href }),
-    });
+    const response = await apiResponse('/api/qr', { url: url.href });
     if (response.status === 503) return;
     if (!response.ok) throw new Error((await response.json()).error);
     const image = await createImageBitmap(await response.blob());
@@ -2020,6 +2073,10 @@ inviteForm.addEventListener('submit', async event => {
 setupCopy(copyInvite, () => {
   inviteUrl.select();
   return inviteUrl.value;
+});
+setupCopy(copyInviteCode, () => {
+  inviteCode.select();
+  return inviteCode.value;
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -2174,15 +2231,21 @@ window.addEventListener('popstate', () => {
   if (currentDevice) syncRoute();
 });
 
-readPairLink();
-try {
-  const profile = await api<Device | null>('/api/me');
-  if (profile) startSession(profile);
-  else showPairing();
-} catch (error) {
-  const retry = document.createElement('button');
-  retry.textContent = 'Retry connection';
-  retry.onclick = () => location.reload();
-  home.append(retry);
-  throw error;
+async function loadSession() {
+  retrySession.disabled = true;
+  try {
+    const profile = await api<Device | null>('/api/me');
+    retrySession.hidden = accessSignIn.hidden = true;
+    if (profile) startSession(profile);
+    else showPairing();
+  } catch (error) {
+    retrySession.hidden = false;
+    console.error(error);
+  } finally {
+    retrySession.disabled = false;
+  }
 }
+
+retrySession.addEventListener('click', loadSession);
+readPairLink();
+await loadSession();

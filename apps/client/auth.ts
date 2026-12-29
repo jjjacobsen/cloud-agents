@@ -16,11 +16,14 @@ import { storageError, updateBackupStorage } from './backup-storage.ts';
 import { backupScheduleStatus, canScheduleBackup, installationScheduleId, saveBackupSchedule } from './backup-schedule.ts';
 import { installationBackupStatus, queueInstallationBackup } from './installation-backups.ts';
 import { automationList, manageAutomation } from './automations.ts';
+import { accessIdentity, cloudflare } from './cloudflare.ts';
 import { systemStatus } from './system.ts';
 import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
 import { saveAgentLayout, settings, updateSettings } from './settings.ts';
 
-export type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
+const publicOrigin = cloudflare && `https://${cloudflare.hostname}`;
+
+export type Device = { email?: string; id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 
 let database: DatabaseSync | undefined;
 
@@ -40,6 +43,11 @@ function store() {
       code_hash TEXT PRIMARY KEY, admin INTEGER NOT NULL, agents TEXT NOT NULL, expires INTEGER NOT NULL
     );
   `);
+  for (const table of ['devices', 'invites']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'email')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN email TEXT`);
+    }
+  }
   return database = db;
 }
 
@@ -66,21 +74,28 @@ function toDevice(row: Record<string, SQLOutputValue>): Device {
     admin: row.admin === 1,
     agents: JSON.parse(row.agents as string),
     lastActive: row.last_active as number,
+    email: row.email as string || undefined,
   };
 }
 
+function profile(device: Device) {
+  return device.admin && publicOrigin ? { ...device, publicOrigin } : device;
+}
+
 export function lookupDevice(id: string) {
-  const row = store().prepare('SELECT id, name, admin, agents, last_active FROM devices WHERE id = ?').get(id);
+  const row = store().prepare('SELECT id, name, admin, agents, last_active, email FROM devices WHERE id = ?').get(id);
   return row && toDevice(row);
 }
 
 export function identify(req: IncomingMessage): Device | undefined {
+  const identity = accessIdentity(req);
+  if (identity && identity.expires <= Date.now()) return;
   const token = req.headers.cookie?.match(/(?:^|;\s*)cloud_agents_device=([\w-]{43})(?=;|$)/)?.[1];
   if (!token) return;
   const row = store().prepare(`
-    UPDATE devices SET last_active = ? WHERE token_hash = ?
-    RETURNING id, name, admin, agents, last_active
-  `).get(Date.now(), hash(token));
+    UPDATE devices SET last_active = ? WHERE token_hash = ? AND email IS ?
+    RETURNING id, name, admin, agents, last_active, email
+  `).get(Date.now(), hash(token), identity?.email ?? null);
   return row && toDevice(row);
 }
 
@@ -98,26 +113,27 @@ export function allowed(device: Device, id: string): boolean {
   return device.admin || device.agents.includes(id);
 }
 
-function invite(db: DatabaseSync, admin: boolean, agents: string[]) {
+function invite(db: DatabaseSync, admin: boolean, agents: string[], email: string | null = null) {
   const code = randomBytes(18).toString('base64url');
   const now = Date.now();
   const expires = now + 600_000;
   db.prepare('DELETE FROM invites WHERE expires <= ?').run(now);
-  db.prepare('INSERT INTO invites VALUES (?, ?, ?, ?)').run(hash(code), Number(admin), JSON.stringify(agents), expires);
+  db.prepare('INSERT INTO invites (code_hash, admin, agents, expires, email) VALUES (?, ?, ?, ?, ?)')
+    .run(hash(code), Number(admin), JSON.stringify(agents), expires, email);
   return { code, expires };
 }
 
-function pair(code: string, name: string) {
+function pair(code: string, name: string, email: string | null) {
   const db = store();
   return transaction(db, () => {
     const lastActive = Date.now();
-    const grant = db.prepare('DELETE FROM invites WHERE code_hash = ? AND expires > ? RETURNING admin, agents')
-      .get(hash(code), lastActive);
+    const grant = db.prepare('DELETE FROM invites WHERE code_hash = ? AND expires > ? AND email IS ? RETURNING admin, agents, email')
+      .get(hash(code), lastActive, email);
     if (!grant) return;
     const id = randomUUID();
     const token = randomBytes(32).toString('base64url');
-    db.prepare('INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, name, grant.admin, grant.agents, lastActive, hash(token));
+    db.prepare('INSERT INTO devices (id, name, admin, agents, last_active, token_hash, email) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, name, grant.admin, grant.agents, lastActive, hash(token), email);
     return { device: toDevice({ ...grant, id, name, last_active: lastActive }), token };
   });
 }
@@ -255,7 +271,7 @@ export async function api(
     res.setHeader('Allow', schedule || installation ? 'GET, POST' : method);
     return fail(res, 405, 'Method not allowed');
   }
-  if (path === '/api/me') return json(res, 200, device ?? null);
+  if (path === '/api/me') return json(res, 200, device ? profile(device) : null);
   const resource = history ?? image;
   if (resource) {
     const [, agent, key] = resource;
@@ -324,7 +340,7 @@ export async function api(
     return json(res, 'error' in result ? 503 : 200, result);
   }
   if (path === '/api/devices') {
-    return json(res, 200, store().prepare('SELECT id, name, admin, agents, last_active FROM devices ORDER BY last_active DESC')
+    return json(res, 200, store().prepare('SELECT id, name, admin, agents, last_active, email FROM devices ORDER BY last_active DESC')
       .all().map(toDevice));
   }
 
@@ -349,17 +365,20 @@ export async function api(
   if (path === '/api/settings' && method === 'GET') return json(res, 200, settings());
   const body = await readBody(req, res);
   if (!body) return;
+  const identity = accessIdentity(req);
+  if (identity && identity.expires <= Date.now()) return fail(res, 403, 'Cloudflare sign-in expired');
   if (path === '/api/pair') {
     const { code } = body;
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (typeof code !== 'string' || !/^[\w-]{24}$/.test(code) || !name || name.length > 80) {
       return fail(res, 400, 'Invalid code or device name');
     }
-    const paired = pair(code, name);
+    const paired = pair(code, name, identity?.email ?? null);
     if (!paired) return fail(res, 403, 'Invalid or expired code');
     const secure = req.headers.origin?.startsWith('https://') ? '; Secure' : '';
     res.setHeader('Set-Cookie', `cloud_agents_device=${paired.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000${secure}`);
-    return json(res, 200, paired.device);
+    console.info('Device paired', paired.device.id, paired.device.admin ? 'admin' : 'member', paired.device.email ? 'public' : 'private');
+    return json(res, 200, profile(paired.device));
   }
 
   const db = store();
@@ -472,7 +491,8 @@ export async function api(
   }
   if (path === '/api/qr') {
     const { url } = body;
-    if (typeof url !== 'string' || !url.startsWith(`${req.headers.origin}/#pair=`) || !/#[^#]*pair=[\w-]{24}$/.test(url)) {
+    const origin = typeof url === 'string' && url.match(/^(.*)\/#pair=[\w-]{24}$/)?.[1];
+    if (!origin || (origin !== req.headers.origin && origin !== publicOrigin)) {
       return fail(res, 400, 'Invalid pairing URL');
     }
     const qr = spawnSync('qrencode', ['-o', '-', '-s', '6'], { input: url });
@@ -487,7 +507,15 @@ export async function api(
       || agents.some(id => typeof id !== 'string' || !slug.test(id))) {
       return fail(res, 400, 'Invalid admin flag or agent list');
     }
-    return json(res, 200, invite(db, admin, agents));
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : null;
+    if (body.email !== undefined || identity) {
+      if (!publicOrigin || !email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return fail(res, 400, 'Enter an allowlisted Cloudflare email');
+      }
+    }
+    const invitation = invite(db, admin, agents, email);
+    console.info('Device invite created by', device.id, admin ? 'admin' : 'member', email ? 'public' : 'private');
+    return json(res, 200, { ...invitation, origin: email ? publicOrigin : req.headers.origin });
   }
 
   const { id } = body;
@@ -500,15 +528,17 @@ export async function api(
     const available = new Set(settings().agents.map(agent => agent.id));
     if (agents.some(id => !available.has(id))) return fail(res, 400, 'Unknown agent');
     const row = db.prepare(`UPDATE devices SET agents = ? WHERE id = ? AND admin = 0
-      RETURNING id, name, admin, agents, last_active`).get(JSON.stringify([...new Set(agents)]), id);
+      RETURNING id, name, admin, agents, last_active, email`).get(JSON.stringify([...new Set(agents)]), id);
     if (!row) return db.prepare('SELECT 1 FROM devices WHERE id = ?').get(id)
       ? fail(res, 403, 'Cannot edit admin access') : fail(res, 404, 'Device not found');
     const updated = toDevice(row);
+    console.info('Device grants updated', updated.id, 'by', device.id);
     revoke(id, updated.agents);
     return json(res, 200, updated);
   }
   if (id === device.id) return fail(res, 403, 'Cannot revoke this device');
   if (!db.prepare('DELETE FROM devices WHERE id = ?').run(id).changes) return fail(res, 404, 'Device not found');
+  console.info('Device revoked', id, 'by', device.id);
   revoke(id);
   json(res, 200, {});
 }

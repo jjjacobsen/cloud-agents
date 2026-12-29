@@ -66,6 +66,8 @@ If no admin device is paired, run `mise exec -- node ~/.local/share/cloud-agents
 
 Use **Settings → Devices** to invite other browsers, select agents, or revoke access. Select **Edit access** to change a member's agents without pairing again. Clearing every agent keeps the device paired. Administrators always have access to all agents. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
 
+For optional email sign-in on a public subdomain, see [Share through Cloudflare Access](docs/cloudflare.md). Private installations need no Cloudflare account or configuration
+
 Never expose port 4310. It accepts trusted runner connections without authentication. Keep the web host and runner tunnels private
 
 ## Voice

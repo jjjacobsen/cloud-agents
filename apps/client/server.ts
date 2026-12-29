@@ -11,6 +11,7 @@ import { hasPendingAutomation, automationReply, manageAgentAutomations, startAut
 import type { AdminToolResult } from '../../packages/protocol/admin-tools.ts';
 import { installationScheduleId, startBackupSchedules } from './backup-schedule.ts';
 import { startInstallationBackup, startManualInstallationBackups } from './installation-backups.ts';
+import { accessIdentity, authenticateAccess, cloudflare, publicPort } from './cloudflare.ts';
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { activeViewer, openViewer, revokeViewers, viewerResponse } from './viewers.ts';
@@ -310,7 +311,7 @@ function revoke(id: string, grants?: string[]) {
 
 function sameOrigin(req: IncomingMessage) {
   const { host, origin } = req.headers;
-  if (req.socket.localPort === 4312) return origin === 'https://' + host;
+  if (req.socket.localPort === 4312 || req.socket.localPort === publicPort) return origin === 'https://' + host;
   return /^(localhost|127\.0\.0\.1):\d+$/.test(host!) && origin === 'http://' + host;
 }
 
@@ -483,11 +484,38 @@ startBackupSchedules((id, rolling, begin, done) => {
   return scheduleBackup(entry.info, rolling, begin, done);
 });
 
-// Only the browser listener may sit behind an HTTPS reverse proxy.
-for (const port of [4310, 4312]) {
-  const http = createServer(serve);
+// A public connection must reauthenticate even when a WebSocket stays open.
+function expireAccess(peer: WebSocket, expires: number) {
+  let timer: NodeJS.Timeout;
+  function check() {
+    const remaining = expires - Date.now();
+    if (remaining <= 0) return peer.terminate();
+    timer = setTimeout(check, Math.min(remaining, 2_147_483_647));
+  }
+  peer.once('close', () => clearTimeout(timer));
+  check();
+}
+
+// Only the dedicated Access listener accepts the configured public hostname.
+for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
+  const http = createServer((req, res) => {
+    const deny = () => res.writeHead(403, { 'Cache-Control': 'no-store' }).end();
+    if (port === publicPort) {
+      void authenticateAccess(req).then(valid => valid ? serve(req, res) : deny());
+      return;
+    }
+    if (cloudflare && req.headers.host === cloudflare.hostname) return deny();
+    serve(req, res);
+  });
   if (port === 4310) http.requestTimeout = 24 * 60 * 60_000;
-  http.on('upgrade', (req, socket, head) => {
+  http.on('upgrade', async (req, socket, head) => {
+    if (port === publicPort) {
+      const onError = () => socket.destroy();
+      socket.on('error', onError);
+      const valid = await authenticateAccess(req);
+      socket.off('error', onError);
+      if (!valid || socket.destroyed) return socket.destroy();
+    } else if (cloudflare && req.headers.host === cloudflare.hostname) return socket.destroy();
     const list = req.url === '/agents';
     const liveThread = req.url?.match(/^\/live\/([a-z0-9-]{1,32})\?thread=([a-f0-9-]{36})$/);
     const thread = liveThread?.[2];
@@ -505,6 +533,8 @@ for (const port of [4310, 4312]) {
       if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       const device = identify(req);
       if (!device) return peer.close(4001);
+      const identity = accessIdentity(req);
+      if (identity) expireAccess(peer, identity.expires);
       if (!list && !allowed(device, id)) return peer.close(4003);
       if (viewer) {
         const record = machineRecord(id);

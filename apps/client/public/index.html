@@ -119,9 +119,11 @@
       <div id="sidebar-editor"></div>
       <p class="sidebar-status" id="sidebar-status" role="status"></p>
     </dialog>
+    <aside id="access-sign-in" hidden><a href="/" target="_blank" rel="noopener">Sign in to Cloudflare again (new tab)</a></aside>
     <main id="home">
       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Zm0 9 8-4m-8 4L4 8m8 4v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
       <h1>Cloud Agents</h1>
+      <button id="retry-session" type="button" hidden>Retry connection</button>
     </main>
     <main id="conversation" hidden>
       <header class="column" id="thread-header" hidden>
@@ -364,7 +366,7 @@
           <ul id="device-list"></ul>
           <template id="device-row">
             <li>
-              <div class="device-summary"><strong class="device-name"></strong><p class="device-access"></p><p class="device-active"></p></div>
+              <div class="device-summary"><strong class="device-name"></strong><p class="device-email" hidden></p><p class="device-access"></p><p class="device-active"></p></div>
               <div class="device-actions">
                 <button class="secondary edit-access" type="button">Edit access</button>
                 <button class="secondary revoke" type="button">Revoke</button>
@@ -383,6 +385,13 @@
           </template>
           <form id="invite-form" method="post">
             <h3>Invite a device</h3>
+            <div id="invite-options" hidden>
+              <label>Invite type<select id="invite-type">
+                <option value="private">Private</option>
+                <option value="public">Public</option>
+              </select></label>
+              <label id="invite-email-field">Allowlisted Cloudflare email<input id="invite-email" type="email" autocomplete="off" disabled></label>
+            </div>
             <label class="choice"><input id="invite-admin" type="checkbox">Admin access</label>
             <fieldset id="invite-agents">
               <legend>Agents</legend>
@@ -396,7 +405,14 @@
             <label for="invite-url">Pairing URL</label>
             <div class="invite-link">
               <input id="invite-url" readonly>
-              <button class="secondary" id="copy-invite" type="button">Copy</button>
+              <button class="secondary" id="copy-invite" type="button" aria-label="Copy pairing URL">Copy</button>
+            </div>
+            <div id="invite-code-field" hidden>
+              <label for="invite-code">Pairing code (if the link does not fill it in)</label>
+              <div class="invite-link">
+                <input id="invite-code" readonly>
+                <button class="secondary" id="copy-invite-code" type="button" aria-label="Copy pairing code">Copy</button>
+              </div>
             </div>
             <p id="invite-expires"></p>
             <canvas id="invite-qr" role="img" aria-label="Pairing QR code" hidden></canvas>
