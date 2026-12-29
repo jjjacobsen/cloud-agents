@@ -219,6 +219,7 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
 
 export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
+  resources: () => object,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
     (agent: string, payload: FeedbackRequest, session: { signal: AbortSignal; device: string; progress: (stage: string) => void }): Promise<FeedbackResult>;
@@ -247,7 +248,7 @@ export async function api(
   const schedule = path === '/api/installation-backups/schedule' ? installationScheduleId : path?.match(/^\/api\/backup-schedule\/([a-z0-9-]{1,32})$/)?.[1];
   const installation = path === '/api/installation-backups';
   const method = vm || schedule || installation || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : image || history || threads || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
+    : image || history || threads || path === '/api/resources' || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
     : feedback || usage || mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
@@ -304,6 +305,7 @@ export async function api(
     res.end(JSON.stringify(identify(req)?.admin ? result : { error: 'Admin access required' }) + '\n');
     return;
   }
+  if (path === '/api/resources') return json(res, 200, resources());
   if (path === '/api/usage') return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })) });
   if (usage) {
     const body = await readBody(req, res);

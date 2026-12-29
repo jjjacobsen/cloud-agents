@@ -1,0 +1,57 @@
+#resources { container-type: inline-size; }
+.resources-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.resources-heading h2 { margin: 0; }
+.resources-heading .save-status { text-align: end; }
+.resource-list { gap: 8px; }
+.resource-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.6fr);
+  align-items: center;
+  gap: 8px 20px;
+  padding: 10px 14px;
+}
+.resource-machine :is(h3, p) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.resource-machine p { color: var(--muted); font-size: 12px; }
+.resource-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 14px;
+}
+.resource-metric p { color: var(--muted); font-size: 12px; }
+.resource-value {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.resource-metric meter {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin-top: 4px;
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  background: var(--subtle);
+}
+.resource-metric meter::-webkit-meter-bar { border: 0; border-radius: 4px; background: var(--subtle); }
+.resource-metric meter::-webkit-meter-optimum-value { border-radius: 4px; background: var(--accent); }
+.resource-metric meter::-moz-meter-bar { border-radius: 4px; background: var(--accent); }
+@container (max-width: 40rem) {
+  .resource-card { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 26rem) {
+  .resource-metrics { grid-template-columns: minmax(0, 1fr); }
+  .resource-metric p { display: flex; justify-content: space-between; gap: 8px; }
+}

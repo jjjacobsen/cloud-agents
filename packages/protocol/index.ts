@@ -139,7 +139,11 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: strin
   | { type: 'configure'; config: RunnerConfig };
 
 export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
+export type Resources = { cpu: number | null; memory: { used: number; total: number }; disk: { used: number; total: number } };
+export type ResourceMachine = { id: string; name: string; kind: 'client' | 'host' | 'agent'; host?: string; resources?: Resources };
+
 export type ServerMessage = TerminalResponse | ViewerResponse
+  | { type: 'resources'; resources: Resources }
   | { type: 'controlError'; id: string; message: string }
   | { type: 'completion'; id: string }
   | { type: 'handoff'; id: string; runId: string; text: string }

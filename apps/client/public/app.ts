@@ -2,6 +2,7 @@ import { changedModelChoices, modelFields, saveModelChoices } from './controls.t
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { openChatTerminal, syncChatTerminals } from './terminal.ts';
 import { setupUsage } from './usage.ts';
+import { setupResources } from './resources.ts';
 import { appendFeedback, openFeedback } from './feedback.ts';
 import { openViewer } from './viewer.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
@@ -52,6 +53,7 @@ const agentSettingsList = document.querySelector<HTMLElement>('#settings-agent-l
 const settingsAgentNotFound = document.querySelector<HTMLElement>('#settings-agent-not-found')!;
 const settingsContent = document.querySelector<HTMLElement>('#settings-content')!;
 const settingsPanels = settingsContent.querySelectorAll<HTMLElement>('[data-section]');
+const resources = setupResources();
 const settingsStatus = document.querySelector<HTMLElement>('#settings-status')!;
 const globalForm = settingsPage.querySelector<HTMLFormElement>('[data-scope="global"]')!;
 const machine = document.querySelector<HTMLElement>('#machine')!;
@@ -1219,6 +1221,7 @@ function syncRoute() {
     for (const link of settingsNav.querySelectorAll('a')) setCurrentPage(link, link.pathname === location.pathname);
     settingsContent.scrollTop = 0;
     settingsStatus.hidden = settingsSection !== 'agents' && settingsSection !== 'global';
+    resources.show(settingsSection === 'resources');
   }
   if (settingsSection === 'agents') {
     const url = new URL(location.href);
@@ -1279,6 +1282,7 @@ function readPairLink() {
 
 function showPairing(error = '') {
   closeBackups();
+  resources.reset();
   voice.cancel();
   voice.showAgent();
   stopDirectory?.();

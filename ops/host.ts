@@ -1,11 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
-import type { StatsFs } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, statfs, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { guestBackupSocket } from '../packages/protocol/index.ts';
+import { guestBackupSocket, type Resources } from '../packages/protocol/index.ts';
+import { limaCapacity, limaHome, sampleResources } from '../packages/protocol/resources.ts';
 import { maintenanceLimit, revision } from '../packages/protocol/revision.ts';
 import { isDeviceGesture, type DeviceGesture } from '../packages/protocol/viewer.ts';
 import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
@@ -25,7 +25,6 @@ if (process.argv.length !== 3 || !validName.test(host) || host.length > 32) {
 const home = homedir();
 const agents = join(home, 'Library', 'LaunchAgents');
 const revisionsFile = join(home, '.local/share/cloud-agents/host/vm-revisions.json');
-const limaHome = resolve(process.env.LIMA_HOME || join(home, '.lima'));
 const domain = `gui/${userInfo().uid}`;
 const linkPrefix = 'local.cloud-agents.link.';
 const createScript = fileURLToPath(new URL('./create-vm.sh', import.meta.url));
@@ -39,7 +38,7 @@ const GiB = 2 ** 30;
 
 type State = { type: 'state'; id: string; status: 'creating' | 'ready' | 'failed' };
 type Vm = { id: string; revision: string; arch: string; status: 'running' | 'stopped' | 'unknown'; cpus: number; memory: number; disk: number };
-type Inventory = { android?: { name: string; serial: string; assigned?: string; ready: boolean }; type: 'inventory'; revision: string; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[] };
+type Inventory = { android?: { name: string; serial: string; assigned?: string; ready: boolean }; type: 'inventory'; revision: string; cpus: number; memory: number; availableMemory: number; disk: number; availableDisk: number; vms: Vm[]; resources?: Resources };
 type Maintenance = 'update' | 'upgrade';
 type Action = 'attach-android' | 'detach-android' | 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore' | Maintenance;
 type Resize = { action: 'resize'; cpus: unknown; memory: unknown; disk: unknown };
@@ -106,16 +105,6 @@ async function managedVms(): Promise<Vm[]> {
       cpus: cpus ?? 0, memory: (memory ?? 0) / GiB, disk: (disk ?? 0) / GiB,
     };
   });
-}
-
-async function filesystem(path: string): Promise<StatsFs> {
-  try {
-    return await statfs(path);
-  } catch (error) {
-    // Before the first VM, use the volume of the nearest existing parent.
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(path) === path) throw error;
-    return filesystem(dirname(path));
-  }
 }
 
 const androidDir = join(home, '.local/share/cloud-agents/android');
@@ -257,19 +246,21 @@ function deviceGesture(viewer: AndroidViewer, event: DeviceGesture) {
 }
 
 async function collectInventory(): Promise<Inventory> {
-  const [hardware, pressure, storage, vms] = await Promise.all([
+  const [hardware, { free, storage }, vms, resources] = await Promise.all([
     run('/usr/sbin/sysctl', ['-n', 'hw.logicalcpu', 'hw.memsize']),
-    run('/usr/bin/memory_pressure', ['-Q']),
-    filesystem(limaHome),
+    limaCapacity(),
     managedVms(),
+    sampleResources().catch(() => {
+      console.error('Could not sample Mac resources');
+      return undefined;
+    }),
   ]);
   const [cpus, bytes] = hardware.trim().split('\n').map(Number);
   const memory = bytes / GiB;
-  const free = Number(pressure.match(/^System-wide memory free percentage: (\d+)%$/m)?.[1]);
-  if (!(cpus > 0 && memory > 0 && free >= 0 && free <= 100)) throw new Error('Could not read host resources');
+  if (!(cpus > 0 && memory > 0)) throw new Error('Could not read host capacity');
   return {
     type: 'inventory', android: await androidInventory(), revision, cpus, memory, availableMemory: memory * free / 100,
-    disk: storage.blocks * storage.bsize / GiB, availableDisk: storage.bavail * storage.bsize / GiB, vms,
+    disk: storage.blocks * storage.bsize / GiB, availableDisk: storage.bavail * storage.bsize / GiB, vms, resources,
   };
 }
 

@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
 import { guestBackupSocket, handoffLimit, type ProviderEvent, type RunnerConfig, type RunnerMessage, type ServerMessage, type View } from '../../packages/protocol/index.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
+import { sampleResources } from '../../packages/protocol/resources.ts';
 import { validUsageChallenge } from '../../packages/protocol/usage.ts';
 import { providerUsage } from './usage.ts';
 import { environment } from './environment.ts';
@@ -147,6 +148,21 @@ function connect() {
   connection.onopen = () => {
     send(connection, { type: 'catalog', catalog: session.catalog });
     send(connection, { type: 'view', view, supportsThreads: true });
+    let sampling = false;
+    async function reportResources() {
+      if (sampling || connection.readyState !== WebSocket.OPEN) return;
+      sampling = true;
+      try {
+        send(connection, { type: 'resources', resources: await sampleResources() });
+      } catch {
+        console.error('Could not sample runner resources');
+      } finally {
+        sampling = false;
+      }
+    }
+    void reportResources();
+    const timer = setInterval(reportResources, 10_000);
+    connection.once('close', () => clearInterval(timer));
   };
   const logins = new Map<string, { controller: AbortController; replies: Map<string, (answer: string) => void> }>();
   const viewers = new Set<string>();

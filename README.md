@@ -165,6 +165,8 @@ Each runner registers with a unique lowercase ID. The standalone default is `atl
 
 In **Settings → Agents → Models → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
 
+**Settings → Resources** shows administrators CPU, RAM and disk use for the client server, hosts and agent VMs. Readings refresh every 10 seconds. Disk shows the Linux root filesystem or the Mac volume that stores Lima VMs, not separate backup drives or Proxmox storage pools
+
 Administrators can open **Settings → Usage** for Codex and OpenCode Go limits and for OpenRouter account and Vercel AI Gateway team balances. Runners query providers on demand. Matching Codex accounts or identical keys for the same provider share one row. Different keys can draw from the same balance. If the key cannot read credits, the balance is unavailable
 
 For vLLM or another [OpenAI-compatible endpoint](docs/local-models.md), configure the connection in the agent’s **Models** settings

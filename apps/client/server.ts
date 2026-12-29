@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { hostname } from 'node:os';
+import { sampleResources } from '../../packages/protocol/resources.ts';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
 import { revision } from '../../packages/protocol/revision.ts';
@@ -12,11 +14,11 @@ import { startInstallationBackup, startManualInstallationBackups } from './insta
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { activeViewer, openViewer, revokeViewers, viewerResponse } from './viewers.ts';
-import { androidHost, installationVmPlan, registerHost, machine, managing, scheduleBackup, vmBackupBlock } from './provisioning.ts';
-import { agentLayout, machineRecord, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob, updateAgentInstructions } from './settings.ts';
+import { androidHost, hostInventory, installationVmPlan, registerHost, machine, managing, scheduleBackup, vmBackupBlock } from './provisioning.ts';
+import { agentLayout, machineRecord, managedMachines, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob, updateAgentInstructions } from './settings.ts';
 import type { UsageRequest, UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
-import type { FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { ResourceMachine, Resources, FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
@@ -59,6 +61,8 @@ const files = new Map([
   ['/environment.ts', ['text/javascript', stripTypeScriptTypes(asset('environment.ts'))]],
   ['/images.css', ['text/css', asset('images.css')]],
   ['/images.ts', ['text/javascript', stripTypeScriptTypes(asset('images.ts'))]],
+  ['/resources.css', ['text/css', asset('resources.css')]],
+  ['/resources.ts', ['text/javascript', stripTypeScriptTypes(asset('resources.ts'))]],
   ['/usage.css', ['text/css', asset('usage.css')]],
   ['/usage.ts', ['text/javascript', stripTypeScriptTypes(asset('usage.ts'))]],
   ['/system.css', ['text/css', asset('system.css')]],
@@ -88,9 +92,38 @@ type Registration = {
   supportsThreads?: boolean; modelRequired?: boolean; queued: boolean; compacting?: boolean; submittedAt?: number;
   submitting: Set<string>; info: Agent; latest: string; runner?: WebSocket; config?: string;
   activeRun?: string; adminTurns: Map<string, AdminTurn>;
+  sample?: { resources: Resources; at: number };
 };
 const agents = new Map<string, Registration>();
 const clients = new Map<WebSocket, { device: Device; agent?: string; thread?: string }>();
+
+let clientResources: Resources | undefined;
+async function sampleClient() {
+  try {
+    clientResources = await sampleResources();
+  } catch {
+    clientResources = undefined;
+    console.error('Could not sample client resources');
+  }
+}
+void sampleClient();
+setInterval(sampleClient, 10_000).unref();
+
+function resourceStatus() {
+  const machines: ResourceMachine[] = [{ kind: 'client', id: 'client', name: hostname(), resources: clientResources }];
+  const hosts = hostInventory();
+  const owners = new Map(managedMachines().map(vm => [vm.id, vm.host]));
+  const hostIds = new Set(hosts.keys());
+  for (const [id, host] of owners) if (agents.has(id)) hostIds.add(host);
+  for (const id of [...hostIds].sort()) {
+    machines.push({ kind: 'host', id, name: id, resources: hosts.get(id)?.inventory?.resources });
+  }
+  for (const { info: { id, name }, sample } of agents.values()) {
+    const resources = sample && Date.now() - sample.at < 35_000 ? sample.resources : undefined;
+    machines.push({ kind: 'agent', id, name, host: owners.get(id), resources });
+  }
+  return { machines };
+}
 
 function watchThreads(id: string) {
   const entry = agents.get(id);
@@ -380,7 +413,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
       void notifications(req, res, device, id => agents.get(id)?.info).catch(() => res.writeHead(500).end());
       return;
     }
-    api(req, res, identify(req), revoke, syncSettings, machineRequest, requestRunner).catch(error => {
+    api(req, res, identify(req), revoke, syncSettings, resourceStatus, machineRequest, requestRunner).catch(error => {
       console.error(error);
       if (res.headersSent) return res.end();
       if (backupApi) return fail(res, 500, 'Could not access backups');
@@ -390,7 +423,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   }
   const path = req.url!.split('?', 1)[0];
   if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|automations|usage|hosts|backups|system|voice|notifications))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|automations|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
@@ -590,6 +623,10 @@ function register(peer: WebSocket, id: string) {
   peer.on('message', data => {
     const message = data.toString();
     const parsed: ServerMessage = JSON.parse(message);
+    if (parsed.type === 'resources') {
+      entry.sample = { resources: parsed.resources, at: Date.now() };
+      return;
+    }
     if (parsed.type === 'viewerFrame' || parsed.type === 'viewerExit') return viewerResponse(peer, parsed);
     if (parsed.type === 'adminTool') {
       const turn = entry.adminTurns.get(parsed.runId);
@@ -711,6 +748,7 @@ function register(peer: WebSocket, id: string) {
     entry.adminTurns.clear();
     entry.activeRun = undefined;
     entry.runner = undefined;
+    entry.sample = undefined;
     entry.supportsThreads = false;
     entry.latest = offline;
     setStatus('offline');

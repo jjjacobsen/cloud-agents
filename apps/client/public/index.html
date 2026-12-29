@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="/github.css">
     <link rel="stylesheet" href="/system.css">
     <link rel="stylesheet" href="/usage.css">
+    <link rel="stylesheet" href="/resources.css">
     <link rel="stylesheet" href="/environment.css">
     <link rel="stylesheet" href="/skills.css">
     <link rel="stylesheet" href="/mcp.css">
@@ -262,6 +263,7 @@
           <a href="/settings/agents">Agents</a>
           <a href="/settings/automations">Automations</a>
           <a href="/settings/usage">Usage</a>
+          <a href="/settings/resources">Resources</a>
           <a href="/settings/hosts">Hosts</a>
           <a href="/settings/backups">Backups</a>
           <a href="/settings/system">System</a>
@@ -282,6 +284,35 @@
       <div class="settings-content" id="settings-content">
         <p class="save-status" id="settings-status" role="status" hidden></p>
         <section data-section="usage" id="usage" hidden></section>
+        <section data-section="resources" id="resources" aria-labelledby="resources-title" hidden>
+          <header class="resources-heading">
+            <h2 id="resources-title">Resources</h2>
+            <p class="save-status" role="status">Loading resources…</p>
+          </header>
+          <div class="settings-list resource-list"></div>
+          <template>
+            <article class="settings-card resource-card">
+              <header class="resource-machine">
+                <h3></h3>
+                <p></p>
+              </header>
+              <div class="resource-metrics">
+                <div class="resource-metric">
+                  <p>CPU <span class="resource-value"></span></p>
+                  <meter min="0" max="100" aria-hidden="true"></meter>
+                </div>
+                <div class="resource-metric">
+                  <p>RAM <span class="resource-value"></span></p>
+                  <meter min="0" max="100" aria-hidden="true"></meter>
+                </div>
+                <div class="resource-metric">
+                  <p>Disk <span class="resource-value"></span></p>
+                  <meter min="0" max="100" aria-hidden="true"></meter>
+                </div>
+              </div>
+            </article>
+          </template>
+        </section>
         <section data-section="automations" id="automations" hidden></section>
         <section data-section="hosts" aria-labelledby="hosts-title" hidden>
           <h2 id="hosts-title">Hosts</h2>

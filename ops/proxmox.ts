@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { linuxAvailableMemory, sampleResources } from '../packages/protocol/resources.ts';
 import { maintenanceLimit, revision } from '../packages/protocol/revision.ts';
 
 const dir = '/var/lib/cloud-agents-proxmox';
@@ -230,11 +231,16 @@ async function ready(record: Record) {
 }
 
 async function inventory() {
-  const [stores, entries, list, meminfo] = await Promise.all([
+  const [stores, entries, list, availableMemory, resources] = await Promise.all([
     api<{ storage: string; active: number; total: number; avail: number }[]>(`${endpoint}/storage`, '--enabled', '1', '--content', 'images'),
     readdir(join(dir, 'vms')),
     api<{ vmid: number; status: string }[]>(`${endpoint}/qemu`),
-    readFile('/proc/meminfo', 'utf8'),
+    linuxAvailableMemory(),
+    // Telemetry shows the node's root filesystem, not the VM storage pools below.
+    sampleResources().catch(() => {
+      console.error('Could not sample Proxmox resources');
+      return undefined;
+    }),
   ]);
   const storages = stores.filter(entry => Number(entry.active) === 1 && validStorage(entry.storage))
     .map(entry => ({ id: entry.storage, disk: entry.total / GiB, availableDisk: entry.avail / GiB })).sort((a, b) => a.id.localeCompare(b.id));
@@ -255,10 +261,9 @@ async function inventory() {
       void ensureLink(item.record)?.catch(() => {}); // Retry on the next inventory poll.
     }
   }
-  const availableMemory = Number(meminfo.match(/^MemAvailable:\s+(\d+) kB$/m)?.[1]) * 1024 / GiB;
-  if (!Number.isFinite(availableMemory)) throw new Error('Could not read available memory');
-  return { type: 'inventory', kind: 'proxmox', node, revision, cpus: availableParallelism(), memory: totalmem() / GiB, availableMemory,
-    disk: Math.max(0, ...storages.map(store => store.disk)), availableDisk: Math.max(0, ...storages.map(store => store.availableDisk)), storages, vms };
+  return { type: 'inventory', kind: 'proxmox', node, revision, cpus: availableParallelism(), memory: totalmem() / GiB,
+    availableMemory: availableMemory / GiB, disk: Math.max(0, ...storages.map(store => store.disk)),
+    availableDisk: Math.max(0, ...storages.map(store => store.availableDisk)), storages, vms, resources };
 }
 
 let reading: ReturnType<typeof inventory> | undefined;
