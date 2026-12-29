@@ -79,7 +79,7 @@ class VoiceCapture extends AudioWorkletProcessor {
 
 registerProcessor('voice-capture', VoiceCapture);
 
-const speechPower = 0.005 ** 2;
+const minSpeechPower = 0.008 ** 2;
 
 class FeedbackVoiceCapture extends AudioWorkletProcessor {
   #frame = Math.round(sampleRate / 50);
@@ -87,6 +87,7 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
   #samples = new Float32Array(this.#frame * 2250);
   #used = 0;
   #power = 0;
+  #noisePower = 0;
   #onset = 0;
   #quiet = 0;
   #speechEnd = 0;
@@ -118,10 +119,14 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
     this.#speechEnd = 0;
   }
 
+  get #holdPower() {
+    return Math.max(minSpeechPower, this.#noisePower * 2.25);
+  }
+
   #flush() {
     if (this.#speaking) {
       const partial = this.#used % this.#frame;
-      if (partial && this.#power > partial * speechPower) this.#speechEnd = this.#used;
+      if (partial && this.#power > partial * this.#holdPower) this.#speechEnd = this.#used;
     }
     this.#emit();
     this.#power = 0;
@@ -139,15 +144,15 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
 
   #readFrame() {
     const power = this.#power / this.#frame;
-    const voiced = power > speechPower;
     this.#power = 0;
     this.port.postMessage(Math.min(1, 4 * Math.sqrt(power)));
     if (!this.#speaking) {
-      // Require 60 ms of energy to reject a brief click. Keep the sound before it.
+      const voiced = power > Math.max(minSpeechPower, this.#noisePower * 4);
+      if (!voiced) this.#noisePower += (power - this.#noisePower) * 0.05;
+      // Require 80 ms above the noise floor. Keep the sound before it.
       this.#onset = voiced ? this.#onset + 1 : 0;
-      if (this.#onset === 3) {
+      if (this.#onset === 4) {
         this.#speaking = true;
-        this.port.postMessage('speech');
         this.#speechEnd = this.#used;
         this.#quiet = 0;
       } else if (this.#used > this.#preRoll) {
@@ -156,7 +161,7 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
       }
       return;
     }
-    if (voiced) {
+    if (power > this.#holdPower) {
       this.#speechEnd = this.#used;
       this.#quiet = 0;
     } else if (++this.#quiet === 60) {

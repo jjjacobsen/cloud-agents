@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { guestBackupSocket } from '../packages/protocol/index.ts';
 import { maintenanceLimit, revision } from '../packages/protocol/revision.ts';
+import { isDeviceGesture, type DeviceGesture } from '../packages/protocol/viewer.ts';
 import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
 
 if (process.argv.length === 3 && process.argv[2] === '--check') {
@@ -49,7 +50,7 @@ let state: State | undefined;
 let socket: WebSocket;
 let exclusive = false;
 const maintaining = new Set<string>();
-let framing: Promise<void> | undefined;
+let androidWork: Promise<void> | undefined;
 let reading: Promise<Inventory> | undefined;
 let writingRevision = Promise.resolve();
 
@@ -121,6 +122,12 @@ const androidDir = join(home, '.local/share/cloud-agents/android');
 const androidPlist = join(agents, 'local.cloud-agents.android.plist');
 const androidName = 'mobile-test';
 const androidSerial = 'emulator-5560';
+type AndroidViewport = { width: number; height: number; nativeWidth: number; nativeHeight: number };
+type AndroidViewer = {
+  connection: WebSocket; id: string; requestId: string; abort: AbortController;
+  viewport?: AndroidViewport; framing?: boolean; gesturing?: boolean;
+};
+let androidViewer: AndroidViewer | undefined;
 
 async function androidInventory() {
   const files: string[] = await readdir(androidDir).catch(error => {
@@ -135,40 +142,118 @@ async function androidInventory() {
   return { name: androidName, serial: androidSerial, assigned, ready };
 }
 
-async function captureAndroid(id: string) {
+async function checkedAndroid(id: string, signal: AbortSignal) {
   const android = await androidInventory();
   if (!android?.ready || android.assigned !== id) throw new Error('Android is not ready');
+  signal.throwIfAborted();
 
-  const options = { env, timeout: 3_000, killSignal: 'SIGKILL' as const };
+  const options = { env, signal, timeout: 3_000, killSignal: 'SIGKILL' as const };
   const sdk = (await exec('mise', ['where', 'android-sdk@22.0'], options)).stdout.trim();
   const adb = join(sdk, 'platform-tools', 'adb');
   const { stdout: name } = await exec(adb, ['-s', androidSerial, 'emu', 'avd', 'name'], options);
   if (name.replaceAll('\r', '').trimEnd() !== `${androidName}\nOK`) throw new Error('Wrong Android emulator');
+  return { adb, options };
+}
 
+async function captureAndroid(id: string, signal: AbortSignal) {
+  const { adb, options } = await checkedAndroid(id, signal);
   const { stdout: png } = await exec(adb, ['-s', androidSerial, 'exec-out', 'screencap', '-p'], {
     ...options, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024,
   });
+  // PNG signature and IHDR prefix precede the native width and height.
+  if (png.length < 24 || png.subarray(0, 16).toString('hex') !== '89504e470d0a1a0a0000000d49484452') {
+    throw new Error('Invalid Android frame');
+  }
+  const nativeWidth = png.readUInt32BE(16);
+  const nativeHeight = png.readUInt32BE(20);
+  if (!integer(nativeWidth, 1, 16_384) || !integer(nativeHeight, 1, 16_384)) throw new Error('Invalid Android screen size');
+  const width = Math.min(500, nativeWidth);
+  const height = Math.round(nativeHeight * width / nativeWidth / 2) * 2;
+  if (height < 2) throw new Error('Invalid Android preview size');
   const conversion = exec('/opt/homebrew/bin/ffmpeg', [
     '-nostdin', '-loglevel', 'error', '-f', 'png_pipe', '-i', 'pipe:0',
-    '-vf', "scale='min(500,iw)':-2", '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1',
+    '-vf', `scale=${width}:${height}`, '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1',
   ], { ...options, encoding: 'buffer', maxBuffer: 512 * 1024 });
   const input = conversion.child.stdin!;
   input.on('error', () => {}); // FFmpeg exit status reports conversion failure.
   input.end(png);
   const { stdout: jpeg } = await conversion;
   if (!jpeg.length) throw new Error('Missing Android frame');
-  return jpeg.toString('base64');
+  return { data: jpeg.toString('base64'), viewport: { width, height, nativeWidth, nativeHeight } };
 }
 
-async function deviceFrame(connection: WebSocket, id: unknown, requestId: string, fields: number) {
+function closeAndroidViewer() {
+  androidViewer?.abort.abort();
+  androidViewer = undefined;
+}
+
+function queueAndroid(work: () => Promise<void>) {
+  const task = Promise.resolve(androidWork).then(work).finally(() => {
+    if (androidWork === task) androidWork = undefined;
+  });
+  androidWork = task;
+}
+
+function deviceFrame(connection: WebSocket, id: string, requestId: string) {
   const fail = () => { send({ type: 'viewerExit', id: requestId, error: 'Could not capture Android preview' }, connection); };
-  if (fields !== 3 || !validId(id)) return fail();
-  // A viewer taking over may arrive while the previous viewer's frame is still encoding.
-  await framing;
-  if (exclusive || maintaining.size || framing || connection.readyState !== WebSocket.OPEN) return fail();
-  framing = captureAndroid(id).then(data => {
-    send({ type: 'viewerFrame', id: requestId, data, width: 0, height: 0 }, connection);
-  }).catch(fail).finally(() => { framing = undefined; });
+  if (exclusive || maintaining.size) return fail();
+  if (androidViewer?.connection !== connection || androidViewer.id !== id || androidViewer.requestId !== requestId) {
+    closeAndroidViewer();
+    androidViewer = { connection, id, requestId, abort: new AbortController() };
+  }
+  const viewer = androidViewer;
+  if (viewer.framing) return;
+  viewer.framing = true;
+  const signal = viewer.abort.signal;
+  queueAndroid(async () => {
+    try {
+      signal.throwIfAborted();
+      const { data, viewport } = await captureAndroid(id, signal);
+      if (signal.aborted) return;
+      viewer.viewport = viewport;
+      const { width, height } = viewport;
+      send({ type: 'viewerFrame', id: requestId, data, width, height, deviceControl: true }, connection);
+    } catch {
+      if (!signal.aborted) {
+        closeAndroidViewer();
+        fail();
+      }
+    } finally {
+      viewer.framing = false;
+    }
+  });
+}
+
+function deviceGesture(viewer: AndroidViewer, event: DeviceGesture) {
+  const { connection, id, requestId } = viewer;
+  const result = (error?: string) => send({ type: 'viewerGesture', id: requestId, error }, connection);
+  if (viewer.gesturing) return;
+  if (exclusive || maintaining.size) return result('Host is busy');
+  viewer.gesturing = true;
+  const signal = viewer.abort.signal;
+  queueAndroid(async () => {
+    try {
+      if (signal.aborted) return;
+      const viewport = viewer.viewport;
+      if (!viewport || event.width !== viewport.width || event.height !== viewport.height) {
+        result('Android screen size changed. Try again');
+        return;
+      }
+      const { adb, options } = await checkedAndroid(id, signal);
+      const at = (x: number, y: number) => [
+        String(Math.round(x * (viewport.nativeWidth - 1))), String(Math.round(y * (viewport.nativeHeight - 1))),
+      ];
+      const args = event.type === 'deviceTap' ? ['tap', ...at(event.x, event.y)]
+        : ['swipe', ...at(event.x, event.y), ...at(event.endX, event.endY), '300'];
+      signal.throwIfAborted();
+      await exec(adb, ['-s', androidSerial, 'shell', 'input', ...args], options);
+      if (!signal.aborted) result();
+    } catch {
+      if (!signal.aborted) result('Could not control Android');
+    } finally {
+      viewer.gesturing = false;
+    }
+  });
 }
 
 async function collectInventory(): Promise<Inventory> {
@@ -222,7 +307,7 @@ async function create(id: string, cpus: unknown, memory: unknown, disk: unknown,
   send(state);
   let ready = false;
   try {
-    await framing;
+    await androidWork;
     if (integer(cpus, 1, 64) && integer(memory, 1, 512) && integer(disk, 8, 4096)) {
       if (source) {
         await duplicate(id, source, cpus, memory, disk);
@@ -522,7 +607,7 @@ async function manage(request: Manage) {
     if (maintenance) maintaining.add(id);
     else exclusive = true;
     try {
-      await framing;
+      await androidWork;
       const android = await androidInventory();
       if ((action === 'delete' || action === 'restore') && android?.assigned === id) throw new ActionError('Detach Android first');
       if (action === 'attach-android' || action === 'detach-android') {
@@ -573,11 +658,15 @@ function receive(connection: WebSocket, data: unknown) {
   } catch {
     return;
   }
-  if (message?.type === 'deviceFrame') {
-    const { id, requestId } = message;
-    if (typeof requestId === 'string' && requestId.length === 36 && uuid.test(requestId)) {
-      void deviceFrame(connection, id, requestId, Object.keys(message).length);
-    }
+  if (message?.type === 'deviceFrame' || message?.type === 'deviceClose' || message?.type === 'deviceGesture') {
+    const { type, id, requestId, event } = message;
+    if (!validId(id) || typeof requestId !== 'string' || requestId.length !== 36 || !uuid.test(requestId)) return;
+    const fields = Object.keys(message).length;
+    if (type === 'deviceFrame' && fields === 3) return deviceFrame(connection, id, requestId);
+    const viewer = androidViewer;
+    if (viewer?.connection !== connection || viewer.id !== id || viewer.requestId !== requestId) return;
+    if (type === 'deviceClose' && fields === 3) closeAndroidViewer();
+    if (type === 'deviceGesture' && fields === 4 && isDeviceGesture(event)) deviceGesture(viewer, event);
     return;
   }
   if (!validId(message?.id)) return;
@@ -601,7 +690,10 @@ function connect() {
     if (state) send(state);
     void refreshInventory().catch(logInventoryError);
   };
-  connection.onclose = () => setTimeout(connect, 1500);
+  connection.onclose = () => {
+    if (androidViewer?.connection === connection) closeAndroidViewer();
+    setTimeout(connect, 1500);
+  };
   connection.onmessage = ({ data }) => receive(connection, data);
 }
 

@@ -1,4 +1,5 @@
 .feedback-dialog {
+  --feedback-sidebar-width: clamp(18rem, 22vw, 20rem);
   position: fixed;
   inset: 0;
   margin: auto;
@@ -14,9 +15,10 @@
   color: var(--text);
   box-shadow: 0 22px 80px #0005;
 }
-.feedback-dialog[open] { display: grid; grid-template-columns: minmax(0, 1fr) clamp(18rem, 22vw, 20rem); }
+.feedback-dialog[open] { display: grid; grid-template-columns: minmax(0, 1fr) var(--feedback-sidebar-width); }
+.feedback-dialog[data-folded] { grid-template-columns: minmax(0, 1fr); }
 .feedback-dialog::backdrop { background: #141715b8; }
-.feedback-stage-bar, .feedback-toolbar, .feedback-actions, .feedback-views {
+.feedback-stage-bar, .feedback-stage-actions, .feedback-toolbar, .feedback-actions, .feedback-views {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -24,22 +26,31 @@
 .feedback-stage, .feedback-controls { min-width: 0; min-height: 0; overflow: hidden; }
 .feedback-stage { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .feedback-stage-bar { flex-wrap: wrap; justify-content: space-between; padding: 6px; border-bottom: 1px solid var(--line); }
+.feedback-stage-actions { flex: 1 1 9rem; min-width: 0; justify-content: flex-end; }
+.feedback-stage-actions button { flex: none; }
 .feedback-views { flex-wrap: wrap; gap: 4px; }
 .feedback-views button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-wash); color: var(--accent); }
 .feedback-view-host, .feedback-terminal-host { grid-area: 2 / 1; min-height: 0; min-width: 0; }
 .feedback-view-host:not([hidden]) + .feedback-terminal-host { visibility: hidden; }
 .feedback-view-host .viewer footer span { display: flex; align-items: center; }
 .feedback-controls { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); overflow: visible; border-inline-start: 1px solid var(--line); }
+/* Preserve both sidebar scroll boxes while the live view fills the dialog. */
+.feedback-dialog[data-folded] .feedback-controls {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--feedback-sidebar-width);
+  visibility: hidden;
+}
 .feedback-sidebar-header, .feedback-directions, .feedback-activity, .feedback-notes { padding: 7px; }
 .feedback-sidebar-header { position: relative; z-index: 1; }
-.feedback-toolbar { justify-content: space-between; }
+.feedback-fold { margin-inline-start: auto; }
 .feedback-agent, .feedback-preview, .feedback-status {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.feedback-agent { flex: 1; font-size: 13px; }
+.feedback-agent { font-size: 13px; }
 .feedback-stage-bar button, .feedback-toolbar button, .feedback-actions button, .feedback-directions > button, .feedback-exit-options button, .feedback-delete-note {
   min-height: 32px;
   padding: 5px 8px;
@@ -111,7 +122,7 @@
   font-weight: 600;
   line-height: 16px;
 }
-.feedback-outcome { background: var(--accent-wash); color: var(--accent); }
+.feedback-outcome:not([data-neutral]) { background: var(--accent-wash); color: var(--accent); }
 .feedback-outcome[data-error] { background: var(--error-wash); }
 .feedback-outcome[data-approval]:not([data-error]) { background: var(--accent); color: var(--accent-ink); }
 .feedback-entries, .feedback-note-list {
@@ -119,6 +130,7 @@
   padding: 0;
   list-style: none;
 }
+.feedback-activity { overflow-anchor: none; }
 .feedback-entries { max-height: min(19rem, 41dvh); overflow: auto; scrollbar-gutter: stable; }
 .feedback-entries > li, .feedback-note-list > li { padding: 6px 0; border-top: 1px solid var(--line); }
 .feedback-entries :is(p, pre) {
@@ -156,7 +168,9 @@
 @media (max-width: 760px) {
   .feedback-dialog { width: 100vw; height: 100dvh; border-radius: 0; }
   .feedback-dialog[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 40dvh; }
+  .feedback-dialog[data-folded] { grid-template-rows: minmax(0, 1fr); }
   .feedback-controls { border-inline-start: 0; border-block-start: 1px solid var(--line); }
+  .feedback-dialog[data-folded] .feedback-controls { inset: auto 0 0; width: auto; height: 40dvh; }
   .feedback-exit-options { inset: auto 7px 100% auto; }
   .feedback-entries { max-height: 20dvh; }
   .feedback-controls textarea { font-size: 16px; }

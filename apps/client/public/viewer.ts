@@ -1,4 +1,4 @@
-import type { MouseInput, KeyInput, ViewerResponse } from '../../../packages/protocol/viewer.ts';
+import type { BrowserInput, DeviceControl, DeviceGesture, MouseInput, KeyInput, ViewerResponse } from '../../../packages/protocol/viewer.ts';
 
 let dismissViewer: (() => void) | undefined;
 const watching = 'Watching';
@@ -170,6 +170,81 @@ function browserControl(
   };
 }
 
+function deviceControl(
+  panel: HTMLElement,
+  frame: HTMLCanvasElement,
+  send: (message: DeviceControl | DeviceGesture) => void,
+  report: (message: string, error?: boolean) => void,
+) {
+  const control = panel.querySelector<HTMLButtonElement>('.viewer-actions button')!;
+  let active = false;
+  let pending = false;
+  let pointer: {
+    id: number; clientX: number; clientY: number;
+    start: { x: number; y: number; width: number; height: number };
+  } | undefined;
+  function point(clientX: number, clientY: number) {
+    const rect = frame.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const scale = (n: number, origin: number, size: number) => Math.min(1, Math.max(0, (n - origin) / size));
+    return { x: scale(clientX, rect.left, rect.width), y: scale(clientY, rect.top, rect.height) };
+  }
+  function release() {
+    const id = pointer?.id;
+    pointer = undefined;
+    if (id !== undefined && frame.hasPointerCapture(id)) frame.releasePointerCapture(id);
+  }
+  function setActive(next: boolean) {
+    if (next === active) return;
+    active = next;
+    pending = false;
+    if (!next) release();
+    panel.toggleAttribute('data-control', next);
+    control.setAttribute('aria-pressed', String(next));
+    control.textContent = next ? 'Watch only' : 'Take control';
+    send({ type: 'deviceControl', enabled: next });
+  }
+  control.onclick = () => {
+    setActive(!active);
+    report(active ? 'Control shared with agent' : 'Read-only');
+  };
+  frame.onpointerdown = event => {
+    if (!active || pending || pointer || event.button !== 0 || !event.isPrimary) return;
+    const { clientX, clientY, pointerId } = event;
+    const at = point(clientX, clientY);
+    if (!at) return;
+    event.preventDefault();
+    pointer = { id: pointerId, clientX, clientY, start: { ...at, width: frame.width, height: frame.height } };
+    frame.setPointerCapture(pointerId);
+  };
+  frame.onpointerup = event => {
+    if (!pointer || pointer.id !== event.pointerId) return;
+    const { clientX, clientY, start } = pointer;
+    release();
+    if (start.width !== frame.width || start.height !== frame.height) return;
+    const end = point(event.clientX, event.clientY);
+    if (!end) return;
+    pending = true;
+    if (Math.hypot(event.clientX - clientX, event.clientY - clientY) < 8) send({ type: 'deviceTap', ...start });
+    else send({ type: 'deviceSwipe', ...start, endX: end.x, endY: end.y });
+  };
+  frame.onpointercancel = frame.onlostpointercapture = event => {
+    if (pointer?.id === event.pointerId) release();
+  };
+  return {
+    available(available: boolean) {
+      control.disabled = !available;
+      if (!available) setActive(false);
+    },
+    result(error?: string) {
+      pending = false;
+      if (!active) return;
+      if (error) setActive(false);
+      report(error || 'Control shared with agent', !!error);
+    },
+  };
+}
+
 type ViewerKind = 'browser' | 'device';
 
 function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
@@ -178,11 +253,11 @@ function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
     <div class="viewer-screen"><canvas role="img" aria-label="${label} view" hidden></canvas></div>
     <footer>
       <span role="status">Connecting…</span>
-      ${kind === 'browser' ? `<div class="viewer-actions">
+      <div class="viewer-actions">
         <button type="button" class="secondary" aria-pressed="false" disabled>Take control</button>
-        <button type="button" class="secondary viewer-keyboard" disabled>Keyboard</button>
-        <button type="button" class="secondary" disabled>Paste</button>
-      </div>` : ''}
+        ${kind === 'browser' ? `<button type="button" class="secondary viewer-keyboard" disabled>Keyboard</button>
+        <button type="button" class="secondary" disabled>Paste</button>` : ''}
+      </div>
     </footer>
     ${kind === 'browser' ? '<textarea aria-label="Guest keyboard input" tabindex="-1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" disabled></textarea>' : ''}`);
   const status = panel.querySelector<HTMLElement>('[role="status"]')!;
@@ -192,18 +267,24 @@ function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
   let ended = false;
   let disposed = false;
   let frameFailed = false;
+  let hasDeviceControl = false;
   let size = { width: 0, height: 0 };
   const report = (message: string, error = false) => {
     status.textContent = message;
     status.toggleAttribute('data-error', error);
   };
-  function send(event: MouseInput | KeyInput | { type: 'ack' }) {
+  function send(event: BrowserInput | DeviceControl | DeviceGesture) {
     if (!disposed && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
   }
-  const enableInput = kind === 'browser' ? browserControl(panel, frame, send, () => size, report) : undefined;
+  const enableBrowser = kind === 'browser' ? browserControl(panel, frame, send, () => size, report) : undefined;
+  const android = kind === 'device' ? deviceControl(panel, frame, send, report) : undefined;
+  function disableInput() {
+    enableBrowser?.(false);
+    android?.available(false);
+  }
   function end(message: string, error = false) {
     if (disposed || ended) return;
-    enableInput?.(false);
+    disableInput();
     ended = true;
     report(message, error);
     socket.close();
@@ -213,6 +294,7 @@ function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
     if (disposed || ended) return;
     const message: ViewerResponse = JSON.parse(event.data);
     if (message.type === 'viewerExit') return end(message.error || 'Viewer ended', !!message.error);
+    if (message.type === 'viewerGesture') return android?.result(message.error);
     if (message.type !== 'viewerFrame') return;
     let image: ImageBitmap;
     try {
@@ -223,6 +305,7 @@ function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
     } catch {
       if (!disposed && !ended) {
         frameFailed = true;
+        android?.available(false);
         report('Cannot display frame', true);
         send({ type: 'ack' });
       }
@@ -239,11 +322,14 @@ function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
       context.drawImage(image, 0, 0);
       size = { width: message.width || image.width, height: message.height || image.height };
       frame.hidden = false;
-      if (first) enableInput?.(true);
-      if (first || frameFailed) {
-        report(kind === 'device' ? 'Read-only' : panel.hasAttribute('data-control') ? 'Control shared with agent' : watching);
+      if (first) enableBrowser?.(true);
+      const available = message.deviceControl === true;
+      android?.available(available);
+      if (first || frameFailed || hasDeviceControl !== available) {
+        report(panel.hasAttribute('data-control') ? 'Control shared with agent' : kind === 'device' ? 'Read-only' : watching);
         frameFailed = false;
       }
+      hasDeviceControl = available;
       // Background tabs stop requesting frames until the viewer is visible again.
       requestAnimationFrame(() => send({ type: 'ack' }));
     }
@@ -253,7 +339,7 @@ function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
   socket.onclose = event => end(event.reason || (event.code === 4003 ? 'Access denied' : 'Viewer disconnected'), true);
 
   return () => {
-    enableInput?.(false);
+    disableInput();
     disposed = true;
     socket.close();
   };

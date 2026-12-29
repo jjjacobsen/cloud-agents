@@ -39,8 +39,10 @@ export function guestTerminals(send: (message: ServerMessage) => void) {
     try {
       const remote = await openTerminal(connection, {
         cwd,
-        argv: ['/bin/bash', '--noprofile', '--norc', '--noediting', '-i'],
-        env: { HISTFILE: '/dev/null', HISTSIZE: '0', TERM: 'dumb', NO_COLOR: '1', PS1: 'agent$ ' },
+        // Use Readline without user bindings, disk history or history expansion.
+        argv: ['/bin/bash', '--noprofile', '--norc', '+H', '-i'],
+        // VT100 Readline redraws with cursor movement and erase, not insert/delete.
+        env: { HISTFILE: '', HISTSIZE: '500', INPUTRC: '/dev/null', TERM: 'vt100', NO_COLOR: '1', PS1: 'agent$ ' },
         // Match the browser terminal's virtual dimensions for cursor reports.
         cols: 4000,
         rows: 24,

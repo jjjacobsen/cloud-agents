@@ -2,9 +2,15 @@ import { checkModel, loadProcessor, maxDuration, openVoiceMicrophone, requestTra
 
 export type View = 'browser' | 'device' | 'terminal';
 
+export function isVoiceFiller(text: string): boolean {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu);
+  return !words || words.join(' ') === 'and see'
+    || words.every(word => /^(?:ah+|uh+|um+|huh+|hm+|mm+|mhm+|ok(?:ay)?|yeah|yep)$/.test(word));
+}
+
 export async function startFeedbackVoice(
   onText: (text: string, kind: View) => void,
-  onStatus: (message: string) => void,
+  onStatus: (message: string, stopped?: boolean) => void,
   onError: (message: string) => void,
   getView: () => View,
   onLevel: (level: number) => void,
@@ -23,7 +29,6 @@ export async function startFeedbackVoice(
   let stopping: Promise<void> | undefined;
   let draining: Promise<void> | undefined;
   let done = false;
-  let speaking = false;
   let resolveFlush!: (ok: boolean) => void;
   const flushed = new Promise<boolean>(resolve => { resolveFlush = resolve; });
 
@@ -69,26 +74,24 @@ export async function startFeedbackVoice(
 
   async function drain() {
     try {
+      onStatus('Transcribing…');
       while (queue.length) {
         const { clip, kind } = queue.shift()!;
-        if (!stopping) onStatus('Transcribing…');
         const text = await requestTranscript(signal, mime, clip);
-        if (!stopping && !signal.aborted && !queue.length) onStatus(speaking ? 'Recording…' : 'Listening…');
-        if (text && !signal.aborted) onText(text, kind);
+        if (!signal.aborted && !isVoiceFiller(text)) onText(text, kind);
       }
     } catch (error) {
       fail(error);
     } finally {
       draining = undefined;
+      if (!signal.aborted) onStatus('');
     }
   }
 
-  function finish(limit = false) {
+  function finish() {
     return stopping ??= Promise.resolve().then(async () => {
       if (signal.aborted) return;
       clearInterval(timer);
-      onStatus(limit ? 'Recording limit reached. Finishing transcription…' : 'Finishing transcription…');
-      if (signal.aborted) return;
       if (!done) node!.port.postMessage('flush');
       const ok = await withDeadline(flushed, 1000);
       if (signal.aborted) return;
@@ -98,11 +101,10 @@ export async function startFeedbackVoice(
       await draining;
       if (signal.aborted) return;
       controller.abort();
-      onStatus('');
+      onStatus('', true);
     });
   }
 
-  onStatus('Opening microphone…');
   try {
     if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') throw new Error('This browser cannot record feedback');
     const context = audio = new AudioContext();
@@ -125,16 +127,13 @@ export async function startFeedbackVoice(
       channelCountMode: 'explicit',
       processorOptions: { maxSamples: context.sampleRate * maxDuration / 1000 },
     });
-    node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | number | 'done' | 'gap' | 'limit' | 'split' | 'speech'>) => {
+    node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | number | 'done' | 'gap' | 'limit' | 'split'>) => {
       if (data === 'done' || data === 'limit') {
         done = true;
         resolveFlush(true);
-        if (data === 'limit') void finish(true);
+        if (data === 'limit') void finish();
       } else if (data === 'gap') {
         fail(new Error('Feedback audio was interrupted'));
-      } else if (data === 'speech') {
-        speaking = true;
-        if (!stopping) onStatus('Recording…');
       } else if (data === 'split') {
         pendingSplits.shift();
       } else if (typeof data === 'number') {
@@ -143,7 +142,6 @@ export async function startFeedbackVoice(
         fail(new Error('Feedback transcription could not keep up'));
       } else {
         // The worklet sends all clips for the old view before its split acknowledgment.
-        speaking = false;
         queue.push({ clip: data, kind: pendingSplits[0] ?? getView() });
         draining ??= drain();
       }
@@ -162,9 +160,8 @@ export async function startFeedbackVoice(
     const started = performance.now();
     const wallStarted = Date.now();
     timer = window.setInterval(() => {
-      if (Math.max(performance.now() - started, Date.now() - wallStarted) >= maxDuration) void finish(true);
+      if (Math.max(performance.now() - started, Date.now() - wallStarted) >= maxDuration) void finish();
     }, 1000);
-    onStatus('Listening…');
     return { stop: () => finish(), cancel, split };
   } catch (error) {
     fail(error);

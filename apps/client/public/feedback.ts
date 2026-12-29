@@ -1,4 +1,5 @@
-import { startFeedbackVoice } from './feedback-voice.ts';
+import type { FeedbackResult as Result } from '../../../packages/protocol/index.ts';
+import { isVoiceFiller, startFeedbackVoice } from './feedback-voice.ts';
 import { mountTerminal } from './terminal.ts';
 import { mountViewer } from './viewer.ts';
 
@@ -14,13 +15,14 @@ type FeedbackAgent = { id: string; name: string; android?: boolean };
 type View = 'browser' | 'device' | 'terminal';
 type Direction = { kind: View; text: string };
 type Note = { kind?: View; text: string };
-type Draft = { notes: Note[]; directions: Record<View, string>; history: string[]; voice: Direction[] };
+type PendingDirection = Direction & { unclear?: boolean };
+type Draft = { notes: Note[]; directions: Record<View, string>; history: string[]; voice: PendingDirection[] };
 type SavedDraft = Omit<Draft, 'notes' | 'history'> & {
   notes: Note[] | string;
   history: string[] | Record<'browser' | 'device', string[]>;
 };
-type Result = { note?: string; continueNote?: boolean; message?: string; error?: string; incomplete?: boolean; command?: string };
-type State = 'queued' | 'asking' | 'incomplete' | 'retry' | 'command' | 'done';
+
+type State = 'queued' | 'asking' | 'incomplete' | 'unclear' | 'retry' | 'command' | 'done';
 type ModelRole = 'Classifier' | 'Orchestrator';
 type Entry = Direction & {
   state: State; spoken: boolean; readyAt: number; row: HTMLLIElement; command?: string; savedNote?: boolean;
@@ -33,6 +35,8 @@ const icons = {
   device: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
   terminal: '<path d="m4 7 5 5-5 5m8 0h8"/>',
   mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/>',
+  fold: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
+  unfold: '<path d="M20 12H4m6-6-6 6 6 6"/>',
 };
 
 function icon(name: keyof typeof icons) {
@@ -87,10 +91,15 @@ export function openFeedback(
   const stored: SavedDraft = saved ? JSON.parse(saved) : {
     notes: [], directions: { browser: '', device: '', terminal: '' }, history: [], voice: [],
   };
-  const history = stored.history;
-  const draft: Draft = { ...stored, notes: loadNotes(stored.notes), history: Array.isArray(history) ? history : [
-    ...history.browser.map(text => `Browser: ${text}`), ...history.device.map(text => `Android: ${text}`),
-  ].slice(-4) };
+  const history = Array.isArray(stored.history) ? stored.history : [
+    ...stored.history.browser.map(text => `Browser: ${text}`), ...stored.history.device.map(text => `Android: ${text}`),
+  ];
+  const draft: Draft = {
+    ...stored,
+    notes: loadNotes(stored.notes),
+    history: history.filter(text => !isVoiceFiller(text.replace(/^(?:Browser|Android|Terminal): /, ''))).slice(-4),
+    voice: stored.voice.filter(({ text }) => !isVoiceFiller(text)),
+  };
   const dialog = document.createElement('dialog');
   dialog.className = 'feedback-dialog';
   dialog.setAttribute('aria-label', 'Feedback session');
@@ -101,19 +110,23 @@ export function openFeedback(
         <div class="feedback-views" role="group" aria-label="Select live view">
           ${views.map(view => `<button type="button" class="secondary" data-view="${view}" aria-pressed="false"${view === 'browser' ? ' autofocus' : ''}>${icon(view)}${labels[view]}</button>`).join('')}
         </div>
-        <button type="button" class="secondary feedback-reconnect">Reconnect</button>
+        <div class="feedback-stage-actions">
+          <strong class="feedback-agent"></strong>
+          <button type="button" class="secondary feedback-reconnect">Reconnect</button>
+          <button type="button" class="secondary feedback-unfold" aria-label="Show feedback controls" title="Show feedback controls" aria-expanded="false" aria-controls="feedback-controls" hidden>${icon('unfold')}</button>
+        </div>
       </div>
       <div class="feedback-view-host"></div>
       <div class="feedback-terminal-host" hidden></div>
     </section>
-    <aside class="feedback-controls" aria-label="Feedback controls">
+    <aside id="feedback-controls" class="feedback-controls" aria-label="Feedback controls">
       <header class="feedback-sidebar-header">
         <div class="feedback-toolbar">
-          <strong class="feedback-agent"></strong>
           <button type="button" class="secondary feedback-mic" aria-pressed="false">${icon('mic')}<span>Start mic</span><meter min="0" max="1" value="0" aria-hidden="true"></meter></button>
+          <button type="button" class="secondary feedback-fold" aria-label="Hide feedback controls" title="Hide feedback controls" aria-expanded="true" aria-controls="feedback-controls">${icon('fold')}</button>
           <button type="button" class="secondary feedback-exit" aria-expanded="false" aria-controls="feedback-exit-options">Exit</button>
         </div>
-        <p class="feedback-status" role="status">Idle</p>
+        <p class="feedback-status" role="status"></p>
         <div id="feedback-exit-options" class="feedback-exit-options" hidden>
           <button type="button" class="feedback-submit">End and send notes</button>
           <button type="button" class="secondary feedback-draft">Exit to draft</button>
@@ -160,6 +173,10 @@ export function openFeedback(
   const micLabel = get('.feedback-mic span');
   const status = get('.feedback-status');
   const meter = get<HTMLMeterElement>('.feedback-mic meter');
+  const controls = get('.feedback-controls');
+  const sections = get('.feedback-sections');
+  const fold = get<HTMLButtonElement>('.feedback-fold');
+  const unfold = get<HTMLButtonElement>('.feedback-unfold');
   const activity = get('.feedback-activity');
   const list = get('.feedback-entries');
   const exit = get<HTMLButtonElement>('.feedback-exit');
@@ -179,16 +196,18 @@ export function openFeedback(
   let voiceStop: Promise<void> | undefined;
   let voiceStatus = '';
   let micError = false;
-  let workStatus: { entry: Entry; text: string; error: boolean } | undefined;
+  let modelStatus = '';
+  let sidebarFocus: HTMLElement | undefined;
   let finishing = false;
   let disposed = false;
   let noteContext = 0;
   let recentNote: { note: Note; at: number } | undefined;
 
   const open = () => dialog.open && !disposed;
-  const pending = () => entries.filter(({ state }) => state !== 'done').map(({ kind, text }) => ({ kind, text }));
   const save = () => {
-    draft.voice = pending();
+    draft.voice = entries.filter(({ state }) => state !== 'done').map(({ kind, text, state }) => ({
+      kind, text, unclear: state === 'unclear' || undefined,
+    }));
     sessionStorage.setItem(key, JSON.stringify(draft));
   };
 
@@ -203,20 +222,9 @@ export function openFeedback(
   }
 
   function updateStatus() {
-    const text = [voiceStatus, workStatus?.text].filter(Boolean).join(' · ') || 'Idle';
-    report(status, text, micError || workStatus?.error);
+    const text = voiceStatus || modelStatus;
+    report(status, text, micError);
     status.title = text;
-  }
-
-  function setWorkStatus(entry: Entry, text: string, error = false) {
-    workStatus = { entry, text, error };
-    updateStatus();
-  }
-
-  function clearWorkStatus(entry: Entry) {
-    if (workStatus?.entry !== entry) return;
-    workStatus = undefined;
-    updateStatus();
   }
 
   function update() {
@@ -232,13 +240,12 @@ export function openFeedback(
     mic.disabled = finishing || !!voiceStop || (!!voiceStart && !voice);
     mic.setAttribute('aria-pressed', String(!!voiceStart));
     micLabel.textContent = voiceStart ? 'Stop mic' : 'Start mic';
-    exit.disabled = discard.disabled = toDraft.disabled = finishing;
+    fold.disabled = unfold.disabled = exit.disabled = discard.disabled = toDraft.disabled = finishing;
     submit.disabled = finishing || !draft.notes.some(note => note.text.trim());
     updateEntries();
   }
 
   function updateEntries() {
-    const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 16;
     activity.hidden = !entries.length;
     for (const { row, state, kind, savedNote } of entries) {
       const busy = state === 'queued' || state === 'asking';
@@ -263,7 +270,15 @@ export function openFeedback(
       keep.hidden = !!savedNote;
       keep.disabled = dismiss.disabled = finishing;
     }
-    if (follow) list.scrollTop = list.scrollHeight;
+  }
+
+  function prependRow(row: HTMLLIElement, list: HTMLElement, scroll = list) {
+    const first = scroll.scrollTop ? list.firstElementChild : null;
+    const before = first?.getBoundingClientRect();
+    list.prepend(row);
+    if (first && before && before.top < scroll.getBoundingClientRect().bottom) {
+      scroll.scrollTop += first.getBoundingClientRect().top - before.top;
+    }
   }
 
   function renderNote(note: Note) {
@@ -292,7 +307,7 @@ export function openFeedback(
       next.focus({ preventScroll: true });
       change();
     };
-    noteList.append(row);
+    prependRow(row, noteList, sections);
   }
 
   function updateNote(note: Note) {
@@ -312,7 +327,6 @@ export function openFeedback(
     if (row.contains(document.activeElement)) next.focus({ preventScroll: true });
     entries.splice(entries.indexOf(entry), 1);
     row.remove();
-    clearWorkStatus(entry);
   }
 
   function setState(entry: Entry, state: State, outcome = '', message = '', error = '') {
@@ -321,10 +335,9 @@ export function openFeedback(
     report(pill, outcome, !!error);
     pill.hidden = !outcome;
     pill.toggleAttribute('data-approval', state === 'command');
+    pill.toggleAttribute('data-neutral', state === 'unclear');
     report(entry.row.querySelector('.feedback-result')!, message);
     report(entry.row.querySelector('.feedback-entry-error')!, error, true);
-    if (error || state === 'command') setWorkStatus(entry, error ? 'Check History' : 'Command ready for approval', !!error);
-    else clearWorkStatus(entry);
   }
 
   function showProgress(entry: Entry, message: string) {
@@ -338,8 +351,11 @@ export function openFeedback(
       pill.title = [...models].join('\n');
       pill.setAttribute('aria-label', `${role}: ${[...models].join(', ')}`);
       pill.hidden = false;
+      modelStatus = route[2];
+    } else {
+      modelStatus = '';
     }
-    if (route || /^(Reading|Acting)\b/.test(message)) setWorkStatus(entry, message);
+    updateStatus();
   }
 
   function queue(entry: Entry) {
@@ -352,8 +368,7 @@ export function openFeedback(
     draft.history = [...draft.history, `${labels[kind]}: ${text}`.slice(0, 500)].slice(-4);
   }
 
-  function addEntry(item: Direction, spoken: boolean, ready: boolean) {
-    const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 16;
+  function addEntry(item: PendingDirection, spoken: boolean, ready: boolean) {
     const row = document.createElement('li');
     row.innerHTML = `<details>
       <summary><span>
@@ -407,10 +422,10 @@ export function openFeedback(
     };
     entries.push(entry);
     if (ready) queue(entry);
+    else if (item.unclear) setState(entry, 'unclear', 'Unclear');
     else setState(entry, 'retry', 'Retry', 'Not confirmed. Check before retrying');
     activity.hidden = false;
-    list.append(row);
-    if (follow) list.scrollTop = list.scrollHeight;
+    prependRow(row, list);
   }
 
   function updateTranscript({ row, kind, text }: Entry) {
@@ -428,6 +443,8 @@ export function openFeedback(
     clearTimeout(debounce);
     if (active && !active.request.signal.aborted) {
       active.request.abort();
+      modelStatus = '';
+      updateStatus();
       if (active.entry.state === 'asking') setState(active.entry, 'retry', 'Retry', 'Stopped. Check whether this ran before retrying');
     }
     for (const entry of entries) {
@@ -470,7 +487,6 @@ export function openFeedback(
     const request = new AbortController();
     active = { entry, request };
     setState(entry, 'asking');
-    setWorkStatus(entry, 'Processing request…');
     updateEntries();
     void askAgent(entry, request.signal);
   }
@@ -494,8 +510,13 @@ export function openFeedback(
         showProgress(entry, message);
       });
       if (signal.aborted || !open()) return;
+      if (result.unclear === true) {
+        breakContinuation();
+        setState(entry, 'unclear', 'Unclear');
+        return;
+      }
       if (result.note) {
-        const note = result.continueNote && previous && previous === recentNote ? previous.note : appendNote(kind, result.note);
+        let note = result.continueNote && previous && previous === recentNote ? previous.note : appendNote(kind, result.note);
         if (note === previous?.note) {
           const editor = noteEditors.get(note)!;
           const scroll = editor.scrollTop;
@@ -504,8 +525,10 @@ export function openFeedback(
           note.text = editor.value;
           updateNote(note);
         }
+        for (const part of result.moreNotes ?? []) note = appendNote(kind, part);
         entry.savedNote = true;
-        report(entry.row.querySelector('.feedback-note-result')!, result.note.trim() === text ? 'Note saved' : `Note saved: ${result.note}`);
+        report(entry.row.querySelector('.feedback-note-result')!, result.moreNotes?.length
+          ? `${1 + result.moreNotes.length} notes saved` : 'Note saved');
         if (spoken && noteContext === context && !result.command && !result.message && !result.error) {
           recentNote = { note, at: Date.now() };
         }
@@ -528,11 +551,9 @@ export function openFeedback(
         entry.command = result.command;
         const preview = entry.row.querySelector('pre')!;
         setState(entry, 'command', 'Command', 'Proposed command');
-        const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 16;
         preview.textContent = result.command;
         preview.hidden = false;
         entry.row.querySelector('details')!.open = true;
-        if (follow) list.scrollTop = list.scrollHeight;
       } else if (result.message || result.note) {
         remember(entry);
         const outcome = result.message?.match(/^(Clicked|Tapped|Opened|Scrolled|Filled|Inspected)\b/)?.[1] ?? (result.message ? 'Result' : 'Note');
@@ -545,7 +566,11 @@ export function openFeedback(
       }
     } finally {
       active = undefined;
-      if (open()) change();
+      modelStatus = '';
+      if (open()) {
+        updateStatus();
+        change();
+      }
     }
   }
 
@@ -557,8 +582,6 @@ export function openFeedback(
 
   function stopVoice() {
     if (voiceStop) return voiceStop;
-    if (!micError && voiceStatus) voiceStatus = 'Transcribing…';
-    updateStatus();
     meter.value = 0;
     voiceStop = (async () => {
       try {
@@ -595,12 +618,11 @@ export function openFeedback(
       if (previous) appendPhrase(previous, text);
       else addEntry({ kind, text }, true, ready);
       change();
-    }, message => {
+    }, (message, stopped) => {
       if (!open() || micError) return;
-      if (message === 'Opening microphone…') return;
-      voiceStatus = message.includes('Finishing transcription') ? 'Transcribing…' : message;
+      voiceStatus = message === 'Transcribing…' ? message : '';
       updateStatus();
-      if (!message && voice) void stopVoice();
+      if (stopped && voice) void stopVoice();
     }, message => {
       micError = true;
       voiceStatus = message;
@@ -623,6 +645,13 @@ export function openFeedback(
 
   for (const note of draft.notes) renderNote(note);
   for (const item of draft.voice) addEntry(item, false, false);
+  if (saved) save();
+  sections.addEventListener('click', event => {
+    const details = (event.target as HTMLElement).closest('summary')?.closest('details');
+    if (details && !details.open) requestAnimationFrame(() => {
+      if (details.open && !controls.inert) details.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  });
   for (const button of viewButtons) button.onclick = () => selectView(button.dataset.view as View);
   stage.addEventListener('pointerdown', breakContinuation);
   stage.addEventListener('wheel', breakContinuation, { passive: true });
@@ -692,9 +721,7 @@ export function openFeedback(
     if (voice) await stopVoice();
     if (!open()) return;
     const content = draft.notes.filter(note => note.text.trim()).map(note => noteText({ ...note, text: note.text.trim() })).join('\n\n');
-    draft.notes = [];
-    if (pending().length || Object.values(draft.directions).some(text => text.trim())) save();
-    else sessionStorage.removeItem(key);
+    sessionStorage.removeItem(key);
     close();
     const feedback = content ? feedbackHeader + content : '';
     finish(feedback, choice === 'send');
@@ -713,6 +740,29 @@ export function openFeedback(
     window.removeEventListener('pagehide', close);
     window.removeEventListener('popstate', close);
   }
+  // Pointer toggles must not steal focus from the live view or lose an editor's selection.
+  fold.onmousedown = unfold.onmousedown = event => event.preventDefault();
+  fold.onclick = () => {
+    toggleExit(false);
+    const focused = document.activeElement as HTMLElement;
+    unfold.hidden = false;
+    if (controls.contains(focused)) {
+      sidebarFocus = focused === fold ? undefined : focused;
+      unfold.focus({ preventScroll: true });
+    }
+    controls.inert = true;
+    dialog.setAttribute('data-folded', '');
+  };
+  unfold.onclick = () => {
+    controls.inert = false;
+    dialog.removeAttribute('data-folded');
+    if (document.activeElement === unfold) {
+      (sidebarFocus?.isConnected ? sidebarFocus : fold).focus({ preventScroll: true });
+      if (document.activeElement === unfold) fold.focus({ preventScroll: true });
+    }
+    sidebarFocus = undefined;
+    unfold.hidden = true;
+  };
   exit.onclick = () => toggleExit(exitOptions.hasAttribute('hidden'));
   dialog.addEventListener('pointerdown', event => {
     if (!finishing && !exitOptions.hidden && event.target !== exit && !exitOptions.contains(event.target as Node)) toggleExit(false);

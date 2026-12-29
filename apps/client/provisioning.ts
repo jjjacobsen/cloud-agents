@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { viewerResponse } from './viewers.ts';
+import { revokeAndroidViewers, viewerResponse } from './viewers.ts';
 import { maintenanceLimit } from '../../packages/protocol/revision.ts';
 import type { Agent } from '../../packages/protocol/index.ts';
 import type { CreateVm, HostCapacity as Capacity, HostInventory as Inventory, HostPlatform, Vm, VmSize as Size } from '../../packages/protocol/provisioning.ts';
@@ -409,7 +409,9 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
   socket.on('message', async data => {
     let message;
     try { message = JSON.parse(data.toString()); } catch { return socket.close(1007); }
-    if (message?.type === 'viewerFrame' || message?.type === 'viewerExit') return viewerResponse(socket, message);
+    if (message?.type === 'viewerFrame' || message?.type === 'viewerGesture' || message?.type === 'viewerExit') {
+      return viewerResponse(socket, message);
+    }
     if (message?.type === 'inventory') {
       if (!Array.isArray(message.vms) || ![message.cpus, message.memory, message.disk, message.availableMemory, message.availableDisk].every(Number.isFinite)) return socket.close(1007);
       const inventory: Inventory = message;
@@ -438,6 +440,7 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
       const previous = host.inventory?.android;
       host.inventory = inventory;
       host.updated = Date.now();
+      if (previous?.ready && (!android?.ready || previous.assigned !== android.assigned)) revokeAndroidViewers(socket);
       if (previous?.ready !== android?.ready || previous?.assigned !== android?.assigned) sync();
       return;
     }

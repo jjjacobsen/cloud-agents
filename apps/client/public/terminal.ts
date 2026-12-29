@@ -1,6 +1,9 @@
 import type { Agent, TerminalEvent } from '../../../packages/protocol/index.ts';
 
 type TerminalAgent = Pick<Agent, 'id' | 'name'>;
+const arrowKeys = new Map([
+  ['ArrowUp', '\x1b[A'], ['ArrowDown', '\x1b[B'], ['ArrowRight', '\x1b[C'], ['ArrowLeft', '\x1b[D'],
+]);
 const template = document.querySelector<HTMLTemplateElement>('#terminal-template')!;
 const restore = document.querySelector<HTMLButtonElement>('#restore-terminal')!;
 const restoreName = restore.querySelector('span')!;
@@ -71,13 +74,18 @@ function terminalOutput(screen: HTMLElement, reply: (data: string) => void) {
   const cols = 4000;
   const rows = 24;
   const visible: HTMLElement[] = [];
+  const cursor = document.createElement('span');
+  cursor.className = 'terminal-cursor';
+  cursor.setAttribute('aria-hidden', 'true');
   let line: string[] = [];
   let drawn = '';
+  let cursorColumn = -1;
   let column = 0;
   let cursorRow = 0;
   let saved = [0, 0];
   let escape = '';
   let params = '';
+  let inputRow: HTMLElement | null | undefined;
 
   function paint() {
     const text = line.join('');
@@ -104,9 +112,32 @@ function terminalOutput(screen: HTMLElement, reply: (data: string) => void) {
       screen.append(row);
     }
   }
+  function paintCursor() {
+    const row = visible[cursorRow];
+    if (cursorColumn === column && row.contains(cursor)) return;
+    const previous = cursor.parentNode;
+    cursor.remove();
+    previous?.normalize();
+    cursorColumn = column;
+    cursor.style.marginInlineStart = column > line.length ? `${column - line.length}ch` : '';
+    const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let offset = line.slice(0, column).join('').length;
+    for (let node = text.nextNode() as Text | null; node; node = text.nextNode() as Text | null) {
+      if (offset < node.length) {
+        node.splitText(offset).before(cursor);
+        return;
+      }
+      offset -= node.length;
+    }
+    row.append(cursor);
+  }
   ensureRow();
 
   function control(char: string) {
+    if (params === '?2004' && (char === 'h' || char === 'l')) {
+      ensureRow();
+      inputRow = char === 'h' ? visible[cursorRow] : null;
+    }
     if (!/^\d*(;\d*)?$/.test(params)) return;
     const [first, second] = params.split(';').map(Number);
     const count = first || 1;
@@ -121,14 +152,20 @@ function terminalOutput(screen: HTMLElement, reply: (data: string) => void) {
     else if (char === 'C') column = Math.min(cols - 1, column + count);
     else if (char === 'D') column = Math.max(0, column - count);
     else if (char === 'G') column = Math.min(count, cols) - 1;
-    else if (char === 'K') {
+    else if (char === 'J' && first === 0) {
+      // Readline clears from home before it redraws on Ctrl+L.
+      ensureRow();
+      line.length = Math.min(column, line.length);
+      for (const row of visible.splice(cursorRow + 1)) row.remove();
+      if (inputRow) inputRow = visible[cursorRow];
+    } else if (char === 'K') {
       if (first === 0) line.length = Math.min(column, line.length);
       else if (first === 1) line.fill(' ', 0, column + 1);
       else if (first === 2) line.length = 0;
     }
   }
 
-  return (data: string) => {
+  function receive(data: string) {
     const follow = screen.scrollHeight - screen.scrollTop - screen.clientHeight < 32;
     for (const char of data) {
       // A control sequence, URL or CRLF can span multiple socket frames.
@@ -157,9 +194,21 @@ function terminalOutput(screen: HTMLElement, reply: (data: string) => void) {
         line[column++] = char;
       }
     }
+    ensureRow();
     paint();
+    paintCursor();
     while (screen.childElementCount > 1000) screen.firstElementChild!.remove();
     if (follow) screen.scrollTop = screen.scrollHeight;
+  }
+  return {
+    receive,
+    get bracketedPaste() { return !!inputRow; },
+    atPrompt() {
+      const row = visible[cursorRow];
+      // An identical line inside a multiline Readline draft is not the prompt.
+      return !escape && (inputRow === undefined || inputRow === row) && row === screen.lastElementChild &&
+        drawn === 'agent$ ' && column === drawn.length;
+    },
   };
 }
 
@@ -191,7 +240,7 @@ function connectTerminal(id: string, panel: HTMLElement, active: () => boolean, 
   }
   socket.onmessage = event => {
     const message: TerminalEvent = JSON.parse(event.data);
-    if (message.type === 'output') output(message.data);
+    if (message.type === 'output') output.receive(message.data);
     else if (message.type === 'exit') ended(message.error || 'Session ended');
     else {
       status.textContent = 'Connected';
@@ -215,7 +264,8 @@ function connectTerminal(id: string, panel: HTMLElement, active: () => boolean, 
     if (event.ctrlKey && (event.shiftKey || event.key === 'v' || (event.key === 'c' && window.getSelection()?.toString()))) return;
     const key = event.ctrlKey && /^[a-z]$/i.test(event.key)
       ? String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64)
-      : event.key === 'Enter' ? '\r' : event.key === 'Backspace' ? '\x7f' : '';
+      : event.key === 'Enter' ? '\r' : event.key === 'Backspace' ? '\x7f'
+      : !event.ctrlKey && !event.shiftKey ? arrowKeys.get(event.key) : undefined;
     if (key) { event.preventDefault(); send(key); }
   };
   input.onbeforeinput = event => {
@@ -225,7 +275,13 @@ function connectTerminal(id: string, panel: HTMLElement, active: () => boolean, 
     }
   };
   function pasteText(text: string) {
-    send(text.replace(/\r\n?/g, '\n').replace(/\n+$/, ''));
+    text = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+    if (!text) return;
+    if (output.bracketedPaste && /[^\P{Cc}\t\n]/u.test(text)) {
+      status.textContent = 'Paste contains control characters';
+      return;
+    }
+    send(output.bracketedPaste ? `\x1b[200~${text}\x1b[201~` : text);
   }
   panel.onpaste = event => {
     event.preventDefault();
@@ -247,7 +303,7 @@ function connectTerminal(id: string, panel: HTMLElement, active: () => boolean, 
   }
   function run(command: string) {
     // Do not append a proposal to a partially typed command or a running program's input.
-    if (!active() || paste.disabled || socket.readyState !== WebSocket.OPEN || screen.lastElementChild?.textContent !== 'agent$ ' ||
+    if (!active() || paste.disabled || socket.readyState !== WebSocket.OPEN || !output.atPrompt() ||
         !command.trim() || command.length > 4000 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(command)) return false;
     send(command + '\r');
     focus();
