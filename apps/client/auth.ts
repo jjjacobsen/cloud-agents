@@ -286,8 +286,9 @@ export async function api(
   if (feedback) {
     const body = await readBody(req, res);
     if (!body) return;
-    const { kind, text, history } = body;
+    const { kind, text, history, previousNote } = body;
     if ((kind !== 'browser' && kind !== 'device' && kind !== 'terminal') || typeof text !== 'string' || !text.trim() || text.length > 4000 ||
+      (previousNote !== undefined && (typeof previousNote !== 'string' || previousNote.length > 500)) ||
       !Array.isArray(history) || history.length > 4 || history.some(line => typeof line !== 'string' || line.length > 4000)) {
       return fail(res, 400, 'Invalid feedback direction');
     }
@@ -299,7 +300,7 @@ export async function api(
       if (!controller.signal.aborted) res.write(JSON.stringify({ progress: stage }) + '\n');
     };
     progress('Connecting to agent…');
-    const result = await requestRunner(feedback, { type: 'feedback', kind, text, history }, { signal: controller.signal, device: device!.id, progress });
+    const result = await requestRunner(feedback, { type: 'feedback', kind, text, history, previousNote }, { signal: controller.signal, device: device!.id, progress });
     res.end(JSON.stringify(identify(req)?.admin ? result : { error: 'Admin access required' }) + '\n');
     return;
   }

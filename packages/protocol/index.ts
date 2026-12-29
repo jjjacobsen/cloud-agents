@@ -113,8 +113,8 @@ export type TerminalEvent =
   | { type: 'ready' }
   | { type: 'output'; data: string }
   | { type: 'exit'; error?: string };
-export type FeedbackRequest = { type: 'feedback'; kind: 'browser' | 'device' | 'terminal'; text: string; history: string[] };
-export type FeedbackResult = { command?: string; incomplete?: boolean; note?: string; message?: string; error?: string };
+export type FeedbackRequest = { type: 'feedback'; kind: 'browser' | 'device' | 'terminal'; text: string; history: string[]; previousNote?: string };
+export type FeedbackResult = { command?: string; incomplete?: boolean; note?: string; continueNote?: boolean; message?: string; error?: string };
 
 export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec; adminGrant?: string })
   | { type: 'watchThreads'; ids: string[] }

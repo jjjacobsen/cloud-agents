@@ -13,6 +13,10 @@ dialog.viewer {
   background: var(--surface);
   color: var(--text);
 }
+dialog.viewer-browser {
+  --viewer-height: min(52rem, calc(var(--viewer-viewport, 100dvh) * .94));
+  width: min(80rem, 96vw);
+}
 .viewer:is([open], .viewer-embedded) { display: flex; flex-direction: column; }
 .viewer-embedded { position: relative; min-height: 0; height: 100%; }
 .viewer-embedded .viewer-screen { border-block-start: 0; }

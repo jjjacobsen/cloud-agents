@@ -1,6 +1,7 @@
 import type { MouseInput, KeyInput, ViewerResponse } from '../../../packages/protocol/viewer.ts';
 
 let dismissViewer: (() => void) | undefined;
+const watching = 'Watching · Scroll over the page';
 
 function browserControl(
   panel: HTMLElement,
@@ -54,7 +55,7 @@ function browserControl(
     control.textContent = active ? 'Watch only' : 'Take control';
     input.disabled = keyboard.disabled = paste.disabled = !active;
   }
-  const mode = () => report(active ? 'Control shared with agent' : 'Watching');
+  const mode = () => report(active ? 'Control shared with agent' : watching);
   control.onclick = () => { setActive(!active); mode(); };
   keyboard.onclick = () => { mode(); focus(); };
 
@@ -101,7 +102,7 @@ function browserControl(
     if (pointer?.id === event.pointerId) releasePointer();
   };
   frame.addEventListener('wheel', event => {
-    if (!active) return;
+    if (control.disabled || (!active && event.ctrlKey)) return;
     event.preventDefault();
     const { height } = getSize();
     const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 :
@@ -240,7 +241,7 @@ function connectViewer(panel: HTMLElement, id: string, kind: ViewerKind) {
       frame.hidden = false;
       if (first) enableInput?.(true);
       if (first || frameFailed) {
-        report(kind === 'device' ? 'Read-only' : panel.hasAttribute('data-control') ? 'Control shared with agent' : 'Watching');
+        report(kind === 'device' ? 'Read-only' : panel.hasAttribute('data-control') ? 'Control shared with agent' : watching);
         frameFailed = false;
       }
       // Background tabs stop requesting frames until the viewer is visible again.
@@ -272,7 +273,7 @@ export function mountViewer(host: HTMLElement, id: string, kind: ViewerKind) {
 export function openViewer(id: string, name: string, kind: ViewerKind): HTMLDialogElement {
   dismissViewer?.();
   const dialog = document.createElement('dialog');
-  dialog.className = 'viewer';
+  dialog.className = kind === 'browser' ? 'viewer viewer-browser' : 'viewer';
   dialog.setAttribute('aria-labelledby', 'viewer-title');
   dialog.innerHTML = '<header><h3 id="viewer-title"></h3><button type="button" class="secondary" autofocus>Close</button></header>';
   const label = kind === 'browser' ? 'Browser' : 'Device';
