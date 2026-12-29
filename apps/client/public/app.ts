@@ -2,7 +2,7 @@ import { changedModelChoices, modelFields, saveModelChoices } from './controls.t
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { openChatTerminal, syncChatTerminals } from './terminal.ts';
 import { setupUsage } from './usage.ts';
-import { openFeedback } from './feedback.ts';
+import { appendFeedback, openFeedback } from './feedback.ts';
 import { openViewer } from './viewer.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown, type MarkdownImage } from './markdown.ts';
@@ -174,7 +174,7 @@ feedbackButton.onclick = () => {
       renderFeedback();
       sendSubmission(request, live);
     } else {
-      prompt.value = [prompt.value, text].filter(Boolean).join('\n\n');
+      prompt.value = appendFeedback(prompt.value, text);
       saveOutbox();
       resizePrompt();
       updateSend();
@@ -1014,7 +1014,7 @@ function completeSubmission(id: string, error?: string, agent = selected!, state
   const [request] = state.pending.splice(index, 1);
   if (error !== undefined) {
     if (request.feedback) {
-      state.draft = [state.draft, request.text].filter(Boolean).join('\n\n');
+      state.draft = appendFeedback(state.draft, request.text);
       if (state === outbox) prompt.value = state.draft;
     } else if (!state.draft) {
       state.draft = request.text;

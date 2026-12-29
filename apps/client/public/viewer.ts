@@ -1,7 +1,7 @@
 import type { MouseInput, KeyInput, ViewerResponse } from '../../../packages/protocol/viewer.ts';
 
 let dismissViewer: (() => void) | undefined;
-const watching = 'Watching · Scroll over the page';
+const watching = 'Watching';
 
 function browserControl(
   panel: HTMLElement,
@@ -102,7 +102,7 @@ function browserControl(
     if (pointer?.id === event.pointerId) releasePointer();
   };
   frame.addEventListener('wheel', event => {
-    if (control.disabled || (!active && event.ctrlKey)) return;
+    if (!active) return;
     event.preventDefault();
     const { height } = getSize();
     const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 :

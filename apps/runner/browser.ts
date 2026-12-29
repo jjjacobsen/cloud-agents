@@ -10,30 +10,35 @@ async function browserStreamPort() {
   const remote = env();
   const command = ['/usr/local/bin/agent-browser', '--session', 'default', '--json'];
 
-  async function enableStream() {
+  async function run<T>(args: string[], timeout: number) {
     let output = '';
-    const result = await remote.exec([...command, 'stream', 'enable'], {
-      cwd, timeout: 10,
+    const result = await remote.exec([...command, ...args], {
+      cwd, timeout,
       onOutput(text, _ctx, { stream }) { if (stream === 'stdout') output += text; },
     }, context);
-    if (!result.ok || result.value.exitCode !== 0) throw new Error('Could not enable browser stream');
-    const reply: { success: boolean; data: StreamStatus } = JSON.parse(output);
-    if (!reply.success) throw new Error('Could not enable browser stream');
-    return reply.data;
+    if (!result.ok || result.value.exitCode !== 0) return;
+    const reply: { success: boolean; data: T } = JSON.parse(output);
+    if (reply.success) return reply.data;
   }
 
   try {
-    let status = await enableStream();
+    let status = await run<StreamStatus>(['stream', 'enable'], 10);
+    if (!status) throw new Error('Could not enable browser stream');
     if (!status.connected) {
       // This starts a blank browser when needed and never navigates an existing tab.
-      const result = await remote.exec([...command, 'tab', 'list'], { cwd, timeout: 30 }, context);
-      if (!result.ok || result.value.exitCode !== 0) throw new Error('Could not start browser');
-      status = await enableStream();
+      if (!await run(['tab', 'list'], 30)) throw new Error('Could not start browser');
+      status = await run<StreamStatus>(['stream', 'enable'], 10);
     }
-    const { port } = status;
-    if (!status.enabled || !status.connected || port === null || !Number.isInteger(port) || port < 1 || port > 65535) {
+    const port = status?.port;
+    if (!status?.enabled || !status.connected || port == null || !Number.isInteger(port) || port < 1 || port > 65535) {
       throw new Error('Browser stream is unavailable');
     }
+
+    // Resize stock headless Chromium in place. Leave custom and mobile sizes alone.
+    const viewport = await run<{ result: boolean }>(['eval', `window === window.top &&
+      outerWidth === 1280 && outerHeight === 720 && innerWidth === 1280 && innerHeight === 633 &&
+      devicePixelRatio === 1 && navigator.maxTouchPoints === 0`], 5);
+    if (viewport?.result === true) await run(['set', 'viewport', '1280', '900'], 5);
     return port;
   } finally {
     await connection.close();

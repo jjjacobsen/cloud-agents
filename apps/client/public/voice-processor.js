@@ -147,6 +147,7 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
       this.#onset = voiced ? this.#onset + 1 : 0;
       if (this.#onset === 3) {
         this.#speaking = true;
+        this.port.postMessage('speech');
         this.#speechEnd = this.#used;
         this.#quiet = 0;
       } else if (this.#used > this.#preRoll) {
@@ -158,8 +159,8 @@ class FeedbackVoiceCapture extends AudioWorkletProcessor {
     if (voiced) {
       this.#speechEnd = this.#used;
       this.#quiet = 0;
-    } else if (++this.#quiet === 100) {
-      // After 2000 ms of quiet, send the phrase. Keep only 200 ms of trailing quiet in it.
+    } else if (++this.#quiet === 60) {
+      // After 1200 ms of quiet, send the phrase. Keep only 200 ms of trailing quiet in it.
       const end = this.#used;
       this.#emit();
       this.#used = Math.min(end, this.#preRoll);

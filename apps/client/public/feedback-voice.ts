@@ -23,6 +23,7 @@ export async function startFeedbackVoice(
   let stopping: Promise<void> | undefined;
   let draining: Promise<void> | undefined;
   let done = false;
+  let speaking = false;
   let resolveFlush!: (ok: boolean) => void;
   const flushed = new Promise<boolean>(resolve => { resolveFlush = resolve; });
 
@@ -72,7 +73,7 @@ export async function startFeedbackVoice(
         const { clip, kind } = queue.shift()!;
         if (!stopping) onStatus('Transcribing…');
         const text = await requestTranscript(signal, mime, clip);
-        if (!stopping && !signal.aborted) onStatus('Listening…');
+        if (!stopping && !signal.aborted && !queue.length) onStatus(speaking ? 'Recording…' : 'Listening…');
         if (text && !signal.aborted) onText(text, kind);
       }
     } catch (error) {
@@ -124,13 +125,16 @@ export async function startFeedbackVoice(
       channelCountMode: 'explicit',
       processorOptions: { maxSamples: context.sampleRate * maxDuration / 1000 },
     });
-    node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | number | 'done' | 'gap' | 'limit' | 'split'>) => {
+    node.port.onmessage = ({ data }: MessageEvent<Float32Array<ArrayBuffer> | number | 'done' | 'gap' | 'limit' | 'split' | 'speech'>) => {
       if (data === 'done' || data === 'limit') {
         done = true;
         resolveFlush(true);
         if (data === 'limit') void finish(true);
       } else if (data === 'gap') {
         fail(new Error('Feedback audio was interrupted'));
+      } else if (data === 'speech') {
+        speaking = true;
+        if (!stopping) onStatus('Recording…');
       } else if (data === 'split') {
         pendingSplits.shift();
       } else if (typeof data === 'number') {
@@ -139,6 +143,7 @@ export async function startFeedbackVoice(
         fail(new Error('Feedback transcription could not keep up'));
       } else {
         // The worklet sends all clips for the old view before its split acknowledgment.
+        speaking = false;
         queue.push({ clip: data, kind: pendingSplits[0] ?? getView() });
         draining ??= drain();
       }

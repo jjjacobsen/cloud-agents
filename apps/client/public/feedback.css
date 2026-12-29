@@ -33,7 +33,7 @@
 .feedback-sidebar-header, .feedback-directions, .feedback-activity, .feedback-notes { padding: 7px; }
 .feedback-sidebar-header { position: relative; z-index: 1; }
 .feedback-toolbar { justify-content: space-between; }
-.feedback-agent, .feedback-preview, .feedback-entry-status {
+.feedback-agent, .feedback-preview, .feedback-status {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -46,12 +46,17 @@
   border-radius: 6px;
 }
 .feedback-toolbar button { flex: none; }
-.feedback-mic { white-space: nowrap; gap: 4px; }
-.feedback-mic-status { margin: 0; }
-.feedback-mic meter { width: 2rem; height: 14px; }
+.feedback-toolbar .feedback-mic {
+  display: grid;
+  grid-template-columns: 17px 8.5ch 2rem;
+  gap: 4px;
+  white-space: nowrap;
+}
+.feedback-mic:disabled { border: 1px solid transparent; }
+.feedback-mic meter { width: 100%; height: 14px; margin: 0; }
 .feedback-mic[aria-pressed="true"] { border-color: var(--error); background: var(--error-wash); color: var(--error); }
-.feedback-mic-status, .feedback-entry-status, .feedback-note-count { color: var(--muted); font-size: 12px; line-height: 1.35; }
-.feedback-mic-status:not(:empty) { margin-top: 4px; overflow-wrap: anywhere; }
+.feedback-status, .feedback-note-count { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.feedback-status { block-size: 1.35em; margin: 4px 0 0; }
 .feedback-exit-options {
   position: absolute;
   inset: 100% 7px auto;
@@ -89,7 +94,26 @@
 .feedback-controls summary::before { margin-top: .45em; }
 .feedback-controls details[open] > summary::before, .feedback-direction-toggle[aria-expanded="true"]::before { transform: rotate(135deg); }
 .feedback-direction-toggle { gap: 8px; }
-.feedback-preview, .feedback-entry-status { display: block; }
+.feedback-preview { display: block; }
+.feedback-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  margin-top: 3px;
+}
+.feedback-pill {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--subtle);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.feedback-outcome { background: var(--accent-wash); color: var(--accent); }
+.feedback-outcome[data-error] { background: var(--error-wash); }
+.feedback-outcome[data-approval]:not([data-error]) { background: var(--accent); color: var(--accent-ink); }
 .feedback-entries, .feedback-note-list {
   margin: 4px 0 0;
   padding: 0;
@@ -97,15 +121,21 @@
 }
 .feedback-entries { max-height: min(19rem, 41dvh); overflow: auto; scrollbar-gutter: stable; }
 .feedback-entries > li, .feedback-note-list > li { padding: 6px 0; border-top: 1px solid var(--line); }
-.feedback-transcript, .feedback-entries pre, .feedback-steps {
+.feedback-entries :is(p, pre) {
   margin: 6px 0 0;
   font-size: 13px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.feedback-steps { padding-inline-start: 1.6em; color: var(--muted); }
-.feedback-steps:empty, .feedback-note-list:empty { display: none; }
-.feedback-entries pre { padding: 6px; border-radius: 5px; background: var(--subtle); font-family: var(--mono); }
+.feedback-entries p:empty, .feedback-note-list:empty { display: none; }
+.feedback-transcript { color: var(--muted); }
+.feedback-entries pre {
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--subtle);
+  font-family: var(--mono);
+}
 .feedback-controls textarea {
   display: block;
   width: 100%;
@@ -125,8 +155,8 @@
 .feedback-dialog :is(button, summary):focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
 @media (max-width: 760px) {
   .feedback-dialog { width: 100vw; height: 100dvh; border-radius: 0; }
-  .feedback-dialog[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, auto); }
-  .feedback-controls { max-height: 40dvh; border-inline-start: 0; border-block-start: 1px solid var(--line); }
+  .feedback-dialog[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 40dvh; }
+  .feedback-controls { border-inline-start: 0; border-block-start: 1px solid var(--line); }
   .feedback-exit-options { inset: auto 7px 100% auto; }
   .feedback-entries { max-height: 20dvh; }
   .feedback-controls textarea { font-size: 16px; }

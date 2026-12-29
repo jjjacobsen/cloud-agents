@@ -301,6 +301,7 @@ export async function guideFeedback(models: Models, config: Pick<RunnerConfig, '
       }
     }
     if (kind === 'terminal') {
+      if (/^(?:type|run) l\.?\s?s$/i.test(direct)) return { command: 'ls' };
       const exact = text.match(/^ *(?:command|run) *: *([\s\S]*)$/i)?.[1] ?? text.match(/^ *(?:(?:run|type) +)?`([^`]*)` *$/i)?.[1];
       if (exact !== undefined) {
         const proposal = command(exact);
