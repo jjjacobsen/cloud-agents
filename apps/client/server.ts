@@ -25,7 +25,7 @@ import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packa
 import { pictureError } from '../../packages/protocol/media.ts';
 import { notifications, notify } from './notifications.ts';
 import { authorizeHandoff, enqueueHandoff, handoffAccepted, hasPendingHandoff, startHandoffs } from './handoffs.ts';
-import { allowed, api, fail, identify, lookupDevice, removeAgentAccess, type Device } from './auth.ts';
+import { allowed, api, fail, identify, lookupDevice, removeAgentAccess, type Device, type FeedbackSession } from './auth.ts';
 
 function asset(name: string) {
   return readFileSync(new URL('./public/' + name, import.meta.url), 'utf8');
@@ -215,6 +215,7 @@ function closeTerminal(id: string, code?: number) {
     terminal.runner.send(JSON.stringify({ type: 'terminalClose', id } satisfies TerminalRequest));
   }
   if (code !== undefined) terminal.peer.close(code);
+  checkFeedback(terminal.agent);
 }
 
 function openTerminal(peer: WebSocket, agent: string, device: Device) {
@@ -302,7 +303,9 @@ function revoke(id: string, grants?: string[]) {
     if (grants?.includes(agent)) continue;
     for (const [runId, turn] of entry.adminTurns) if (turn.device === id) entry.adminTurns.delete(runId);
   }
-  for (const pending of requests.values()) if (pending.device === id) pending.cancel?.();
+  for (const { feedback } of requests.values()) {
+    if (feedback?.device === id && !grants?.includes(feedback.agent)) feedback.cancel('Agent access required');
+  }
   revokeViewers(id, grants);
   for (const [key, terminal] of terminals) {
     if (terminal.device === id && !grants?.includes(terminal.agent)) {
@@ -334,8 +337,14 @@ type WorkspaceResult = WorkspaceInfo | { error: string };
 type Request = FeedbackRequest | UsageRequest | { type: 'history'; before: number; tools?: number; thread?: string }
   | { type: 'threads'; automation: string } | { type: 'mcp'; request: McpRequest } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
 type Result = FeedbackResult | UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
-type FeedbackSession = { signal: AbortSignal; device: string; progress: (stage: string) => void };
-const requests = new Map<string, { runner: WebSocket; write: boolean; progress?: FeedbackSession['progress']; device?: string; cancel?: () => void; finish: (value: Result) => void }>();
+type PendingFeedback = {
+  agent: string; device: string; check: () => boolean; cancel: (error: string) => void; progress: (stage: string) => void;
+};
+const requests = new Map<string, { runner: WebSocket; write: boolean; feedback?: PendingFeedback; finish: (value: Result) => void }>();
+
+function checkFeedback(agent: string) {
+  for (const { feedback } of requests.values()) if (feedback?.agent === agent) feedback.check();
+}
 
 function machineWorking(entry: Registration) {
   return entry.queued || entry.compacting || entry.submitting.size > 0 || (entry.runner !== undefined && (
@@ -353,6 +362,7 @@ function machineRequest(id: string, command?: Record<string, unknown>) {
 function removeMachine(id: string) {
   agents.delete(id);
   removeAgentAccess(id);
+  checkFeedback(id);
   for (const [key, terminal] of terminals) {
     if (terminal.agent === id) closeTerminal(key, 4003);
   }
@@ -378,30 +388,54 @@ function requestRunner(agent: string, payload: Request, session?: FeedbackSessio
   if (runner?.readyState !== WebSocket.OPEN) return Promise.resolve({ error: 'Agent offline' });
   return new Promise(resolve => {
     const id = randomUUID();
-    const viewer = payload.type !== 'feedback' || !session ? undefined : payload.kind === 'terminal'
+    const currentViewer = () => payload.type !== 'feedback' || !session ? undefined : payload.kind === 'terminal'
       ? [...terminals.values()].find(t => t.agent === agent && t.device === session.device && !t.closing && t.peer.readyState === WebSocket.OPEN)?.peer
       : activeViewer(agent, session.device, payload.kind);
-    if (session && (!viewer || session.signal.aborted)) return resolve({ error: 'Reconnect the live view before running directions' });
-    viewer?.once('close', cancel);
-    function cancel() {
+    const viewer = currentViewer();
+    const viewError = 'Reconnect the live view before running directions';
+    if (session && (!viewer || session.signal.aborted)) return resolve({ error: viewError });
+    let cancelled = false;
+    const viewClosed = () => cancel(viewError);
+    const disconnected = () => cancel('Feedback request disconnected');
+    const detach = () => {
+      viewer?.off('close', viewClosed);
+      session?.signal.removeEventListener('abort', disconnected);
+    };
+    function cancel(error: string) {
+      if (cancelled) return;
+      cancelled = true;
+      detach();
+      // Keep the pending write until the runner confirms it ended.
       if (requests.has(id) && runner?.readyState === WebSocket.OPEN) runner.send(JSON.stringify({ type: 'cancelFeedback', id }));
+      resolve({ error });
     }
-    session?.signal.addEventListener('abort', cancel, { once: true });
+    function check() {
+      if (cancelled) return false;
+      if (!session!.authorized()) cancel('Agent access required');
+      else if (currentViewer() !== viewer || agents.get(agent)?.runner !== runner) cancel(viewError);
+      return !cancelled;
+    }
+    if (session && !check()) return;
     const write = payload.type === 'feedback' || 'request' in payload && !['status', 'list'].includes(payload.request.action);
     function finish(result: Result) {
       clearTimeout(timer);
-      viewer?.off('close', cancel);
+      detach();
       requests.delete(id);
-      resolve(result);
+      if (!session || check()) resolve(result);
     }
     const timer = setTimeout(() => {
-      const error = { error: 'Agent request timed out' };
+      const error = 'Agent request timed out';
       // A write may still be running after the browser request times out.
-      if (write) resolve(error);
-      else finish(error);
+      if (session) cancel(error);
+      else if (write) resolve({ error });
+      else finish({ error });
     }, payload.type === 'usage' ? 13_000 : 80_000);
-    requests.set(id, { runner, write, finish, progress: session?.progress, device: session?.device, cancel: session && cancel });
+    const feedback = session && { agent, device: session.device, check, cancel, progress: session.progress };
+    requests.set(id, { runner, write, finish, feedback });
+    viewer?.once('close', viewClosed);
+    session?.signal.addEventListener('abort', disconnected, { once: true });
     runner.send(JSON.stringify({ ...payload, id }));
+    feedback?.progress('Connecting to agent…');
   });
 }
 
@@ -560,7 +594,9 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
         if (source?.readyState !== WebSocket.OPEN) return peer.close(4004, browserView ? 'Agent offline' : 'Android unavailable');
         viewerPeers.set(peer, id);
         peer.once('close', () => viewerPeers.delete(peer));
-        return openViewer(peer, id, device.id, source, browserView);
+        openViewer(peer, id, device.id, source, browserView);
+        checkFeedback(id);
+        return;
       }
       if (route === 'terminal') return openTerminal(peer, id, device);
       if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);
@@ -674,7 +710,11 @@ function register(peer: WebSocket, id: string) {
       entry.sample = { resources: parsed.resources, at: Date.now() };
       return;
     }
-    if (parsed.type === 'viewerFrame' || parsed.type === 'viewerExit') return viewerResponse(peer, parsed);
+    if (parsed.type === 'viewerFrame' || parsed.type === 'viewerExit') {
+      viewerResponse(peer, parsed);
+      if (parsed.type === 'viewerExit') checkFeedback(id);
+      return;
+    }
     if (parsed.type === 'adminTool') {
       const turn = entry.adminTurns.get(parsed.runId);
       let result: AdminToolResult = { error: 'This turn does not have active permission for this agent' };
@@ -706,7 +746,7 @@ function register(peer: WebSocket, id: string) {
     }
     if (parsed.type === 'feedbackProgress') {
       const pending = requests.get(parsed.id);
-      if (pending?.runner === peer) pending.progress?.(parsed.progress);
+      if (pending?.runner === peer && pending.feedback?.check()) pending.feedback.progress(parsed.progress);
       return;
     }
     if (parsed.type === 'feedback' || parsed.type === 'usage' || parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
@@ -731,6 +771,7 @@ function register(peer: WebSocket, id: string) {
       if (parsed.type === 'terminalExit') {
         terminals.delete(parsed.id);
         terminal.peer.close();
+        checkFeedback(terminal.agent);
       }
       return;
     }

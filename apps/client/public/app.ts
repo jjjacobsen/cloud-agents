@@ -180,11 +180,16 @@ const voice = setupVoice(prompt, send, {
 const more = document.querySelector<HTMLButtonElement>('#more-actions')!;
 const actions = document.querySelector<HTMLElement>('#chat-actions')!;
 const feedbackButton = document.querySelector<HTMLButtonElement>('#open-feedback')!;
-feedbackButton.onclick = () => {
-  if (!currentDevice?.admin || !selected || selected.thread || voiceBusy) return;
+function feedbackAgent() {
   const agent = selected;
-  chatDialog = openFeedback(agent, (text, submit) => {
-    if (!text) return;
+  if (currentDevice && agent && !agent.thread && agents.some(({ id }) => id === agent.id)) return agent;
+}
+feedbackButton.onclick = () => {
+  const agent = feedbackAgent();
+  const device = currentDevice;
+  if (!agent || !device || voiceBusy) return;
+  const dialog = openFeedback(agent, (text, submit) => {
+    if (!text || currentDevice?.id !== device.id || feedbackAgent()?.id !== agent.id) return;
     if (submit && live?.readyState === WebSocket.OPEN && !view?.modelRequired) {
       const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, feedback: true };
       outbox.pending.push(request);
@@ -198,8 +203,9 @@ feedbackButton.onclick = () => {
       updateSend();
       prompt.focus();
     }
-  }, currentDevice.id);
-  chatDialog.addEventListener('close', () => { chatDialog = undefined; }, { once: true });
+  }, device.id);
+  chatDialog = dialog;
+  dialog.addEventListener('close', () => { if (chatDialog === dialog) chatDialog = undefined; }, { once: true });
 };
 const agentSettingsButton = document.querySelector<HTMLButtonElement>('#open-agent-settings')!;
 agentSettingsButton.onclick = () => {
@@ -1124,7 +1130,7 @@ function receiveLive(data: string, socket: WebSocket) {
 function selectChat(agent: Chat | undefined) {
   const previous = selected;
   selected = agent;
-  feedbackButton.hidden = !agent || Boolean(agent.thread) || !currentDevice?.admin;
+  feedbackButton.hidden = !feedbackAgent();
   agentSettingsButton.hidden = !agent || !currentDevice?.admin;
   automationButton.hidden = !agent;
   deviceButton.hidden = !agent?.android;

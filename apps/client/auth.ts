@@ -16,6 +16,7 @@ import { storageError, updateBackupStorage } from './backup-storage.ts';
 import { backupScheduleStatus, canScheduleBackup, installationScheduleId, saveBackupSchedule } from './backup-schedule.ts';
 import { installationBackupStatus, queueInstallationBackup } from './installation-backups.ts';
 import { automationList, hasAutomation, manageAutomation } from './automations.ts';
+import { allowInvite } from './access-group.ts';
 import { accessIdentity, cloudflare } from './cloudflare.ts';
 import { systemStatus } from './system.ts';
 import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
@@ -24,6 +25,7 @@ import { agentInstructions, saveAgentLayout, settings, updateAgentInstructions, 
 const publicOrigin = cloudflare && `https://${cloudflare.hostname}`;
 
 export type Device = { email?: string; id: string; name: string; admin: boolean; agents: string[]; lastActive: number };
+export type FeedbackSession = { signal: AbortSignal; device: string; authorized: () => boolean; progress: (stage: string) => void };
 
 let database: DatabaseSync | undefined;
 
@@ -246,7 +248,7 @@ export async function api(
   rename: (id: string, name: string) => void, resources: () => object,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
-    (agent: string, payload: FeedbackRequest, session: { signal: AbortSignal; device: string; progress: (stage: string) => void }): Promise<FeedbackResult>;
+    (agent: string, payload: FeedbackRequest, session: FeedbackSession): Promise<FeedbackResult>;
     (agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
     (agent: string, payload: { type: 'threads'; automation: string }): Promise<{ threads: AutomationThread[] } | { error: string }>;
     (agent: string, payload: { type: 'mcp'; request: McpRequest }): Promise<McpResult>;
@@ -365,29 +367,36 @@ export async function api(
     rename(id, name);
     return json(res, 200, toDevice(row));
   }
-  if (path !== '/api/pair' && !device?.admin) {
-    return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
-  }
   if (feedback) {
+    if (!device) return fail(res, 401, 'Pair this device first');
+    if (!allowed(device, feedback)) return fail(res, 403, 'Agent access required');
+    const identity = accessIdentity(req);
+    const authorized = () => {
+      const current = lookupDevice(device.id);
+      return Boolean(current && allowed(current, feedback) && (!identity || identity.expires > Date.now()));
+    };
     const body = await readBody(req, res);
     if (!body) return;
+    if (!authorized()) return fail(res, 403, 'Agent access required');
     const { kind, text, history, previousNote } = body;
     if ((kind !== 'browser' && kind !== 'device' && kind !== 'terminal') || typeof text !== 'string' || !text.trim() || text.length > 4000 ||
       (previousNote !== undefined && (typeof previousNote !== 'string' || previousNote.length > 500)) ||
       !Array.isArray(history) || history.length > 4 || history.some(line => typeof line !== 'string' || line.length > 4000)) {
       return fail(res, 400, 'Invalid feedback direction');
     }
-    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
     const controller = new AbortController();
+    const { signal } = controller;
     res.once('close', () => controller.abort());
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
     const progress = (stage: string) => {
-      if (!controller.signal.aborted) res.write(JSON.stringify({ progress: stage }) + '\n');
+      if (!signal.aborted) res.write(JSON.stringify({ progress: stage }) + '\n');
     };
-    progress('Connecting to agent…');
-    const result = await requestRunner(feedback, { type: 'feedback', kind, text, history, previousNote }, { signal: controller.signal, device: device!.id, progress });
-    res.end(JSON.stringify(identify(req)?.admin ? result : { error: 'Admin access required' }) + '\n');
+    const result = await requestRunner(feedback, { type: 'feedback', kind, text, history, previousNote }, { signal, device: device.id, authorized, progress });
+    if (!signal.aborted) res.end(JSON.stringify(authorized() ? result : { error: 'Agent access required' }) + '\n');
     return;
+  }
+  if (path !== '/api/pair' && !device?.admin) {
+    return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
   }
   if (path === '/api/resources') return json(res, 200, resources());
   if (path === '/api/usage') return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })) });
@@ -558,8 +567,14 @@ export async function api(
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : null;
     if (body.email !== undefined || identity) {
       if (!publicOrigin || !email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return fail(res, 400, 'Enter an allowlisted Cloudflare email');
+        return fail(res, 400, 'Enter a valid Cloudflare email');
       }
+      try {
+        await allowInvite(email);
+      } catch (error) {
+        return fail(res, 503, (error as Error).message);
+      }
+      if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
     }
     const invitation = invite(db, admin, agents, email);
     console.info('Device invite created by', device.id, admin ? 'admin' : 'member', email ? 'public' : 'private');
