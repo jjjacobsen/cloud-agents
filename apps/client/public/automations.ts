@@ -88,7 +88,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
       <h3 id="${headingId}"></h3>
       <div class="automation-grid">
         <label>Name<input name="name" required maxlength="80"></label>
-        <label>Agent<select name="agent" required></select></label>
+        <label>Agent<select name="agent" required data-select-search></select></label>
       </div>
       <label>Prompt<textarea name="prompt" required maxlength="16000" rows="6"></textarea></label>
       <div class="automation-grid">
@@ -198,7 +198,6 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     fresh.checked = automation?.fresh ?? false;
     run.replaceChildren();
     readRun = runFields(run, automation?.options);
-    run.querySelectorAll('select').forEach(enhanceSelect);
     get('h3').textContent = automation ? 'Edit automation' : 'New automation';
     setStatus(status);
     form.hidden = false;
@@ -251,6 +250,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
       form.reset();
       setAgents([]);
       run.replaceChildren();
+      for (const select of selects) refreshSelect(select);
       editing = undefined;
       setStatus(status);
     },

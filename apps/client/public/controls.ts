@@ -145,12 +145,13 @@ export function enhanceSelect(select: HTMLSelectElement) {
 
   const refresh = () => {
     const selected = select.selectedOptions[0];
-    value.textContent = selected?.label ?? 'Select an option';
+    const label = selected?.label ?? 'Select an option';
+    if (value.textContent !== label) value.textContent = label;
     trigger.toggleAttribute('data-placeholder', Boolean(selected?.hidden));
     if (!labelIds || labelText) trigger.setAttribute('aria-label', labelText ? `${labelText}: ${value.textContent}` : value.textContent);
-    trigger.disabled = select.matches(':disabled');
+    trigger.disabled = select.disabled;
     if (!isOpen()) return;
-    if (trigger.disabled) popup.hidePopover();
+    if (trigger.matches(':disabled')) popup.hidePopover();
     else filter(active?.dataset.value);
   };
   refreshers.set(select, refresh);
@@ -166,7 +167,7 @@ export function enhanceSelect(select: HTMLSelectElement) {
     if (select.matches(':disabled') || isOpen()) return;
     search.value = '';
     search.hidden = !select.hasAttribute('data-select-search') &&
-      Array.from(select.options).filter(option => optionVisible(option) && !option.matches(':disabled')).length <= 5;
+      Array.from(select.options).filter(optionVisible).length <= 5;
     popup.showPopover();
     position();
     if (!isOpen()) return;
@@ -296,7 +297,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
     parent.append(section);
     return {
       section, fields,
-      provider: selectField('Provider', `${name}Provider`, fields),
+      provider: selectField('Provider', `${name}Provider`, fields, true),
       model: selectField('Model', name, fields, true),
     };
   }
@@ -525,7 +526,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   const fields = document.createElement('div');
   fields.className = 'provider-login-fields';
   section.append(header, connected, fields);
-  const select = selectField('Provider', '', fields);
+  const select = selectField('Provider', '', fields, true);
   const keyField = document.createElement('div');
   const keyLabel = document.createElement('label');
   const password = document.createElement('input');

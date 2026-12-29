@@ -13,7 +13,7 @@
 #run-dialog h2 { margin-bottom: 12px; font-size: 18px; }
 #run-dialog form, .run-dialog-fields, .run-fields { display: grid; gap: 10px; }
 .run-fields > label { display: grid; min-width: 0; gap: 4px; }
-.run-fields :is(input:not(.select-search), textarea) {
+.run-fields > label > :is(input, textarea) {
   width: 100%;
   min-width: 0;
   min-height: 42px;

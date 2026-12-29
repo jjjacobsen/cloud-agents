@@ -1,4 +1,4 @@
-import { changedModelChoices, modelFields, saveModelChoices } from './controls.ts';
+import { changedModelChoices, enhanceSelect, modelFields, refreshSelect, saveModelChoices } from './controls.ts';
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { openChatTerminal, syncChatTerminals } from './terminal.ts';
 import { setupUsage } from './usage.ts';
@@ -78,6 +78,7 @@ let instructionsLoad = 0;
 const inviteForm = document.querySelector<HTMLFormElement>('#invite-form')!;
 const inviteOptions = document.querySelector<HTMLElement>('#invite-options')!;
 const inviteType = document.querySelector<HTMLSelectElement>('#invite-type')!;
+enhanceSelect(inviteType);
 const inviteEmail = document.querySelector<HTMLInputElement>('#invite-email')!;
 const inviteAdmin = document.querySelector<HTMLInputElement>('#invite-admin')!;
 const inviteAgents = document.querySelector<HTMLFieldSetElement>('#invite-agents')!;
@@ -1413,6 +1414,7 @@ function showPairing(error = '') {
   inviteAgentList.replaceChildren();
   inviteError.textContent = '';
   inviteForm.reset();
+  refreshSelect(inviteType);
   inviteOptions.hidden = inviteResult.hidden = inviteCodeField.hidden = true;
   inviteUrl.value = inviteCode.value = '';
   inviteQr.width = 0;
@@ -1431,6 +1433,7 @@ function startSession(profile: Device) {
   inviteOptions.hidden = !profile.admin || !profile.publicOrigin?.startsWith('https://');
   inviteType.disabled = Boolean(profile.email);
   inviteType.value = profile.email ? 'public' : 'private';
+  refreshSelect(inviteType);
   updateInvite();
   initNotifications();
   pairForm.reset();

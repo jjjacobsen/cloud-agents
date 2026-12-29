@@ -26,6 +26,7 @@ export function runFields(container: HTMLElement, initial?: RunOptions): () => R
   amount.value = String(initial?.minutes ?? initial?.tokens ?? '');
   final.value = initial?.finalPrompt ?? '';
   container.append(fields);
+  enhanceSelect(target);
 
   function showFields() {
     const kind = target.value as keyof typeof limits | '';
@@ -152,13 +153,12 @@ export function setupRuns(prompt: HTMLTextAreaElement, changed: (options?: RunOp
     error.textContent = '';
     fields.replaceChildren();
     read = runFields(fields, options);
-    enhanceSelect(fields.querySelector('select')!);
     const choices = recipients();
     picker = undefined;
     if (choices.length || recipient) {
       const section = document.createElement('div');
       section.className = 'run-fields';
-      section.innerHTML = '<label>Hand off to agent<select><option value="">No handoff</option></select></label><p class="save-status" hidden>Anyone with access to either chat can see the exchanged messages</p>';
+      section.innerHTML = '<label>Hand off to agent<select data-select-search><option value="">No handoff</option></select></label><p class="save-status" hidden>Anyone with access to either chat can see the exchanged messages</p>';
       picker = section.querySelector('select')!;
       for (const agent of choices) picker.add(new Option(agent.name, agent.id));
       picker.value = recipient ?? '';

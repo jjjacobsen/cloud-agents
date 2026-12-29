@@ -1,6 +1,6 @@
 # Share through Cloudflare Access
 
-Optional. Keep a paired private administrator browser for setup and recovery. A public browser needs both an allowed Cloudflare identity and a Cloud Agents invitation. One-time PIN authenticates an email address, not a second factor
+Optional. First [bootstrap and pair an administrator](../README.md#pair-a-browser) at the private URL over SSH or private HTTPS. The bootstrap code does not work at the public URL. Keep this private browser paired for setup and recovery. A public browser needs both an allowed Cloudflare identity and a Cloud Agents invitation. One-time PIN authenticates an email address, not a second factor
 
 ## Set up
 
@@ -18,15 +18,74 @@ Optional. Keep a paired private administrator browser for setup and recovery. A 
 
 4. While idle, restart `systemctl --user restart cloud-agents-client`. A direct request to `http://127.0.0.1:4313/health` without a valid Access token must return 403
 5. Run a dedicated [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) on the client server. Route only the application hostname to `http://127.0.0.1:4313`, preserve the original Host, enable **Protect with Access** with the matching team and AUD, and return 404 for other hosts. Keep the connector token private. Never route to 4310 or 4312. Do not open firewall ports
-6. Verify that a signed-out browser must authenticate and an approved email alone reaches only the pairing screen. Check both chat and terminal connections after pairing. The private URL stays unchanged
+6. In a separate browser profile, verify that the public URL requires sign-in and that your approved email gets only to the pairing screen. If you want a public administrator, use the private administrator to [create a public invitation](#invite-or-remove-a-browser) for that email with **Admin access**. Pair at the public URL. Check chat and terminal connections after pairing. The private URL stays unchanged
+
+## Optional sign-in branding
+
+[Customize the Access login page](https://developers.cloudflare.com/cloudflare-one/reusable-components/custom-pages/access-login-page/) only if all applications in the Zero Trust organization should share the branding. Set the display name to Cloud Agents, use a public HTTPS copy of `apps/client/public/icon.png`, set the background to `#141715` and text to `#8dd5b8`, and leave the header and footer empty. Keep the team domain unchanged
 
 ## Optional automatic invitations
 
-Use a dedicated, non-default Access rule group with exact email addresses only. Start with your own email. Use this group as the Allow policy's only Include rule. Create an API token with **Access: Groups Write** for that account. Cloudflare does not restrict this token to one group
+1. Create a dedicated, non-default Access rule group. Include only exact email addresses, starting with your own. Leave Require and Exclude empty. Replace the direct email rules in the application's Allow policy with this group as its only Include rule. Create a custom API token with only **Account → Access: Groups → Edit** (API permission **Access: Groups Write**) for the one account. This permits both reading and updating groups. Cloudflare cannot scope the token to one group
 
-Run `node ops/access-group.ts /private/path/broker.json` on the client host under a separate service identity. Keep its code and configuration outside the client service user's control. The private JSON object needs `account` (account ID), `group` (group ID), `apiToken`, `port` (for example 4314) and `token` (a separate random 32-byte secret encoded as hex). Never proxy this port
+2. On the Linux client host, use an administrator-controlled checkout at the client's deployed commit and a trusted Node 24 installation. As the host administrator, from that checkout:
 
-Give the client service user only `~/.config/cloud-agents/access-group.json` with `{"url":"http://127.0.0.1:4314/invite","token":"shared-broker-secret"}`. Replace the example secret with the broker's `token`. Administrators can now add one email to this group when creating a public invitation. A broker error stops the invitation. The broker reads and replaces the group, so do not edit it concurrently. Invitation expiry and device revocation do not remove the email from Access
+   ```sh
+   node=$(mise exec -- node -p 'process.execPath')
+   sudo install -d -o root -g root -m 0755 /opt/cloud-agents-access
+   sudo install -m 0755 "$node" /opt/cloud-agents-access/node
+   sudo install -m 0644 ops/access-group.ts /opt/cloud-agents-access/access-group.ts
+   sudo install -d -o root -g root -m 0700 /etc/cloud-agents-access
+   ```
+
+   The installed Node, script and their parent directories must be root-owned and not writable by other users. Do not run from the client user's checkout or home
+
+3. In a private editor, create `/etc/cloud-agents-access/broker.json` as root (`root:root`, mode `0600`). Replace the example IDs with the account ID and rule group UUID. Set `apiToken` to the Cloudflare token and `token` to a separate secret from `openssl rand -hex 32`. Keep both out of the checkout, command arguments and logs
+
+   ```json
+   {
+     "account": "0123456789abcdef0123456789abcdef",
+     "group": "11111111-1111-4111-8111-111111111111",
+     "apiToken": "REPLACE_WITH_CLOUDFLARE_TOKEN",
+     "port": 4314,
+     "token": "REPLACE_WITH_SHARED_SECRET"
+   }
+   ```
+
+4. Create `/etc/systemd/system/cloud-agents-access.service` (`root:root`, mode `0644`). systemd passes a private copy of the JSON to the broker's dynamic user. The broker listens only on loopback and needs outbound HTTPS to `api.cloudflare.com`. Never proxy its port
+
+   ```ini
+   [Unit]
+   Description=Cloud Agents Access invitation broker
+
+   [Service]
+   DynamicUser=yes
+   ProtectHome=yes
+   LoadCredential=broker.json:/etc/cloud-agents-access/broker.json
+   ExecStart=/opt/cloud-agents-access/node /opt/cloud-agents-access/access-group.ts ${CREDENTIALS_DIRECTORY}/broker.json
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now cloud-agents-access.service
+   curl --max-time 5 -sS -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:4314/invite
+   ```
+
+   Expect `401` without the shared secret. Use `sudo journalctl -u cloud-agents-access.service` if startup fails
+
+5. As the client service user, create `~/.config/cloud-agents/access-group.json` (directory mode `0700`, file mode `0600`). Copy only the broker's `token`, not the Cloudflare API token. The client reads this file for each public invitation. No client restart is needed
+
+   ```json
+   {"url":"http://127.0.0.1:4314/invite","token":"REPLACE_WITH_SHARED_SECRET"}
+   ```
+
+Create a public invitation from the private administrator browser and verify that the exact email appears in the group. Repeating an invitation for an existing address does not add another rule. A broker error stops invitation creation. Use one broker per group and stop it before manual group edits. Invitation expiry and device revocation do not remove the email from Access
+
+Normal web updates do not update the broker. To update it, repeat the Node and script copy from the reviewed revision and run `sudo systemctl restart cloud-agents-access.service`. Restart it after changing its credential file, too. Run `daemon-reload` only if the unit changes. If you rotate the shared secret, change both files before you resume invitations. To return to manual invitations, move the client broker configuration out of the way and disable the broker service
 
 ## Invite or remove a browser
 

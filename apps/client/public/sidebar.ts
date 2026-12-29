@@ -339,6 +339,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
       if (groupOptions.length) {
         const select = document.createElement('select');
         select.setAttribute('aria-label', `Group for ${name}`);
+        select.setAttribute('data-select-search', '');
         select.append(new Option('Ungrouped', ''), ...groupOptions.map(option => new Option(option.name, option.id)));
         select.value = from?.id ?? '';
         select.addEventListener('change', () => move(id, from, select.value ? group(select.value) : undefined));

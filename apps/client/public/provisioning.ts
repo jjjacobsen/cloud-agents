@@ -8,7 +8,7 @@ type Host = Capacity & HostPlatform & { id: string; busy: boolean };
 type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
 type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string; fromList?: boolean };
 type Create = Pick<Job, 'host' | 'name'> & { group: string } & (Sizes & { storage?: string } | { source: string });
-const groupField = '<label>Group<select name="group"></select></label>';
+const groupField = '<label>Group<select name="group" data-select-search></select></label>';
 const timeout = 10_000;
 const active = (job: Job) => job.status === 'creating' || job.status === 'connecting';
 let provision: ReturnType<typeof mountProvisioning> | undefined;
@@ -163,8 +163,8 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
         <h3 id="provisioning-title">New agent</h3>
         <label>Name<input name="name" maxlength="64" required autofocus></label>
         ${groupField}
-        <label>Host<select name="host" disabled></select></label>
-        <label>Disk storage<select name="storage" disabled></select></label>
+        <label>Host<select name="host" disabled data-select-search></select></label>
+        <label>Disk storage<select name="storage" disabled data-select-search></select></label>
         <div class="provisioning-capacity">
           <p class="provisioning-resources"></p>
           <p class="provisioning-host-status" role="status"></p>
@@ -876,7 +876,7 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
     void send('resize');
   });
   duplicateName.addEventListener('input', updateControls);
-  duplicateForm.querySelector('button[type="button"]')!.addEventListener('click', () => duplicateDialog.close());
+  duplicateForm.querySelector('.provisioning-actions button[type="button"]')!.addEventListener('click', () => duplicateDialog.close());
   duplicateForm.addEventListener('submit', event => {
     event.preventDefault();
     if (!visible() || !can('duplicate') || duplicate.disabled) return;
