@@ -74,6 +74,8 @@ Never expose port 4310. It accepts trusted runner connections without authentica
 
 Install FFmpeg on the web host. In **Settings → Voice**, an administrator downloads the English Parakeet model once. Use HTTPS or localhost for microphone access. The microphone and optional keyboard shortcut apply only to this browser
 
+On iPhone, open the site in Safari and select **Page Menu → More → Website Settings → Microphone → Allow**. A Home Screen web app may ask again after a restart. Keep it in the foreground for uninterrupted recording. If iOS interrupts the microphone, check the recovered draft for missing words. Closing or reloading the page loses unsaved audio
+
 Select the microphone to record for up to an hour (64 MiB maximum). The browser sends audio to the web host for in-memory transcription while you record. Multiple devices can record at once. Their clips take turns on the same model. If background processing is unavailable it sends the recording after you stop. Keep the page open. At the hour limit, recording stops and transcription finishes in the original draft without sending. **Stop recording** inserts the complete transcript at the cursor. **Send** during recording transcribes and sends the whole draft to the original agent. **Discard** cancels both actions. The web host does not save recordings
 
 ## Notifications

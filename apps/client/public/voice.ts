@@ -31,6 +31,7 @@ type Capture = {
   background?: ReturnType<typeof backgroundTranscription>;
   transcript?: Promise<string>;
   send?: boolean;
+  interrupted?: boolean;
   frame?: number;
   timer?: number;
   clock?: { started: number; wallStarted: number; interval: number };
@@ -123,6 +124,7 @@ function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSo
   node.connect(audio.destination);
   source.connect(node);
   const mime = `audio/f32le;rate=${audio.sampleRate}`;
+  const uploads = new AbortController();
   const queue: Float32Array<ArrayBuffer>[] = [];
   const parts: string[] = [];
   let draining: Promise<void> | undefined;
@@ -141,6 +143,7 @@ function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSo
   function invalidate() {
     if (failed) return;
     failed = true;
+    uploads.abort();
     queue.length = 0;
     parts.length = 0;
     if (!done) disconnect();
@@ -150,7 +153,7 @@ function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSo
   async function drain() {
     try {
       while (queue.length) {
-        const text = await requestTranscript(signal, mime, queue.shift()!);
+        const text = await requestTranscript(uploads.signal, mime, queue.shift()!);
         if (text && !failed) parts.push(text);
       }
     } catch {
@@ -183,6 +186,7 @@ function backgroundTranscription(audio: AudioContext, source: MediaStreamAudioSo
   signal.addEventListener('abort', invalidate, { once: true });
 
   return {
+    invalidate,
     async flush(duration: number) {
       if (failed) return;
       if (!done) node.port.postMessage('flush');
@@ -260,6 +264,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   let active: Capture | undefined;
   let stage: Stage = 'idle';
   let visibleAgent: string | undefined;
+  const interruptedDrafts = new Set<string>();
   let busy = false;
   let recordingHere = false;
   const labels = { idle: '', opening: 'Opening microphone…', recording: 'Recording…', transcribing: 'Transcribing…' };
@@ -280,6 +285,16 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     else if (activity.hidden && focus === discard) toggle.focus({ preventScroll: true });
     status.removeAttribute('data-error');
     status.textContent = labels[shown];
+    if (shown === 'recording' && active?.interrupted) {
+      status.setAttribute('data-error', '');
+      status.textContent = active.stream?.getAudioTracks()[0].muted
+        ? 'Microphone paused. Stop to keep the recorded part.'
+        : 'Recording resumed. Check the draft for missing words.';
+    }
+    if (shown === 'idle' && visibleAgent && interruptedDrafts.has(visibleAgent)) {
+      status.setAttribute('data-error', '');
+      status.textContent = 'Recording was interrupted. Check the draft before sending.';
+    }
     returnButton.hidden = !active || here;
     if (!returnButton.hidden) {
       returnButton.dataset.stage = stage;
@@ -304,7 +319,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     active = undefined;
     if (capture) {
       capture.controller.abort();
-      if (capture.recorder?.state === 'recording') capture.recorder.stop();
+      if (capture.recorder && capture.recorder.state !== 'inactive') capture.recorder.stop();
       stopActivity(capture);
       release(capture);
     }
@@ -357,7 +372,8 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     const duration = Math.min(recordingDuration(capture), maxDuration);
     showElapsed(duration);
     stopActivity(capture);
-    const background = capture.background;
+    if (capture.interrupted) capture.background?.invalidate();
+    const background = capture.interrupted ? undefined : capture.background;
     if (background) {
       capture.transcript = background.flush(duration).then(() => {
         release(capture);
@@ -368,10 +384,21 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   }
 
   async function transcribe(capture: Capture, chunks: Blob[], mime: string) {
+    if (stage === 'recording') capture.interrupted = true;
     finishRecording(capture);
+    if (capture.interrupted && document.hidden) {
+      // Keep the final chunks in memory until the browser can run the upload.
+      const resume = () => {
+        if (document.hidden) return;
+        document.removeEventListener('visibilitychange', resume);
+        void transcribe(capture, chunks, mime);
+      };
+      document.addEventListener('visibilitychange', resume, { signal: capture.controller.signal });
+      return;
+    }
     let text: string;
     try {
-      text = await capture.transcript ?? '';
+      text = capture.interrupted ? '' : await capture.transcript ?? '';
       if (active !== capture) return;
       if (!text) {
         if (!chunks.length) throw new Error('No audio was recorded');
@@ -383,15 +410,16 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       return;
     }
     if (active !== capture) return;
+    if (capture.interrupted) interruptedDrafts.add(capture.draft.agentId);
     cancel();
-    capture.draft.insert(text, capture.send === true);
+    capture.draft.insert(text, capture.send === true && !capture.interrupted);
   }
 
   function stop(capture: Capture, send = false) {
     if (active !== capture || stage !== 'recording') return;
     capture.send = send && recordingDuration(capture) < maxDuration;
     const recorder = capture.recorder!;
-    if (recorder.state === 'recording') recorder.stop();
+    if (recorder.state !== 'inactive') recorder.stop();
     finishRecording(capture);
   }
 
@@ -437,7 +465,30 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
         else if (keep < data.size) capture.send = false;
         else if (recordingDuration(capture) >= maxDuration) stop(capture);
       }, { signal });
-      recorder.addEventListener('error', () => fail(capture, new Error('Could not record audio')), { signal });
+      // MediaRecorder delivers the last data and stop events after an error.
+      recorder.addEventListener('error', () => {
+        capture.interrupted = true;
+        stop(capture);
+      }, { signal });
+      const [track] = stream.getAudioTracks();
+      function checkCapture() {
+        if (active !== capture || stage !== 'recording') return;
+        if (track.readyState === 'ended' || recorder.state === 'inactive') {
+          capture.interrupted = true;
+          stop(capture);
+          return;
+        }
+        if (recordingDuration(capture) >= maxDuration) return stopAtLimit(capture);
+        if (track.muted || recorder.state === 'paused') capture.interrupted = true;
+        if (document.hidden) return;
+        if (!track.muted && recorder.state === 'paused') recorder.resume();
+        if (capture.audio && capture.audio.state !== 'running') void capture.audio.resume().catch(() => {});
+        if (capture.interrupted) show('recording');
+      }
+      for (const event of ['mute', 'unmute', 'ended']) track.addEventListener(event, checkCapture, { signal });
+      recorder.addEventListener('pause', checkCapture, { signal });
+      document.addEventListener('visibilitychange', checkCapture, { signal });
+      window.addEventListener('pageshow', checkCapture, { signal });
       recorder.addEventListener('stop', () => void transcribe(capture, chunks, chunks[0]?.type || recorder.mimeType), { signal, once: true });
       const audio = capture.audio;
       let analyser: AnalyserNode | undefined;
@@ -462,6 +513,7 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       capture.timer = window.setTimeout(() => stop(capture), maxDuration);
       show('recording');
       if (analyser) draw(capture, analyser);
+      checkCapture();
     } catch (error) {
       fail(capture, error);
     }
@@ -485,6 +537,11 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
       if (document.activeElement === prompt) event.preventDefault();
     });
   }
+  function dismissWarning() {
+    if (visibleAgent && interruptedDrafts.delete(visibleAgent) && stage === 'idle') show('idle');
+  }
+  prompt.addEventListener('input', dismissWarning);
+  send.addEventListener('click', dismissWarning);
   toggle.addEventListener('click', activate);
   discard.addEventListener('click', cancel);
   returnButton.addEventListener('click', returnToOrigin);
@@ -500,9 +557,11 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     if (active && active.draft.agentId !== visibleAgent) returnToOrigin();
     else activate();
   }, { capture: true });
-  window.addEventListener('pagehide', cancel);
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) cancel();
+  });
   return {
-    cancel,
+    cancel() { interruptedDrafts.clear(); cancel(); },
     showAgent,
     send() { if (recordingHere) stop(active!, true); },
     get recording() { return recordingHere; },

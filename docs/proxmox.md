@@ -2,6 +2,32 @@
 
 Run one Cloud Agents worker and register one unique host ID per Proxmox VE node. The worker runs on the node under local administrator privileges and uses `qm` and `pvesh`. It does not install a public listener or use an API token. Keep Proxmox SSH, its web UI, and its API on the private management network. Do not give the Cloud Agents web service Proxmox credentials or access to the node
 
+## Plan the network and VM layout
+
+Start with one physical node. Run the [web client](../README.md#set-up-the-web-host) in its own Ubuntu VM beside the agent VMs. Use [private HTTPS](../README.md#pair-a-browser) by default. Optional [Cloudflare Tunnel and Access](cloudflare.md) exposes only the browser endpoint. Keep the Proxmox UI, API, SSH and runner listeners off both browser proxies
+
+```text
+Proxmox node A
+├─ Ubuntu client VM
+│  ├─ Private HTTPS proxy ◄── private browser (HTTPS/WSS)
+│  ├─ Optional tunnel connector ◄── public browser via Cloudflare Access
+│  └─ Loopback runner listener ◄── SSH tunnel from node worker
+├─ Agent VM A ── own scoped relay ─┐
+├─ Agent VM B ── own scoped relay ─┤
+└─ Privileged node worker ◄────────┘
+```
+
+**Target default for each agent VM.** Cloud Agents does not install this network policy. Enforce it outside the guest with the [Proxmox VE firewall](https://pve.proxmox.com/pve-docs/chapter-pve-firewall.html), isolated network segments, or both. Guest users have sudo. Block same-bridge peer traffic and address spoofing. Cover IPv4 and IPv6, or block IPv6 outside the guest if unused
+
+| Path | Target default |
+| --- | --- |
+| Agent → internet | Allow public egress for updates, model APIs and tools. Use approved DNS resolvers. Allow only the network services needed for addressing and routing |
+| Agent → own localhost and relay | Allow guest-local services and its own `/runner/<id>` WebSocket on the Unix socket forwarded by the worker. No direct access to the relay's host or client listener |
+| Worker → agent | Allow SSH from the node for provisioning and the relay. Deny other unsolicited inbound connections, with no public forwarding |
+| Agent → private destinations | Deny direct access to the host, management networks, client VM, peers, LAN, Tailscale and backup systems. Do not join agents to the management tailnet. Limit operator exceptions to the agent, destination and ports that need access |
+
+Before use, test from a disposable guest as root: check DNS, public HTTPS and runner connectivity. Check that IPv4 and IPv6 connections to denied destinations fail, including connections to peers on the same bridge. Repeat on each node and after network policy changes
+
 ## Prepare the node and template
 
 - Install Node 24 on the node with mise or on the administrator PATH. Use a trusted Cloud Agents checkout of the same commit as the web service. Setup uses committed `HEAD`
@@ -52,6 +78,29 @@ Run `mise run update` or `mise run upgrade` from the Linux operator checkout. Th
 Android, duplicate, and Cloud Agents tar backup and restore are unavailable on Proxmox. Cloud Agents full backups are unavailable when the installation manages any Proxmox VM. Use Proxmox Backup Server or `vzdump` for these VMs. Keep a separate protected backup of the worker's registration and SSH state and of the web service's state. Native restore back to the same registration requires the original node, VMID, name, ownership description, and guest SSH identity. Do not boot both copies of a restored VM with the same Cloud Agents identity. Restore the matching worker record with the guest. If the disk is older than the worker record, set the record’s `revision` to `"unknown"` with the worker and VM stopped. Start the worker, then use Cloud Agents to start and update the guest. Reassignment and migration between nodes are not supported
 
 If creation fails, check `journalctl -u cloud-agents-proxmox.service` and the node task log. A partial clone is not destroyed automatically. Compare its VMID, exact name and ownership description with its `vms/<id>/vm.json` record before removing it through Proxmox. Do not reuse the reserved Cloud Agents ID. If the guest SSH host key changes, the worker does not trust the new key automatically. Restore the original guest identity or replace the agent
+
+## Plan cluster growth and recovery
+
+[Proxmox clustering](https://pve.proxmox.com/pve-docs/chapter-pvecm.html) gives shared, multi-master management. Any node can manage the cluster. CPU and RAM stay local: each VM runs on one node and must fit there
+
+```text
+Private management ──► any node UI/API
+                         │
+                  Corosync + shared config
+                  ┌──────┼──────┐
+                Node A  Node B  Node C
+                Worker Worker Worker   (unique Cloud Agents host IDs)
+```
+
+| Stage | Plan |
+| --- | --- |
+| One node | Back up the client and agent VMs off-node with [Proxmox Backup Server or `vzdump` archives](https://pve.proxmox.com/pve-docs/chapter-vzdump.html). Back up worker state separately and test a restore |
+| Two nodes | Add [scheduled local ZFS replication](https://pve.proxmox.com/pve-docs/chapter-pvesr.html) and a [QDevice](https://pve.proxmox.com/pve-docs/chapter-pvecm.html#_corosync_external_vote_support) with its voter on an independent system. The voter adds a quorum vote, not compute or storage. Replication is not a backup and can lose writes since the last successful sync |
+| Three nodes | Use three voting nodes for reliable quorum. For [HA](https://pve.proxmox.com/pve-docs/chapter-ha-manager.html), plan redundant shared storage, matching networks and spare capacity on surviving nodes. Test watchdog fencing and recovery. HA restarts a VM on a surviving node after fencing, not from its live RAM |
+
+**Cloud Agents failover is not automatic.** The client assigns each managed agent to a registered node. VM ownership records, guest SSH identities and the scoped relay belong to that node's worker. A Proxmox restart on another node does not move this state or reconnect the agent. Do not enable cross-node HA for managed agents until ownership and relay handoff are supported
+
+[Pi Durable](https://github.com/earendil-works/pi/blob/v1.11.0/packages/durable/README.md#persist-and-resume) can resume from surviving SQLite state when the runner restarts. It cannot recover writes missing from a restored or replicated disk. Only tools marked safe to replay can rerun after interruption. Check external effects before retrying. A durable prompt does not guarantee exactly one external action
 
 ## Plan an ARM64 Lima to AMD64 move
 
