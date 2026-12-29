@@ -133,6 +133,14 @@ Anyone with access to the agent can select **+ → Browser** to watch the VM's d
 
 **+ → Android** shows the attached emulator when connected. It starts read-only. Select **Take control** to tap or swipe with a mouse or touchscreen. Opening either viewer replaces the previous viewer for that agent. Frames and input do not enter chat. Trust anyone with agent access with the signed-in browser session
 
+## Agent apps
+
+Ask the agent to build a dashboard for **+ → Apps**. Each app opens in a new tab for anyone with agent access. The VM needs no inbound port or public hostname
+
+Run the server on VM loopback. As `agent`, register one or more names in `/home/agent/.cloud-agents-apps.json`, for example `{"metrics":8787,"reports":9000}`. Use a lowercase letter followed by up to 47 lowercase letters, digits or hyphens. Ports must be 1024–65535
+
+Serve self-contained HTML at `/` with inline CSS and JavaScript. In the page, use `await window.agentData('/api/metrics')` to read JSON. The sandbox supports GET under `/api/`, not arbitrary sites, external assets, cookies, redirects, writes or WebSockets. Serve UTF-8 HTML or JSON without compression, up to 2 MiB per response. Keep GET handlers read-only. Do not enter credentials into an agent app
+
 ## Interactive feedback
 
 Anyone with access to the agent can open **+ → Interactive feedback** in main chat with the agent idle. Losing agent access or closing the live view cancels pending directions. This does not undo actions. Use an existing test environment and synthetic accounts. This uses the actual VM browser or assigned Android emulator, not an isolated copy. Navigation can change application state. Use **Take control** for manual browser input. In Terminal, ask for a command or enter `command: git status`. Review the proposal and select **Run command** at an empty shell prompt. The agent does not read terminal output

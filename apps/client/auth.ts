@@ -8,7 +8,7 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
 import { validUsageChallenge, type UsageRequest, type UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
-import type { FeedbackRequest, FeedbackResult, AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { backupUploadActive, deleteBackup } from './backups.ts';
@@ -253,6 +253,7 @@ export async function api(
     (agent: string, payload: { type: 'threads'; automation: string }): Promise<{ threads: AutomationThread[] } | { error: string }>;
     (agent: string, payload: { type: 'mcp'; request: McpRequest }): Promise<McpResult>;
     (agent: string, payload: { type: 'history'; before: number; tools?: number; thread?: string }): Promise<HistoryPage | { error: string }>;
+    (agent: string, payload: { type: 'webApp'; request: WebAppRequest }): Promise<WebAppResult>;
     (agent: string, payload: { type: 'skills'; request: SkillRequest }): Promise<SkillResult>;
     (agent: string, payload: { type: 'workspace'; request: WorkspaceRequest }): Promise<WorkspaceInfo | { error: string }>;
     (agent: string, payload: { type: 'environment'; request: EnvironmentRequest }): Promise<EnvironmentResult>;
@@ -261,6 +262,18 @@ export async function api(
 ): Promise<void> {
   const path = req.url?.split('?', 1)[0];
   if (path?.startsWith('/api/voice')) return voiceRequest(req, res, device);
+  const app = path?.match(/^\/api\/apps\/([a-z0-9-]{1,32})(?:\/([a-z][a-z0-9-]{0,47}))?$/);
+  if (app) {
+    if (req.method !== 'GET') return fail(res, 405, 'Method not allowed');
+    if (!device) return fail(res, 401, 'Pair this device first');
+    const [, agent, name] = app;
+    if (!allowed(device, agent)) return fail(res, 403, 'Agent access required');
+    const query = new URLSearchParams(req.url!.split('?')[1]);
+    const result = await requestRunner(agent, { type: 'webApp', request: { name, path: query.get('path') ?? undefined } });
+    const current = identify(req);
+    if (!current || !allowed(current, agent)) return fail(res, 403, 'Agent access required');
+    return json(res, 200, result);
+  }
   const history = path?.match(/^\/api\/history\/([a-z0-9-]{1,32})\/([1-9]\d{0,15})$/);
   const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
   const feedback = path?.match(/^\/api\/feedback\/([a-z0-9-]{1,32})$/)?.[1];

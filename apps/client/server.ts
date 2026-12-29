@@ -19,7 +19,7 @@ import { androidHost, hostInventory, installationVmPlan, registerHost, machine, 
 import { agentLayout, machineRecord, managedMachines, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob, updateAgentInstructions } from './settings.ts';
 import type { UsageRequest, UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
-import type { ResourceMachine, Resources, FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { ResourceMachine, Resources, WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
@@ -32,7 +32,10 @@ function asset(name: string) {
 }
 
 const icon = readFileSync(new URL('./public/icon.png', import.meta.url));
+const appShell = asset('web-app.html');
 const files = new Map([
+  ['/web-app.ts', ['text/javascript', stripTypeScriptTypes(asset('web-app.ts'))]],
+  ['/web-app.css', ['text/css', asset('web-app.css')]],
   ['/packages/protocol/index.ts', ['text/javascript', stripTypeScriptTypes(readFileSync(new URL('../../packages/protocol/index.ts', import.meta.url), 'utf8'))]],
   ['/manifest.webmanifest', ['application/manifest+json', asset('manifest.webmanifest')]],
   ['/sw.js', ['text/javascript', asset('sw.js')]],
@@ -334,9 +337,9 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-type Request = FeedbackRequest | UsageRequest | { type: 'history'; before: number; tools?: number; thread?: string }
+type Request = FeedbackRequest | { type: 'webApp'; request: WebAppRequest } | UsageRequest | { type: 'history'; before: number; tools?: number; thread?: string }
   | { type: 'threads'; automation: string } | { type: 'mcp'; request: McpRequest } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
-type Result = FeedbackResult | UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
+type Result = FeedbackResult | WebAppResult | UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
 type PendingFeedback = {
   agent: string; device: string; check: () => boolean; cancel: (error: string) => void; progress: (stage: string) => void;
 };
@@ -373,6 +376,7 @@ function removeMachine(id: string) {
   publishAgents();
 }
 
+function requestRunner(agent: string, payload: Extract<Request, { type: 'webApp' }>): Promise<WebAppResult>;
 function requestRunner(agent: string, payload: FeedbackRequest, session: FeedbackSession): Promise<FeedbackResult>;
 function requestRunner(agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'threads' }>): Promise<{ threads: AutomationThread[] } | { error: string }>;
@@ -416,7 +420,7 @@ function requestRunner(agent: string, payload: Request, session?: FeedbackSessio
       return !cancelled;
     }
     if (session && !check()) return;
-    const write = payload.type === 'feedback' || 'request' in payload && !['status', 'list'].includes(payload.request.action);
+    const write = payload.type === 'feedback' || 'request' in payload && payload.type !== 'webApp' && !['status', 'list'].includes(payload.request.action);
     function finish(result: Result) {
       clearTimeout(timer);
       detach();
@@ -472,6 +476,10 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   const path = req.url!.split('?', 1)[0];
+  if (/^\/apps\/[a-z0-9-]{1,32}\/[a-z][a-z0-9-]{0,47}$/.test(path)) {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(appShell);
+  }
   if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);
   const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|instructions|automations|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
@@ -749,7 +757,7 @@ function register(peer: WebSocket, id: string) {
       if (pending?.runner === peer && pending.feedback?.check()) pending.feedback.progress(parsed.progress);
       return;
     }
-    if (parsed.type === 'feedback' || parsed.type === 'usage' || parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
+    if (parsed.type === 'webApp' || parsed.type === 'feedback' || parsed.type === 'usage' || parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
       const pending = requests.get(parsed.id);
       if (pending?.runner === peer) pending.finish(parsed.type === 'image' ? { picture: parsed.picture } : parsed.result);
       return;

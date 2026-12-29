@@ -115,6 +115,8 @@ export type TerminalEvent =
   | { type: 'exit'; error?: string };
 export type FeedbackRequest = { type: 'feedback'; kind: 'browser' | 'device' | 'terminal'; text: string; history: string[]; previousNote?: string };
 export type FeedbackResult = { command?: string; incomplete?: boolean; unclear?: boolean; note?: string; moreNotes?: string[]; continueNote?: boolean; message?: string; error?: string };
+export type WebAppRequest = { name?: string; path?: string };
+export type WebAppResult = { apps: string[] } | { body: string; kind: 'html' | 'json' } | { error: string };
 
 export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec; adminGrant?: string })
   | { type: 'watchThreads'; ids: string[] }
@@ -129,6 +131,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: strin
   | { type: 'cancelFeedback'; id: string }
   | (UsageRequest & { id: string })
   | { type: 'mcp'; id: string; request: McpRequest }
+  | { type: 'webApp'; id: string; request: WebAppRequest }
   | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
   | { type: 'environment'; id: string; request: EnvironmentRequest }
@@ -153,6 +156,7 @@ export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'feedback'; id: string; result: FeedbackResult }
   | { type: 'usage'; id: string; result: UsageResult | { error: string } }
   | { type: 'mcp'; id: string; result: McpResult }
+  | { type: 'webApp'; id: string; result: WebAppResult }
   | { type: 'skills'; id: string; result: SkillResult }
   | { type: 'image'; id: string; picture?: Picture }
   | { type: 'environment'; id: string; result: EnvironmentResult }

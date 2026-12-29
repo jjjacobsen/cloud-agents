@@ -177,6 +177,11 @@
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg>
             </button>
             <div id="chat-actions" popover>
+              <button type="button" id="open-apps" aria-haspopup="dialog" aria-controls="apps-dialog" hidden>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <rect x="2.5" y="2.5" width="15" height="15" rx="2"/><path d="M2.5 7h15"/>
+                </svg>Apps
+              </button>
               <button id="open-terminal" type="button" aria-label="VM terminal" title="VM terminal" aria-haspopup="dialog">
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="1.5" y="3" width="17" height="14" rx="2"/>
@@ -244,6 +249,14 @@
     <dialog id="automation-dialog" aria-labelledby="chat-automation-title">
       <form class="settings-card automation-editor" method="post" hidden></form>
       <section class="settings-card automation-receipt" hidden></section>
+    </dialog>
+    <dialog id="apps-dialog" aria-labelledby="apps-dialog-title">
+      <header>
+        <h2 id="apps-dialog-title">Apps</h2>
+        <form method="dialog"><button class="secondary" autofocus>Close</button></form>
+      </header>
+      <p class="save-status" role="status"></p>
+      <ul></ul>
     </dialog>
     <dialog id="image-preview" aria-label="Image preview">
       <header>

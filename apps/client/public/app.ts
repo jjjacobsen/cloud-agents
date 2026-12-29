@@ -179,6 +179,53 @@ const voice = setupVoice(prompt, send, {
 
 const more = document.querySelector<HTMLButtonElement>('#more-actions')!;
 const actions = document.querySelector<HTMLElement>('#chat-actions')!;
+const appsButton = document.querySelector<HTMLButtonElement>('#open-apps')!;
+const appsDialog = document.querySelector<HTMLDialogElement>('#apps-dialog')!;
+const appsList = appsDialog.querySelector('ul')!;
+const appsStatus = appsDialog.querySelector<HTMLElement>('[role="status"]')!;
+let appsRequest: AbortController | undefined;
+appsDialog.addEventListener('close', () => {
+  if (!appsDialog.open) {
+    appsRequest?.abort();
+    appsList.replaceChildren();
+  }
+});
+appsButton.onclick = async () => {
+  const id = selected?.id;
+  if (!currentDevice || !id || !/^[a-z0-9-]{1,32}$/.test(id) || conversation.hidden ||
+      !agents.some(agent => agent.id === id) || appsDialog.open) return;
+  appsRequest?.abort();
+  const request = appsRequest = new AbortController();
+  appsList.replaceChildren();
+  appsStatus.textContent = 'Loading apps…';
+  appsStatus.hidden = false;
+  appsDialog.scrollTop = 0;
+  more.focus({ preventScroll: true });
+  appsDialog.showModal();
+  try {
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]);
+    const response = await fetch(`/api/apps/${id}`, { cache: 'no-store', redirect: 'manual', signal });
+    if (!response.ok) throw new Error();
+    const { apps } = await response.json();
+    if (!appsDialog.open || request.signal.aborted) return;
+    if (!Array.isArray(apps)) throw new Error();
+    for (const name of apps) {
+      if (typeof name !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(name)) continue;
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = `/apps/${id}/${name}`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = name;
+      item.append(link);
+      appsList.append(item);
+    }
+    appsStatus.hidden = appsList.childElementCount > 0;
+    appsStatus.textContent = appsStatus.hidden ? '' : 'No apps';
+  } catch {
+    if (appsDialog.open && !request.signal.aborted) appsStatus.textContent = 'Could not load apps';
+  }
+};
 const feedbackButton = document.querySelector<HTMLButtonElement>('#open-feedback')!;
 function feedbackAgent() {
   const agent = selected;
@@ -1133,6 +1180,7 @@ function selectChat(agent: Chat | undefined) {
   feedbackButton.hidden = !feedbackAgent();
   agentSettingsButton.hidden = !agent || !currentDevice?.admin;
   automationButton.hidden = !agent;
+  appsButton.hidden = !currentDevice || !agent || !/^[a-z0-9-]{1,32}$/.test(agent.id);
   deviceButton.hidden = !agent?.android;
   terminalButton.disabled = browserButton.disabled = !agent || agent.status === 'offline';
   if (previous?.id === agent?.id && previous?.thread === agent?.thread) {
@@ -1142,6 +1190,7 @@ function selectChat(agent: Chat | undefined) {
 
   actions.hidePopover();
   automationDialog.close();
+  appsDialog.close();
   chatDialog?.close();
   closeImagePreview();
   stopTyping();
@@ -1236,6 +1285,7 @@ function syncRoute() {
   const section = Array.from(settingsPanels).find(panel => `/settings/${panel.dataset.section}` === location.pathname)?.dataset.section;
   if (preview.open) preview.close();
   automationDialog.close();
+  appsDialog.close();
   closeImagePreview();
   const previous = settingsSection;
   settingsSection = section && currentDevice && sectionAllowed(section, currentDevice) ? section : undefined;

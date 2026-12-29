@@ -748,6 +748,31 @@ form.settings-card { display: grid; gap: 12px; }
 .preview-button { margin-left: auto; }
 .save-status { color: var(--muted); font-size: 13px; }
 #settings-status { margin-bottom: 14px; }
+#apps-dialog {
+  width: min(440px, calc(100vw - 24px));
+  max-height: 80dvh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+}
+#apps-dialog::backdrop { background: #0007; }
+#apps-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+#apps-dialog h2 { font-size: 16px; }
+#apps-dialog p { padding: 12px 18px; }
+#apps-dialog ul { margin: 0; padding: 8px; list-style: none; }
+#apps-dialog ul:empty { display: none; }
+#apps-dialog a { display: block; padding: 8px 10px; border-radius: 6px; overflow-wrap: anywhere; }
+#apps-dialog a:is(:hover, :focus-visible) { background: var(--hover); }
+
 .instruction-preview {
   width: min(760px, 94vw);
   max-height: 86dvh;

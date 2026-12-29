@@ -16,6 +16,7 @@ import { readPicture } from './images.ts';
 import { startGitHub } from './github.ts';
 import { guestBrowser } from './browser.ts';
 import { guestTerminals } from './terminal.ts';
+import { webApp } from './web-apps.ts';
 import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
 import { LocalModelsError } from './local-models.ts';
@@ -287,6 +288,12 @@ function connect() {
     if (message.type === 'mcp') {
       const result = session.mcp ? await session.mcp.manage(message.request) : { error: 'MCP requires an agent VM' };
       return send(connection, { type: 'mcp', id: message.id, result });
+    }
+    if (message.type === 'webApp') {
+      const { id, request } = message;
+      if (typeof id !== 'string') return;
+      const result = guest ? await webApp(request) : { error: 'Web apps require an agent VM' };
+      return send(connection, { type: 'webApp', id, result });
     }
     if (message.type === 'skills') {
       const result = await session.skills(message.request);
