@@ -11,8 +11,7 @@
 #machine { margin-top: 0; }
 .model-catalog-status { color: var(--muted); }
 .model-settings:empty { display: none; }
-form[data-scope] .save-actions > button[type="submit"][aria-disabled="true"],
-form[data-scope] .save-actions > button[type="submit"][aria-disabled="true"]:is(:hover, :focus-visible) {
+:is(form[data-scope], #instructions-list, .device-rename) .save-actions > button[type="submit"][aria-disabled="true"] {
   border-color: transparent;
   background: var(--hover);
   color: var(--muted);

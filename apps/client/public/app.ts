@@ -10,7 +10,7 @@ import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { closeBackups, setupBackups } from './backups.ts';
 import { setupBackupSchedule } from './backup-schedule.ts';
 import { setupRuns, renderRun } from './runs.ts';
-import { openAutomation, setupAutomations } from './automations.ts';
+import { openAutomation, resetAutomations, setupAutomations, syncAutomationAccess } from './automations.ts';
 import { setupSystem } from './system.ts';
 import { setupSidebar } from './sidebar.ts';
 import { githubRepository, setupGitHub } from './github.ts';
@@ -25,6 +25,7 @@ import type { DraftImage } from './images.ts';
 import type { Agent, AgentLayout, AutomationThread, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number; publicOrigin?: string; email?: string };
+type AgentInstructions = { id: string; name: string; instructions: string };
 type Chat = Agent & { thread?: string };
 type Submission = Omit<ClientMessage, 'author' | 'images'> & { feedback?: true; recipient?: string; images?: DraftImage[] };
 type Outbox = { recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
@@ -66,7 +67,14 @@ const noSettingsAgents = document.querySelector<HTMLElement>('#no-settings-agent
 const deviceList = document.querySelector('#device-list')!;
 const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
 const devicesError = document.querySelector('#devices-error')!;
-const refreshDeviceRows = new Map<string, () => void>();
+const deviceRows = new Map<string, ReturnType<typeof createDeviceRow>>();
+const memberSections = new Set(['devices', 'instructions', 'automations', 'voice', 'notifications']);
+const instructionsList = document.querySelector('#instructions-list')!;
+const instructionsTemplate = document.querySelector<HTMLTemplateElement>('#instructions-form')!;
+const instructionsStatus = document.querySelector<HTMLElement>('#instructions-status')!;
+const instructionRows = new Map<string, ReturnType<typeof createInstructionRow>>();
+let memberAgentIds: Set<string> | undefined;
+let instructionsLoad = 0;
 const inviteForm = document.querySelector<HTMLFormElement>('#invite-form')!;
 const inviteOptions = document.querySelector<HTMLElement>('#invite-options')!;
 const inviteType = document.querySelector<HTMLSelectElement>('#invite-type')!;
@@ -200,7 +208,7 @@ agentSettingsButton.onclick = () => {
 const automationButton = document.querySelector<HTMLButtonElement>('#new-chat-automation')!;
 const automationDialog = document.querySelector<HTMLDialogElement>('#automation-dialog')!;
 automationButton.onclick = () => {
-  if (currentDevice?.admin && selected && !conversation.hidden) openAutomation(automationDialog, selected, more);
+  if (currentDevice && selected && !conversation.hidden) openAutomation(automationDialog, selected, more);
 };
 const terminalButton = document.querySelector<HTMLButtonElement>('#open-terminal')!;
 const browserButton = document.querySelector<HTMLButtonElement>('#open-browser')!;
@@ -1117,7 +1125,8 @@ function selectChat(agent: Chat | undefined) {
   const previous = selected;
   selected = agent;
   feedbackButton.hidden = !agent || Boolean(agent.thread) || !currentDevice?.admin;
-  agentSettingsButton.hidden = automationButton.hidden = !agent || !currentDevice?.admin;
+  agentSettingsButton.hidden = !agent || !currentDevice?.admin;
+  automationButton.hidden = !agent;
   deviceButton.hidden = !agent?.android;
   terminalButton.disabled = browserButton.disabled = !agent || agent.status === 'offline';
   if (previous?.id === agent?.id && previous?.thread === agent?.thread) {
@@ -1158,6 +1167,7 @@ function selectChat(agent: Chat | undefined) {
       if (code === 4003) {
         agents = agents.filter(item => item.id !== agent.id);
         syncAgents();
+        if (currentDevice && !currentDevice.admin) syncMemberSettings(currentDevice);
         return;
       }
       disconnectLive();
@@ -1210,6 +1220,10 @@ function syncAgents(fromRoute = false) {
   if (!markFinishedRead()) renderSidebar();
 }
 
+function sectionAllowed(section: string, profile: Device) {
+  return profile.admin ? section !== 'instructions' : memberSections.has(section);
+}
+
 function syncRoute() {
   agentSidebar.close();
   settingsPage.querySelectorAll<HTMLElement>('.select-popup:popover-open').forEach(popup => popup.hidePopover());
@@ -1218,7 +1232,7 @@ function syncRoute() {
   automationDialog.close();
   closeImagePreview();
   const previous = settingsSection;
-  settingsSection = (currentDevice?.admin || section === 'voice' || section === 'notifications') ? section : undefined;
+  settingsSection = section && currentDevice && sectionAllowed(section, currentDevice) ? section : undefined;
   if (previous === 'backups' && settingsSection !== previous) closeBackups();
   if (settingsSection) stopTyping();
   sidebar.hidden = Boolean(settingsSection);
@@ -1259,7 +1273,7 @@ function syncRoute() {
     return;
   }
   if (previous === settingsSection) return;
-  if (settingsSection === 'automations') setupAutomations();
+  if (settingsSection === 'automations') setupAutomations(currentDevice!.admin);
   else if (settingsSection === 'backups') setupBackups();
   else if (settingsSection === 'system') setupSystem();
   else if (settingsSection === 'usage') setupUsage();
@@ -1267,6 +1281,7 @@ function syncRoute() {
   else if (settingsSection === 'notifications') setupNotifications();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
   else if (settingsSection === 'devices') void loadDevices(currentDevice!);
+  else if (settingsSection === 'instructions') void loadInstructions(currentDevice!);
   else if (settingsSection === 'global') void loadSettings(currentDevice!);
 }
 
@@ -1332,8 +1347,13 @@ function showPairing(error = '') {
   renderSidebar();
   clearSettings();
   loadingSettings = savingSettings = false;
-  refreshDeviceRows.clear();
+  deviceRows.clear();
   deviceList.replaceChildren();
+  memberAgentIds = undefined;
+  instructionRows.clear();
+  instructionsList.replaceChildren();
+  instructionsStatus.textContent = '';
+  resetAutomations();
   inviteAgentList.replaceChildren();
   inviteError.textContent = '';
   inviteForm.reset();
@@ -1351,6 +1371,7 @@ function showPairing(error = '') {
 function startSession(profile: Device) {
   currentDevice = profile;
   accessSignIn.hidden = true;
+  inviteForm.hidden = !profile.admin;
   inviteOptions.hidden = !profile.admin || !profile.publicOrigin?.startsWith('https://');
   inviteType.disabled = Boolean(profile.email);
   inviteType.value = profile.email ? 'public' : 'private';
@@ -1360,8 +1381,7 @@ function startSession(profile: Device) {
   pairScreen.hidden = true;
   document.body.classList.remove('loading', 'pairing');
   openSettings.hidden = false;
-  openSettings.href = profile.admin ? '/settings/devices' : '/settings/voice';
-  for (const link of settingsNav.querySelectorAll('a')) link.hidden = !profile.admin && !['/settings/voice', '/settings/notifications'].includes(link.pathname);
+  for (const link of settingsNav.querySelectorAll('a')) link.hidden = !sectionAllowed(link.pathname.split('/').at(-1)!, profile);
   syncRoute();
   stopDirectory = connect('/agents', data => {
     const message: { type: 'agents'; agents: Agent[]; completed?: string; layout?: AgentLayout } = JSON.parse(data);
@@ -1378,9 +1398,12 @@ function startSession(profile: Device) {
     listState = undefined;
     syncAgents();
     if (changed) runs.refreshNames();
-    if ((changed || wasLoading) && settingsSection === 'devices') {
-      renderInviteAgents();
-      for (const refresh of refreshDeviceRows.values()) refresh();
+    if (changed || wasLoading) {
+      if (!profile.admin) syncMemberSettings(profile);
+      else if (settingsSection === 'devices') {
+        renderInviteAgents();
+        for (const { refresh } of deviceRows.values()) refresh();
+      }
     }
     if ((settingsSection === 'agents' || settingsSection === 'global') && changed && settings &&
         (agents.length !== settings.agents.length || agents.some(agent => !settings!.agents.some(entry => entry.id === agent.id && entry.name === agent.name)))) {
@@ -1818,35 +1841,102 @@ async function loadSettings(device: Device) {
   }
 }
 
-function renderDevices(devices: Device[], profile: Device) {
-  refreshDeviceRows.clear();
-  deviceList.replaceChildren(...devices.map(entry => {
-    const row = deviceRow.content.firstElementChild!.cloneNode(true) as HTMLElement;
-    const self = entry.id === profile.id;
-    row.querySelector('.device-name')!.textContent = self ? `${entry.name} (this device)` : entry.name;
-    const email = row.querySelector<HTMLElement>('.device-email')!;
+function createDeviceRow(entry: Device, profile: Device) {
+  const row = deviceRow.content.firstElementChild!.cloneNode(true) as HTMLElement;
+  const self = entry.id === profile.id;
+  const name = row.querySelector('.device-name')!;
+  const email = row.querySelector<HTMLElement>('.device-email')!;
+  const active = row.querySelector('.device-active')!;
+  const access = row.querySelector<HTMLElement>('.device-access')!;
+  const actions = row.querySelector<HTMLElement>('.device-actions')!;
+  const rename = row.querySelector<HTMLButtonElement>('.rename-device')!;
+  const renameForm = row.querySelector<HTMLFormElement>('.device-rename')!;
+  const input = renameForm.querySelector('input')!;
+  const renameSave = settingsSaveButton(renameForm);
+  const renameCancel = renameForm.querySelector<HTMLButtonElement>('.cancel-rename')!;
+  const renameStatus = renameForm.querySelector('.save-status')!;
+  const edit = row.querySelector<HTMLButtonElement>('.edit-access')!;
+  const revoke = row.querySelector<HTMLButtonElement>('.revoke')!;
+  const form = row.querySelector<HTMLFormElement>('.device-grants')!;
+  const fields = form.querySelector('fieldset')!;
+  const grantList = fields.querySelector('.device-agent-list')!;
+  const grantError = fields.querySelector('.device-grants-error')!;
+  const save = settingsSaveButton(form);
+  let renaming = false;
+
+  function updateRenameSave() {
+    renameSave.ariaDisabled = String(renaming || !input.value.trim() || input.value.trim() === entry.name);
+  }
+
+  function refresh() {
+    name.textContent = self ? `${entry.name} (this device)` : entry.name;
     email.textContent = entry.email ?? '';
     email.hidden = !entry.email;
-    row.querySelector('.device-active')!.textContent = `Last active: ${new Date(entry.lastActive).toLocaleString()}`;
-    const access = row.querySelector('.device-access')!;
-    const actions = row.querySelector<HTMLElement>('.device-actions')!;
-    const edit = row.querySelector<HTMLButtonElement>('.edit-access')!;
-    const revoke = row.querySelector<HTMLButtonElement>('.revoke')!;
-    const form = row.querySelector<HTMLFormElement>('.device-grants')!;
-    const fields = form.querySelector('fieldset')!;
-    const grantList = fields.querySelector('.device-agent-list')!;
-    const grantError = fields.querySelector('.device-grants-error')!;
-    const save = fields.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    function refresh() {
-      const names = entry.agents.map(id => agents.find(agent => agent.id === id)?.name ?? id);
-      access.textContent = entry.admin ? 'Admin access' : `Agents: ${names.join(', ') || 'None'}`;
-      edit.disabled = revoke.disabled || Boolean(listState && !agents.length);
-      if (!form.hidden) renderGrantChoices(grantList);
-    }
-    refreshDeviceRows.set(entry.id, refresh);
-    refresh();
+    active.textContent = `Last active: ${new Date(entry.lastActive).toLocaleString()}`;
+    rename.setAttribute('aria-label', `Rename ${entry.name}`);
+    setSettingsField(input, entry.name);
+    updateRenameSave();
+    if (!profile.admin) return;
+    const names = entry.agents.map(id => agents.find(agent => agent.id === id)?.name ?? id);
+    access.textContent = entry.admin ? 'Admin access' : `Agents: ${names.join(', ') || 'None'}`;
+    edit.disabled = revoke.disabled || Boolean(listState && !agents.length);
     edit.hidden = entry.admin;
     edit.setAttribute('aria-label', `Edit access for ${entry.name}`);
+    revoke.setAttribute('aria-label', `Revoke ${entry.name}`);
+    if (!form.hidden) renderGrantChoices(grantList);
+  }
+
+  function closeRename() {
+    const focused = renameForm.contains(document.activeElement);
+    renameForm.hidden = true;
+    actions.hidden = false;
+    if (focused) rename.focus({ preventScroll: true });
+  }
+
+  rename.addEventListener('click', () => {
+    input.value = entry.name;
+    renameStatus.textContent = '';
+    actions.hidden = true;
+    renameForm.hidden = false;
+    updateRenameSave();
+    input.focus();
+    input.select();
+  });
+  input.addEventListener('input', updateRenameSave);
+  renameCancel.addEventListener('click', closeRename);
+  renameForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (renameSave.ariaDisabled === 'true') return;
+    const submitted = input.value;
+    renaming = renameCancel.disabled = true;
+    updateRenameSave();
+    renameStatus.removeAttribute('data-error');
+    renameStatus.textContent = 'Saving…';
+    try {
+      const updated = await api<Device>('/api/devices/rename', { id: entry.id, name: submitted.trim() });
+      if (currentDevice !== profile || !row.isConnected) return;
+      setSettingsField(input, updated.name, submitted);
+      Object.assign(entry, updated);
+      if (self) profile.name = updated.name;
+      refresh();
+      if (input.value === entry.name) closeRename();
+      renameStatus.textContent = '';
+    } catch (error) {
+      renameStatus.setAttribute('data-error', '');
+      renameStatus.textContent = (error as Error).message;
+    } finally {
+      renaming = renameCancel.disabled = false;
+      updateRenameSave();
+    }
+  });
+
+  function update(next: Device) {
+    Object.assign(entry, next);
+    refresh();
+  }
+
+  if (profile.admin) {
+    revoke.hidden = self;
     edit.addEventListener('click', () => {
       renderGrantChoices(grantList, entry.agents);
       grantError.textContent = '';
@@ -1875,24 +1965,42 @@ function renderDevices(devices: Device[], profile: Device) {
         fields.disabled = false;
       }
     });
-    revoke.hidden = self;
-    revoke.setAttribute('aria-label', `Revoke ${entry.name}`);
     revoke.addEventListener('click', async () => {
       if (!confirm(`Revoke access for ${entry.name}?`)) return;
-      revoke.disabled = edit.disabled = true;
+      revoke.disabled = edit.disabled = rename.disabled = true;
       devicesError.textContent = '';
       try {
         await api('/api/revoke', { id: entry.id });
-        if (row.isConnected) refreshDeviceRows.delete(entry.id);
+        if (row.isConnected) deviceRows.delete(entry.id);
         row.remove();
       } catch (error) {
         if (currentDevice === profile) devicesError.textContent = (error as Error).message;
-        revoke.disabled = false;
+        revoke.disabled = rename.disabled = false;
         refresh();
       }
     });
-    return row;
-  }));
+  } else {
+    access.hidden = true;
+  }
+  return { row, refresh, update };
+}
+
+function renderDevices(devices: Device[], profile: Device) {
+  const entries = profile.admin ? devices : devices.filter(entry => entry.id === profile.id);
+  const ids = new Set(entries.map(({ id }) => id));
+  for (const [id, { row }] of deviceRows) {
+    if (ids.has(id)) continue;
+    row.remove();
+    deviceRows.delete(id);
+  }
+  const focused = deviceList.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+  entries.forEach((entry, index) => {
+    const view = deviceRows.get(entry.id) ?? createDeviceRow(entry, profile);
+    deviceRows.set(entry.id, view);
+    view.update(entry);
+    if (deviceList.children[index] !== view.row) deviceList.insertBefore(view.row, deviceList.children[index] ?? null);
+  });
+  if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
 }
 
 function selectedGrants(list = inviteAgentList) {
@@ -1959,12 +2067,100 @@ pairForm.addEventListener('submit', async event => {
 
 async function loadDevices(profile: Device) {
   devicesError.textContent = '';
-  renderInviteAgents();
+  if (profile.admin) renderInviteAgents();
   try {
     const devices = await api<Device[]>('/api/devices');
     if (currentDevice === profile) renderDevices(devices, profile);
   } catch (error) {
     if (currentDevice === profile) devicesError.textContent = (error as Error).message;
+  }
+}
+
+function createInstructionRow(profile: Device, id: string) {
+  const form = instructionsTemplate.content.firstElementChild!.cloneNode(true) as HTMLFormElement;
+  const title = form.querySelector('h3')!;
+  const field = form.querySelector('textarea')!;
+  const status = form.querySelector('.save-status')!;
+  const save = settingsSaveButton(form);
+  let saving = false;
+
+  function updateSave() {
+    save.ariaDisabled = String(saving || field.value === field.defaultValue);
+  }
+  function update(agent: AgentInstructions, submitted?: string) {
+    if (title.textContent !== agent.name) title.textContent = agent.name;
+    if (!saving || submitted !== undefined) setSettingsField(field, agent.instructions, submitted);
+    updateSave();
+  }
+
+  field.addEventListener('input', () => {
+    if (!saving) status.textContent = '';
+    updateSave();
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (save.ariaDisabled === 'true') return;
+    const instructions = field.value;
+    saving = true;
+    updateSave();
+    status.removeAttribute('data-error');
+    status.textContent = 'Saving…';
+    try {
+      const agent = await api<AgentInstructions>('/api/instructions', { id, instructions });
+      if (currentDevice !== profile || !form.isConnected) return;
+      update(agent, instructions);
+      status.textContent = field.value === field.defaultValue ? 'Saved' : '';
+    } catch (error) {
+      status.setAttribute('data-error', '');
+      status.textContent = (error as Error).message;
+    } finally {
+      saving = false;
+      updateSave();
+    }
+  });
+  return { form, update };
+}
+
+function pruneInstructions(ids: Set<string>) {
+  const active = document.activeElement;
+  for (const [id, { form }] of instructionRows) {
+    if (ids.has(id)) continue;
+    form.remove();
+    instructionRows.delete(id);
+  }
+  if (active && !active.isConnected) document.querySelector<HTMLElement>('#instructions-title')!.focus({ preventScroll: true });
+}
+
+function syncMemberSettings(profile: Device) {
+  memberAgentIds = new Set(agents.map(({ id }) => id));
+  pruneInstructions(memberAgentIds);
+  syncAutomationAccess(agents);
+  if (settingsSection === 'instructions') void loadInstructions(profile);
+}
+
+async function loadInstructions(profile: Device) {
+  const request = ++instructionsLoad;
+  instructionsStatus.removeAttribute('data-error');
+  if (!instructionRows.size) instructionsStatus.textContent = 'Loading instructions…';
+  try {
+    const result = await api<{ agents: AgentInstructions[] }>('/api/instructions');
+    if (currentDevice !== profile || request !== instructionsLoad) return;
+    const entries = result.agents.filter(({ id }) => !memberAgentIds || memberAgentIds.has(id));
+    pruneInstructions(new Set(entries.map(({ id }) => id)));
+    for (const agent of entries) {
+      let row = instructionRows.get(agent.id);
+      if (!row) {
+        row = createInstructionRow(profile, agent.id);
+        instructionRows.set(agent.id, row);
+        instructionsList.append(row.form);
+      }
+      row.update(agent);
+    }
+    instructionsStatus.textContent = entries.length ? '' : 'No agents available';
+  } catch (error) {
+    if (currentDevice !== profile || request !== instructionsLoad) return;
+    instructionsStatus.setAttribute('data-error', '');
+    instructionsStatus.textContent = (error as Error).message;
   }
 }
 

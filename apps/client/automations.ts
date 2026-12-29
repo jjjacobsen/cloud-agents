@@ -15,6 +15,7 @@ const queueLimit = 20;
 const retryDelay = 15_000;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 type Trigger = Automation['trigger'];
+type AgentScope = (agent: string) => boolean;
 type Stored = {
   id: string; agent: string; name: string; prompt: string; enabled: number; trigger: Trigger;
   cron: string | null; timezone: string | null; at: number | null; fresh: number; options: string | null; secret: string | null;
@@ -92,10 +93,10 @@ function automationRows(agent?: string) {
   return (agent === undefined ? query.all() : query.all(agent)) as (Stored & { pending: number })[];
 }
 
-export function automationList(): AutomationList {
+export function automationList(visible: AgentScope): AutomationList {
   return {
-    agents: activeAgents(),
-    automations: automationRows().map(({ id, agent, name, prompt, enabled, trigger, cron, timezone, at, fresh, due, options, pending, last, error }) => ({
+    agents: activeAgents().filter(({ id }) => visible(id)),
+    automations: automationRows().filter(({ agent }) => visible(agent)).map(({ id, agent, name, prompt, enabled, trigger, cron, timezone, at, fresh, due, options, pending, last, error }) => ({
       id, agent, name, prompt, enabled: Boolean(enabled), trigger, pending, fresh: Boolean(fresh),
       cron: cron ?? undefined, timezone: timezone ?? undefined, at: at ?? undefined,
       triggered: trigger === 'once' ? due === null : undefined, options: options ? JSON.parse(options) : undefined,
@@ -136,16 +137,12 @@ function enqueueOnce(db: DatabaseSync, row: JobSource) {
   return true;
 }
 
-function save(value: unknown) {
+function save(value: unknown, visible: AgentScope) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid automation');
   const input = value as Record<string, unknown>;
-  let previous: Stored | undefined;
-  if (input.id !== undefined) {
-    previous = typeof input.id === 'string' && uuid.test(input.id) ? automation(input.id) : undefined;
-    if (!previous) throw new Error('Unknown automation');
-  }
+  const previous = input.id === undefined ? undefined : requiredAutomation(input.id, visible);
   const { agent, enabled, trigger, fresh = false } = input;
-  if (typeof agent !== 'string' || !activeAgents().some(item => item.id === agent)) throw new Error('Unknown agent');
+  if (typeof agent !== 'string' || !visible(agent) || !activeAgents().some(item => item.id === agent)) throw new Error('Unknown agent');
   if (typeof enabled !== 'boolean' || typeof fresh !== 'boolean' || (trigger !== 'schedule' && trigger !== 'once' && trigger !== 'webhook')) {
     throw new Error('Invalid automation trigger or state');
   }
@@ -155,7 +152,8 @@ function save(value: unknown) {
   const cron = trigger === 'schedule' ? text(input.cron, 256, 'a cron expression') : null;
   const timezone = trigger === 'schedule' ? text(input.timezone, 128, 'an IANA time zone') : null;
   const at = trigger === 'once' ? instant(input.at) : null;
-  const changed = previous && (previous.agent !== agent || previous.trigger !== trigger || previous.cron !== cron || previous.timezone !== timezone || previous.at !== at);
+  const moved = previous !== undefined && previous.agent !== agent;
+  const changed = previous && (moved || previous.trigger !== trigger || previous.cron !== cron || previous.timezone !== timezone || previous.at !== at);
   let due = enabled && !changed ? previous?.due ?? null : null;
   if (at !== null) {
     // Preserve delivered occurrences. Restore the due time when discarding an undelivered job.
@@ -166,7 +164,7 @@ function save(value: unknown) {
     if (next === undefined) throw new Error('Cron schedule has no upcoming turn');
     if (enabled) due = next;
   }
-  const secret = trigger === 'webhook' && (previous?.trigger !== 'webhook' || previous.agent !== agent) ? randomBytes(32).toString('base64url') : undefined;
+  const secret = trigger === 'webhook' && (previous?.trigger !== 'webhook' || moved) ? randomBytes(32).toString('base64url') : undefined;
   const id = previous?.id ?? randomUUID();
   const db = store();
   transaction(db, () => {
@@ -174,17 +172,24 @@ function save(value: unknown) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, name = excluded.name, prompt = excluded.prompt,
         enabled = excluded.enabled, trigger = excluded.trigger, cron = excluded.cron, timezone = excluded.timezone,
-        at = excluded.at, fresh = excluded.fresh, options = excluded.options, secret = excluded.secret, due = excluded.due`)
+        at = excluded.at, fresh = excluded.fresh, options = excluded.options, secret = excluded.secret, due = excluded.due,
+        last = CASE WHEN agent = excluded.agent THEN last END,
+        error = CASE WHEN agent = excluded.agent THEN error END`)
       .run(id, agent, name, prompt, Number(enabled), trigger, cron, timezone, at, Number(fresh),
         options ? JSON.stringify(options) : null, trigger === 'webhook' ? secret ?? previous!.secret : null, due);
     if (!enabled || changed) discard(db, id);
+    if (moved) db.prepare('DELETE FROM automation_deliveries WHERE automation = ?').run(id);
   });
   return { id, secret };
 }
 
-function requiredAutomation(id: unknown, agent?: string) {
+export function hasAutomation(agent: string, id: string) {
+  return Boolean(store().prepare('SELECT 1 FROM automations WHERE agent = ? AND id = ?').get(agent, id));
+}
+
+function requiredAutomation(id: unknown, visible: AgentScope) {
   const row = typeof id === 'string' && uuid.test(id) ? automation(id) : undefined;
-  if (!row || agent !== undefined && row.agent !== agent) throw new Error('Unknown automation');
+  if (!row || !visible(row.agent)) throw new Error('Unknown automation');
   return row;
 }
 
@@ -192,20 +197,20 @@ function remove(id: string) {
   store().prepare('DELETE FROM automations WHERE id = ?').run(id);
 }
 
-export function manageAutomation(body: Record<string, unknown>): AutomationList {
+export function manageAutomation(body: Record<string, unknown>, visible: AgentScope): AutomationList {
   if (body.action === 'save') {
-    const { id, secret } = save(body.automation);
-    return secret ? { ...automationList(), id, secret } : automationList();
+    const { id, secret } = save(body.automation, visible);
+    return secret ? { ...automationList(visible), id, secret } : automationList(visible);
   }
   if (body.action !== 'delete' && body.action !== 'rotate' && body.action !== 'run') throw new Error('Invalid automation action');
-  const row = requiredAutomation(body.id);
+  const row = requiredAutomation(body.id, visible);
   const db = store();
   if (body.action === 'delete') remove(row.id);
   if (body.action === 'rotate') {
     if (row.trigger !== 'webhook') throw new Error('Only webhooks have a secret');
     const secret = randomBytes(32).toString('base64url');
     db.prepare('UPDATE automations SET secret = ? WHERE id = ?').run(secret, row.id);
-    return { ...automationList(), id: row.id, secret };
+    return { ...automationList(visible), id: row.id, secret };
   }
   if (body.action === 'run') {
     if (!row.enabled) throw new Error('Enable the automation before running it');
@@ -214,10 +219,11 @@ export function manageAutomation(body: Record<string, unknown>): AutomationList 
     const queued = row.trigger === 'once' ? transaction(db, () => enqueueOnce(db, row)) : enqueue(db, row, 'manual');
     if (!queued) throw new Error('Automation queue is full');
   }
-  return automationList();
+  return automationList(visible);
 }
 
 export function manageAgentAutomations(agent: string, request: Exclude<AdminToolRequest, { action: 'instructions' }>) {
+  const owns: AgentScope = id => id === agent;
   if (request.action === 'list') {
     const automations: AutomationSummary[] = automationRows(agent).map(({ id, name, enabled, trigger, cron, timezone, at, fresh, due, options, pending, last }) => {
       const run = options ? JSON.parse(options) as RunOptions : undefined;
@@ -231,12 +237,12 @@ export function manageAgentAutomations(agent: string, request: Exclude<AdminTool
     return { automations };
   }
   if (request.action === 'delete') {
-    const row = requiredAutomation(request.id, agent);
+    const row = requiredAutomation(request.id, owns);
     remove(row.id);
     return { message: `Deleted automation ${row.id}` };
   }
   if (request.action !== 'update' && request.action !== 'create') throw new Error('Invalid automation action');
-  const row = request.action === 'update' ? requiredAutomation(request.id, agent) : undefined;
+  const row = request.action === 'update' ? requiredAutomation(request.id, owns) : undefined;
   const fields = request.fields;
   if (!fields || typeof fields !== 'object' || Array.isArray(fields) || !Object.keys(fields).length ||
     Object.keys(fields).some(key => !['name', 'prompt', 'trigger', 'cron', 'timezone', 'at', 'enabled', 'fresh', 'options'].includes(key))) {
@@ -251,7 +257,7 @@ export function manageAgentAutomations(agent: string, request: Exclude<AdminTool
     enabled: true, ...(row && { ...row, enabled: Boolean(row.enabled), fresh: Boolean(row.fresh),
       options: row.options ? JSON.parse(row.options) : undefined }),
     ...patch, ...(at !== undefined && { at: Date.parse(at) }), agent, id: row?.id,
-  });
+  }, owns);
   const note = secret ? '. Use Settings → Automations to issue a webhook secret' : '';
   return { message: `${row ? 'Updated' : 'Created'} automation ${id}${note}` };
 }

@@ -283,8 +283,23 @@ function syncSettings() {
 
 syncSettings();
 
+function renameDevice(id: string, name: string) {
+  let typingChanged = false;
+  for (const [peer, client] of clients) {
+    if (client.device.id !== id) continue;
+    client.device.name = name;
+    if (typing.has(peer)) typingChanged = true;
+  }
+  if (typingChanged) {
+    for (const [peer, client] of clients) {
+      if (client.agent && peer.readyState === WebSocket.OPEN) showTyping(peer, client.agent, client.device);
+    }
+  }
+}
+
 function revoke(id: string, grants?: string[]) {
-  for (const entry of agents.values()) {
+  for (const [agent, entry] of agents) {
+    if (grants?.includes(agent)) continue;
     for (const [runId, turn] of entry.adminTurns) if (turn.device === id) entry.adminTurns.delete(runId);
   }
   for (const pending of requests.values()) if (pending.device === id) pending.cancel?.();
@@ -414,7 +429,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
       void notifications(req, res, device, id => agents.get(id)?.info).catch(() => res.writeHead(500).end());
       return;
     }
-    api(req, res, identify(req), revoke, syncSettings, resourceStatus, machineRequest, requestRunner).catch(error => {
+    api(req, res, identify(req), revoke, syncSettings, renameDevice, resourceStatus, machineRequest, requestRunner).catch(error => {
       console.error(error);
       if (res.headersSent) return res.end();
       if (backupApi) return fail(res, 500, 'Could not access backups');
@@ -424,7 +439,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
   }
   const path = req.url!.split('?', 1)[0];
   if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|automations|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|instructions|automations|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
@@ -598,6 +613,8 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
           } catch (error) {
             return peer.send(JSON.stringify({ type: 'error', id: request.id, message: (error as Error).message }));
           }
+          const current = lookupDevice(device.id);
+          if (!current || !allowed(current, id)) return;
           let handoff;
           if (request.recipient !== undefined) {
             const recipient = agents.get(request.recipient);
@@ -607,7 +624,7 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
             handoff = { name: recipient.info.name, step: 0 };
           }
           let adminGrant;
-          if (!thread && !handoff && lookupDevice(device.id)?.admin) {
+          if (!thread && !handoff) {
             const now = Date.now();
             for (const [runId, turn] of entry.adminTurns) if (turn.expires <= now) entry.adminTurns.delete(runId);
             const previous = entry.adminTurns.get(request.id);
@@ -620,7 +637,7 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
             adminGrant = turn.grant;
           }
           entry.submitting.add(request.id);
-          target.send(JSON.stringify({ type: 'submit', id: request.id, author: device.name, text, images, options, handoff, thread, adminGrant }));
+          target.send(JSON.stringify({ type: 'submit', id: request.id, author: current.name, text, images, options, handoff, thread, adminGrant }));
         }
       });
     });
@@ -660,9 +677,10 @@ function register(peer: WebSocket, id: string) {
     if (parsed.type === 'viewerFrame' || parsed.type === 'viewerExit') return viewerResponse(peer, parsed);
     if (parsed.type === 'adminTool') {
       const turn = entry.adminTurns.get(parsed.runId);
-      let result: AdminToolResult = { error: 'This turn does not have active admin permission' };
-      if (entry.runner === peer && agents.get(id) === entry && !managing(id) &&
-          turn && entry.activeRun === parsed.runId && turn.grant === parsed.grant && turn.expires > Date.now() && lookupDevice(turn.device)?.admin) {
+      let result: AdminToolResult = { error: 'This turn does not have active permission for this agent' };
+      const device = entry.runner === peer && agents.get(id) === entry && !managing(id) &&
+        turn && entry.activeRun === parsed.runId && turn.grant === parsed.grant && turn.expires > Date.now() && lookupDevice(turn.device);
+      if (device && allowed(device, id)) {
         try {
           if (parsed.request?.action === 'instructions') {
             updateAgentInstructions(id, parsed.request.mode, parsed.request.instructions);
@@ -670,7 +688,7 @@ function register(peer: WebSocket, id: string) {
             result = { message: 'Saved this agent’s instructions. The new instructions apply on the next turn' };
           } else if (parsed.request) result = manageAgentAutomations(id, parsed.request);
         } catch (error) {
-          result = { error: error instanceof Error && !('code' in error) ? error.message : 'Could not complete the admin request' };
+          result = { error: error instanceof Error && !('code' in error) ? error.message : 'Could not complete the tool request' };
         }
       }
       peer.send(JSON.stringify({ type: 'adminToolResult', id: parsed.id, result }));

@@ -17,9 +17,21 @@ const hookURL = (id: string) => `${location.origin}/hooks/${encodeURIComponent(i
 type AutomationAgent = AutomationList['agents'][number];
 let settingsAutomations: ReturnType<typeof mountAutomations> | undefined;
 let chatAutomation: ReturnType<typeof mountChatAutomation> | undefined;
+let memberAgents: Set<string> | undefined;
 
-export function setupAutomations() {
-  (settingsAutomations ??= mountAutomations()).load();
+export function setupAutomations(admin: boolean) {
+  (settingsAutomations ??= mountAutomations(admin)).load();
+}
+
+export function syncAutomationAccess(agents: AutomationAgent[]) {
+  memberAgents = new Set(agents.map(({ id }) => id));
+  settingsAutomations?.refreshAccess();
+}
+
+export function resetAutomations() {
+  settingsAutomations?.reset();
+  settingsAutomations = undefined;
+  memberAgents = undefined;
 }
 
 export function openAutomation(dialog: HTMLDialogElement, agent: AutomationAgent, opener: HTMLButtonElement) {
@@ -154,17 +166,24 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     return at;
   }
 
+  function setAgents(agents: AutomationAgent[], selected = agent.value) {
+    if (agent.options.length !== agents.length + 1 || agents.some(({ id, name }, index) =>
+      agent.options[index + 1].value !== id || agent.options[index + 1].text !== name)) {
+      const placeholder = new Option('Select an agent', '');
+      placeholder.hidden = placeholder.disabled = true;
+      agent.replaceChildren(placeholder, ...agents.map(({ id, name }) => new Option(name, id)));
+    }
+    agent.value = selected;
+    if (agent.selectedIndex < 0) agent.value = '';
+    refreshSelect(agent);
+  }
+
   function open(agents: AutomationAgent[], automation?: Automation, lockAgent = false) {
     editing = automation;
     const schedule = scheduleFields(automation?.cron);
     const zone = automation?.timezone ?? browserZone;
-    const chooseAgent = new Option('Select an agent', '');
-    chooseAgent.hidden = true;
-    chooseAgent.disabled = true;
-    agent.replaceChildren(chooseAgent, ...agents.map(({ id, name }) => new Option(name, id)));
-    agent.value = automation?.agent ?? (agents.length === 1 ? agents[0].id : '');
-    if (agent.selectedIndex < 0) agent.value = '';
     agent.disabled = lockAgent;
+    setAgents(agents, automation?.agent ?? (agents.length === 1 ? agents[0].id : ''));
     timezone.replaceChildren(...(zones.includes(zone) ? zones : [zone, ...zones]).map(value => new Option(value, value)));
     timezone.value = zone;
     name.value = automation?.name ?? '';
@@ -221,7 +240,21 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     }
   });
 
-  return { open, focus: () => name.focus(), saving: () => fields.disabled };
+  return {
+    open, setAgents,
+    sourceAgent: () => editing?.agent,
+    focus: () => name.focus(),
+    saving: () => fields.disabled,
+    clear() {
+      form.hidden = true;
+      form.querySelectorAll<HTMLElement>('.select-popup:popover-open').forEach(popup => popup.hidePopover());
+      form.reset();
+      setAgents([]);
+      run.replaceChildren();
+      editing = undefined;
+      setStatus(status);
+    },
+  };
 }
 
 function mountReceipt(receipt: HTMLElement, headingId: string, dismiss: () => void) {
@@ -257,8 +290,8 @@ function mountChatAutomation(dialog: HTMLDialogElement) {
   const title = 'chat-automation-title';
   const secret = 'chat-automation-secret';
   const editor = mountEditor(form, title, result => {
-    settingsAutomations?.renderList(result);
     if (!dialog.open) return;
+    settingsAutomations?.renderList(result);
     if (!result.id || !result.secret) return dialog.close();
     form.hidden = true;
     dialog.setAttribute('aria-labelledby', secret);
@@ -266,7 +299,11 @@ function mountChatAutomation(dialog: HTMLDialogElement) {
   }, () => dialog.close());
   const receipt = mountReceipt(dialog.querySelector('.automation-receipt')!, secret, () => dialog.close());
   dialog.addEventListener('cancel', event => { if (editor.saving()) event.preventDefault(); });
-  dialog.addEventListener('close', () => { if (!dialog.open) receipt.clear(); });
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    receipt.clear();
+    editor.clear();
+  });
   return (agent: AutomationAgent, opener: HTMLButtonElement) => {
     if (dialog.open || editor.saving()) return;
     receipt.clear();
@@ -310,12 +347,12 @@ function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, autom
   });
 }
 
-function mountAutomations() {
+function mountAutomations(admin: boolean) {
   const mount = document.querySelector<HTMLElement>('#automations')!;
   mount.setAttribute('aria-labelledby', 'automations-title');
   mount.innerHTML = `
     <header class="automations-header">
-      <h2 id="automations-title">Automations</h2>
+      <h2 id="automations-title" tabindex="-1">Automations</h2>
       <button type="button" data-new hidden>New automation</button>
     </header>
     <p class="save-status" data-status role="status"></p>
@@ -364,32 +401,43 @@ function mountAutomations() {
   const help = get<HTMLDetailsElement>('.automation-help');
   const template = get<HTMLTemplateElement>('template');
   let agents: AutomationAgent[] = [];
+  let automations: AutomationInfo[] = [];
+  const rows = new Map<string, { element: HTMLLIElement; key: string }>();
   let loaded = false;
-  let hasWebhooks = false;
+  let loadVersion = 0;
+  let receiptId: string | undefined;
   let opener: HTMLButtonElement;
   const editor = mountEditor(form, 'automation-editor-title', result => {
-    form.hidden = true;
-    finish(result, 'Automation saved', true);
+    const wasOpen = !form.hidden;
+    editor.clear();
+    if (wasOpen) finish(result, 'Automation saved', true);
+    else renderList(result);
   }, () => {
-    form.hidden = true;
+    editor.clear();
     updateView();
-    (opener.isConnected ? opener : newButton).focus();
+    (opener.isConnected ? opener : newButton).focus({ preventScroll: true });
   });
   const receipt = mountReceipt(get('.automation-receipt'), 'automation-secret-title', () => {
-    receipt.clear();
+    clearReceipt();
     if (form.hidden) newButton.focus();
     else editor.focus();
   });
+
+  function clearReceipt() {
+    receipt.clear();
+    receiptId = undefined;
+  }
 
   function updateView() {
     newButton.hidden = !form.hidden || !loaded || !agents.length;
     list.hidden = !form.hidden || !loaded || !list.children.length;
     empty.hidden = !form.hidden || !loaded || Boolean(list.children.length);
-    empty.textContent = agents.length ? 'No automations yet' : 'Pair an agent to create an automation';
-    help.hidden = !form.hidden || !loaded || !hasWebhooks;
+    empty.textContent = agents.length ? 'No automations yet' : admin ? 'Pair an agent to create an automation' : 'No agents available';
+    help.hidden = !form.hidden || !loaded || !automations.some(automation => automation.trigger === 'webhook');
   }
 
   function openEditor(button: HTMLButtonElement, automation?: Automation) {
+    if (editor.saving()) return;
     opener = button;
     editor.open(agents, automation);
     setStatus(status);
@@ -397,10 +445,9 @@ function mountAutomations() {
     editor.focus();
   }
 
-  function row(info: AutomationInfo) {
+  function row(info: AutomationInfo, assignedAgent: AutomationAgent | undefined) {
     const { pending, triggered, last, error, ...automation } = info;
     const { id, name, enabled, trigger } = automation;
-    const assignedAgent = agents.find(agent => agent.id === automation.agent);
     const fragment = template.content.cloneNode(true) as DocumentFragment;
     fragment.querySelector('h3')!.textContent = name;
     fragment.querySelector('.save-status')!.textContent = [
@@ -444,52 +491,110 @@ function mountAutomations() {
       });
     }
     if (assignedAgent) mountHistory(fragment.querySelector('.automation-history')!, assignedAgent, id);
-    return fragment;
+    return fragment.firstElementChild as HTMLLIElement;
+  }
+
+  function renderRows() {
+    const active = document.activeElement as HTMLElement;
+    const focused = list.contains(active) ? active : undefined;
+    const ids = new Set(automations.map(({ id }) => id));
+    for (const [id, { element }] of rows) {
+      if (ids.has(id)) continue;
+      element.remove();
+      rows.delete(id);
+    }
+    if (receiptId && !ids.has(receiptId)) clearReceipt();
+    automations.forEach((info, index) => {
+      const assigned = agents.find(({ id }) => id === info.agent);
+      const key = JSON.stringify([info, assigned]);
+      const previous = rows.get(info.id);
+      const element = previous?.key === key ? previous.element : row(info, assigned);
+      if (previous && element !== previous.element) previous.element.remove();
+      rows.set(info.id, { element, key });
+      if (list.children[index] !== element) list.insertBefore(element, list.children[index] ?? null);
+    });
+    updateView();
+    if (focused && focused !== document.activeElement) {
+      (focused.isConnected ? focused : newButton.hidden ? get('h2') : newButton).focus({ preventScroll: true });
+    }
+  }
+
+  function applyAccess() {
+    const access = memberAgents;
+    if (access) {
+      agents = agents.filter(({ id }) => access.has(id));
+      automations = automations.filter(({ agent }) => access.has(agent));
+    }
+    const source = editor.sourceAgent();
+    const revoked = source && access && !access.has(source);
+    const focused = revoked && form.contains(document.activeElement);
+    if (revoked) editor.clear();
+    else if (!form.hidden) editor.setAgents(agents);
+    renderRows();
+    if (focused) (newButton.hidden ? get('h2') : newButton).focus({ preventScroll: true });
   }
 
   function renderList(result: AutomationList) {
+    if (!list.isConnected) return;
+    ++loadVersion;
     agents = result.agents;
-    hasWebhooks = result.automations.some(automation => automation.trigger === 'webhook');
-    list.replaceChildren(...result.automations.map(row));
+    automations = result.automations;
     loaded = true;
     retry.hidden = true;
-    updateView();
+    applyAccess();
   }
 
   function finish(result: AutomationList, success: string, fromEditor = false) {
     renderList(result);
     setStatus(status, success);
-    if (mount.closest('[hidden]')) return;
-    if (result.id && result.secret) receipt.show(result.id, result.secret);
-    else if (fromEditor) newButton.focus();
+    if (!list.isConnected || mount.hidden) return;
+    if (result.id && result.secret && rows.has(result.id)) {
+      receiptId = result.id;
+      receipt.show(result.id, result.secret);
+    } else if (fromEditor) newButton.focus({ preventScroll: true });
   }
 
-  async function request(body?: AutomationRequest, success = '') {
+  async function request(body: AutomationRequest, success: string) {
     if (controls.disabled) return;
     controls.disabled = newButton.disabled = true;
     retry.hidden = true;
-    setStatus(status, body ? 'Updating automation…' : 'Loading automations…');
+    setStatus(status, 'Updating automation…');
     try {
       finish(await automationRequest(body), success);
     } catch (error) {
       setStatus(status, (error as Error).message, true);
-      if (!body) {
-        loaded = false;
-        retry.hidden = false;
-        updateView();
-      }
     } finally {
       controls.disabled = newButton.disabled = false;
     }
   }
 
+  async function load() {
+    const version = ++loadVersion;
+    if (!loaded) setStatus(status, 'Loading automations…');
+    try {
+      const result = await automationRequest();
+      if (version !== loadVersion || !list.isConnected) return;
+      renderList(result);
+      if (!controls.disabled) setStatus(status);
+    } catch (error) {
+      if (version !== loadVersion || !list.isConnected) return;
+      setStatus(status, (error as Error).message, true);
+      retry.hidden = false;
+    }
+  }
+
   newButton.addEventListener('click', () => openEditor(newButton));
-  retry.addEventListener('click', () => void request());
+  retry.addEventListener('click', () => void load());
   return {
     renderList,
-    load() {
-      receipt.clear();
-      if (form.hidden) void request();
+    refreshAccess() {
+      applyAccess();
+      if (!mount.hidden) void load();
     },
+    load() {
+      clearReceipt();
+      if (!admin || form.hidden) void load();
+    },
+    reset: () => mount.replaceChildren(),
   };
 }

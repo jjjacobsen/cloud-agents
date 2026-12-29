@@ -389,16 +389,24 @@ function instructionsText(value: unknown) {
   return value;
 }
 
+type AgentInstructions = NamedAgent & { instructions: string };
+
+export function agentInstructions(visible: (id: string) => boolean) {
+  const agents = store().prepare('SELECT id, name, instructions FROM agents ORDER BY id').all() as AgentInstructions[];
+  return { agents: agents.filter(agent => visible(agent.id)) };
+}
+
 export function updateAgentInstructions(id: string, mode: unknown, value: unknown) {
   if (mode !== 'append' && mode !== 'replace') throw new Error('Use append or replace');
   const text = instructionsText(value);
   if (mode === 'append' && !text.trim()) throw new Error('Enter instructions to append');
   const db = store();
-  const row = db.prepare('SELECT instructions FROM agents WHERE id = ?').get(id);
+  const row = db.prepare('SELECT id, name, instructions FROM agents WHERE id = ?').get(id) as AgentInstructions | undefined;
   if (!row) throw new Error('Unknown agent');
   const next = mode === 'append' && row.instructions ? `${row.instructions}\n\n${text}` : text;
   if (Buffer.byteLength(next) > 128 * 1024) throw new Error('Use no more than 128 KiB of agent instructions');
   db.prepare('UPDATE agents SET instructions = ? WHERE id = ?').run(next, id);
+  return { ...row, instructions: next };
 }
 
 export function updateSettings(body: unknown): Settings {

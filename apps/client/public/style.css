@@ -608,7 +608,7 @@ body.pairing { display: block; height: auto; }
 }
 .pair-card form, #invite-form { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
 .pair-card label { width: 100%; }
-:where(.pair-card input, #invite-options :is(input, select), .invite-link input, .settings-card :is(input, select, textarea), #agent-search, #sidebar-group-form input, #sidebar-editor input.sidebar-row-name) {
+:where(.pair-card input, #invite-options :is(input, select), .invite-link input, .device-rename input, .settings-card :is(input, select, textarea), #agent-search, #sidebar-group-form input, #sidebar-editor input.sidebar-row-name) {
   display: block;
   width: 100%;
   min-width: 0;
@@ -779,10 +779,13 @@ form.settings-card { display: grid; gap: 12px; }
 }
 #device-list p, #invite-expires, #no-invite-agents { color: var(--muted); font-size: 13px; }
 .device-summary { flex: 1 1 14rem; min-width: 0; }
-.device-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.device-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rename-device { display: grid; place-items: center; width: 38px; padding: 0; }
+.device-rename { display: grid; gap: 8px; width: min(100%, 24rem); }
+.device-rename input { margin-top: 4px; }
 .device-grants { width: 100%; }
 .device-grants fieldset { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
-#device-list .device-grants-error, .revoke:not(:disabled) { color: var(--error); }
+#device-list :is(.device-grants-error, .save-status[data-error]), .revoke:not(:disabled) { color: var(--error); }
 #invite-form { padding-top: 12px; border-top: 1px solid var(--line); }
 #invite-form h3 { font-size: 16px; }
 #invite-options { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: end; width: min(100%, 400px); }

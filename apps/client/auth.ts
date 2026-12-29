@@ -15,11 +15,11 @@ import { backupUploadActive, deleteBackup } from './backups.ts';
 import { storageError, updateBackupStorage } from './backup-storage.ts';
 import { backupScheduleStatus, canScheduleBackup, installationScheduleId, saveBackupSchedule } from './backup-schedule.ts';
 import { installationBackupStatus, queueInstallationBackup } from './installation-backups.ts';
-import { automationList, manageAutomation } from './automations.ts';
+import { automationList, hasAutomation, manageAutomation } from './automations.ts';
 import { accessIdentity, cloudflare } from './cloudflare.ts';
 import { systemStatus } from './system.ts';
 import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
-import { saveAgentLayout, settings, updateSettings } from './settings.ts';
+import { agentInstructions, saveAgentLayout, settings, updateAgentInstructions, updateSettings } from './settings.ts';
 
 const publicOrigin = cloudflare && `https://${cloudflare.hostname}`;
 
@@ -123,6 +123,11 @@ function invite(db: DatabaseSync, admin: boolean, agents: string[], email: strin
   return { code, expires };
 }
 
+function deviceName(value: unknown) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (name && name.length <= 80) return name;
+}
+
 function pair(code: string, name: string, email: string | null) {
   const db = store();
   return transaction(db, () => {
@@ -150,9 +155,12 @@ export function fail(res: ServerResponse, status: number, error: string) {
 async function readBody(req: IncomingMessage, res: ServerResponse) {
   const chunks: Buffer[] = [];
   let size = 0;
+  const path = req.url?.split('?', 1)[0];
+  const limit = path?.startsWith('/api/skills/') ? 7 * 1024 * 1024
+    : path === '/api/settings' || path === '/api/automations' || path === '/api/agent-groups' || path === '/api/instructions' ? 262_144 : 16_384;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > (req.url?.startsWith('/api/skills/') ? 7 * 1024 * 1024 : req.url === '/api/settings' || req.url === '/api/automations' || req.url === '/api/agent-groups' ? 262_144 : 16_384)) {
+    if (size > limit) {
       req.resume();
       return fail(res, 413, 'Request body too large');
     }
@@ -235,7 +243,7 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
 
 export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
-  resources: () => object,
+  rename: (id: string, name: string) => void, resources: () => object,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
     (agent: string, payload: FeedbackRequest, session: { signal: AbortSignal; device: string; progress: (stage: string) => void }): Promise<FeedbackResult>;
@@ -263,12 +271,15 @@ export async function api(
   const vm = path?.match(/^\/api\/machine\/([a-z0-9-]{1,32})$/)?.[1];
   const schedule = path === '/api/installation-backups/schedule' ? installationScheduleId : path?.match(/^\/api\/backup-schedule\/([a-z0-9-]{1,32})$/)?.[1];
   const installation = path === '/api/installation-backups';
-  const method = vm || schedule || installation || path === '/api/automations' || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
+  const automations = path === '/api/automations';
+  const instructions = path === '/api/instructions';
+  const renameDevice = path === '/api/devices/rename';
+  const method = vm || schedule || installation || automations || instructions || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
     : image || history || threads || path === '/api/resources' || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
-    : feedback || usage || mcp || skills || env || target || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
+    : feedback || usage || mcp || skills || env || target || renameDevice || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
-    res.setHeader('Allow', schedule || installation ? 'GET, POST' : method);
+    res.setHeader('Allow', schedule || installation || automations || instructions ? 'GET, POST' : method);
     return fail(res, 405, 'Method not allowed');
   }
   if (path === '/api/me') return json(res, 200, device ? profile(device) : null);
@@ -296,6 +307,63 @@ export async function api(
     res.writeHead(200, { 'Content-Type': picture.mimeType, 'X-Content-Type-Options': 'nosniff' });
     res.end(Buffer.from(picture.data, 'base64'));
     return;
+  }
+  if (device && path === '/api/devices') {
+    return json(res, 200, device.admin
+      ? store().prepare('SELECT id, name, admin, agents, last_active, email FROM devices ORDER BY last_active DESC').all().map(toDevice)
+      : [device]);
+  }
+  if (device && threads) {
+    if (!allowed(device, threads)) return fail(res, 403, 'Agent access required');
+    const automation = new URLSearchParams(req.url!.split('?')[1]).get('automation');
+    if (!automation || !/^[a-f0-9-]{36}$/.test(automation)) return fail(res, 400, 'Invalid automation');
+    if (!device.admin && !hasAutomation(threads, automation)) return fail(res, 404, 'Unknown automation');
+    const result = await requestRunner(threads, { type: 'threads', automation });
+    const current = identify(req);
+    if (!current || !allowed(current, threads)) return fail(res, 403, 'Agent access required');
+    if (!current.admin && !hasAutomation(threads, automation)) return fail(res, 404, 'Unknown automation');
+    return json(res, 'error' in result ? 503 : 200, result);
+  }
+  if (device && (instructions || automations || renameDevice)) {
+    if (method === 'GET') {
+      const visible = (id: string) => allowed(device, id);
+      return json(res, 200, instructions ? agentInstructions(visible) : automationList(visible));
+    }
+    const body = await readBody(req, res);
+    if (!body) return;
+    const current = identify(req);
+    if (!current) return fail(res, 401, 'Pair this device first');
+    const visible = (id: string) => allowed(current, id);
+    if (automations) {
+      try {
+        return json(res, 200, manageAutomation(body, visible));
+      } catch (error) {
+        return fail(res, 400, (error as Error).message);
+      }
+    }
+    const { id } = body;
+    if (typeof id !== 'string' || !id) return fail(res, 400, instructions ? 'Invalid agent ID' : 'Invalid device ID');
+    if (instructions) {
+      if (!visible(id)) return fail(res, 403, 'Agent access required');
+      if (installationBackupActive() || managing(id)) return fail(res, 409, 'VM operation in progress');
+      let result;
+      try {
+        result = updateAgentInstructions(id, 'replace', body.instructions);
+      } catch (error) {
+        if (error instanceof Error && !('code' in error)) return fail(res, 400, error.message);
+        throw error;
+      }
+      sync();
+      return json(res, 200, result);
+    }
+    if (!current.admin && id !== current.id) return fail(res, 403, 'Cannot rename another device');
+    const name = deviceName(body.name);
+    if (!name) return fail(res, 400, 'Invalid device name');
+    const row = store().prepare(`UPDATE devices SET name = ? WHERE id = ?
+      RETURNING id, name, admin, agents, last_active, email`).get(name, id);
+    if (!row) return fail(res, 404, 'Device not found');
+    rename(id, name);
+    return json(res, 200, toDevice(row));
   }
   if (path !== '/api/pair' && !device?.admin) {
     return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
@@ -332,19 +400,6 @@ export async function api(
     if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
     return json(res, 'error' in result ? 503 : 200, result);
   }
-  if (threads) {
-    const automation = new URLSearchParams(req.url!.split('?')[1]).get('automation');
-    if (!automation || !/^[a-f0-9-]{36}$/.test(automation)) return fail(res, 400, 'Invalid automation');
-    const result = await requestRunner(threads, { type: 'threads', automation });
-    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
-    return json(res, 'error' in result ? 503 : 200, result);
-  }
-  if (path === '/api/devices') {
-    return json(res, 200, store().prepare('SELECT id, name, admin, agents, last_active, email FROM devices ORDER BY last_active DESC')
-      .all().map(toDevice));
-  }
-
-  if (path === '/api/automations' && method === 'GET') return json(res, 200, automationList());
   if (path === '/api/system') return json(res, 200, systemStatus());
   if (path === '/api/backups' && method === 'GET') {
     const result = await backupStatus(machine);
@@ -369,8 +424,8 @@ export async function api(
   if (identity && identity.expires <= Date.now()) return fail(res, 403, 'Cloudflare sign-in expired');
   if (path === '/api/pair') {
     const { code } = body;
-    const name = typeof body.name === 'string' ? body.name.trim() : '';
-    if (typeof code !== 'string' || !/^[\w-]{24}$/.test(code) || !name || name.length > 80) {
+    const name = deviceName(body.name);
+    if (typeof code !== 'string' || !/^[\w-]{24}$/.test(code) || !name) {
       return fail(res, 400, 'Invalid code or device name');
     }
     const paired = pair(code, name, identity?.email ?? null);
@@ -385,13 +440,6 @@ export async function api(
   // A device can be revoked while this request reads its body.
   if (!device || !db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)) {
     return fail(res, 401, 'Pair this device first');
-  }
-  if (path === '/api/automations') {
-    try {
-      return json(res, 200, manageAutomation(body));
-    } catch (error) {
-      return fail(res, 400, (error as Error).message);
-    }
   }
   if (path === '/api/agent-groups') {
     if (installationBackupActive()) return fail(res, 409, 'Wait for the full backup to finish');
