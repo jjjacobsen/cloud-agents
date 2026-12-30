@@ -12,8 +12,8 @@ printf %s "$request" | base64 -d >/dev/null || exit 2
 mapfile -d '' -t args < <(printf %s "$request" | base64 -d)
 case "$mode:${args[0]:-}" in
   *:help|*: ) args=(help) ;;
-  read:chats|read:unread|read:history|read:search) ;;
-  send:chats|send:unread|send:history|send:search|send:send) ;;
+  read:chats|read:unread|read:history|read:search|read:image) ;;
+  send:chats|send:unread|send:history|send:search|send:image|send:send) ;;
   *) echo 'BubbleTerm operation not permitted' >&2; exit 2 ;;
 esac
 exec "$HOME/.local/bin/bubbleterm" "${args[@]}"
