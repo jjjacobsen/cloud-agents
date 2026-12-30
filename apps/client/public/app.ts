@@ -20,8 +20,9 @@ import { setupHosts, setupMachine, setupProvisioning } from './provisioning.ts';
 import { setupMcp } from './mcp.ts';
 import { setupSkills } from './skills.ts';
 import { setupEnvironment } from './environment.ts';
-import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, encodeImages, generatedImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages } from './images.ts';
-import type { DraftImage } from './images.ts';
+import { setupAttachments, clipboardImages, closeImagePreview, deleteImages, encodeImages, generatedImages, imageLimit, renderMessageImages, sameImages, saveImages, setupDraftImages, visionBytes, type DraftImage } from './images.ts';
+import { preparePhotos } from './photos.ts';
+import { attachmentLimit, visionLimit } from '../../../packages/protocol/media.ts';
 import type { Agent, AgentLayout, AutomationThread, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
 type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number; publicOrigin?: string; email?: string };
@@ -151,7 +152,7 @@ let view: View | undefined;
 let timelineMessages: TimelineMessage[] = [];
 const readingPositions = new Map<string, { id: string; offset: number }>();
 const outboxes = new Map<string, Outbox>();
-const pasting = new WeakSet<Outbox>();
+const attaching = new WeakSet<Outbox>();
 let outbox = loadOutbox();
 let sending = Promise.resolve();
 const renderDraftImages = setupDraftImages(draftImages, id => {
@@ -289,7 +290,7 @@ terminalButton.onclick = () => openTool('terminal');
 browserButton.onclick = () => openTool('browser');
 deviceButton.onclick = () => openTool('device');
 
-const attach = setupAttachments(composer, prompt, attachFiles);
+const updateAttachments = setupAttachments(composer, prompt, attachFiles);
 const runs = setupRuns(prompt, (options, recipient) => {
   outbox.options = options;
   outbox.recipient = recipient;
@@ -437,10 +438,11 @@ function updateSend() {
     send.title = stop ? 'Stop' : 'Send';
     send.setAttribute('aria-label', send.title);
   }
+  const preparing = attaching.has(outbox);
   feedbackButton.disabled = !connected || voiceBusy;
-  attach.disabled = prompt.disabled || voiceBusy || pasting.has(outbox);
+  updateAttachments(prompt.disabled || voiceBusy || preparing, preparing);
   send.disabled = !connected || !stop &&
-    ((!voice.recording && (!draft || voiceBusy)) || view?.modelRequired || pasting.has(outbox) || Boolean(imageLimit(outbox.images)));
+    ((!voice.recording && (!draft || voiceBusy)) || view?.modelRequired || preparing || Boolean(imageLimit(outbox.images)));
 }
 
 function renderFeedback() {
@@ -2362,7 +2364,7 @@ document.addEventListener('keydown', event => {
   if (canFocusPrompt(event)) prompt.focus({ preventScroll: true });
 });
 
-document.addEventListener('paste', async event => {
+document.addEventListener('paste', event => {
   if (!event.clipboardData || !selected) return;
   const files = clipboardImages(event.clipboardData);
   if (event.target !== prompt) {
@@ -2382,32 +2384,30 @@ document.addEventListener('paste', async event => {
   void attachFiles(files);
 });
 
-async function attachFiles(files: File[]) {
-  if (!selected || voiceBusy) return;
+async function attachFiles(files: File[], originals = false) {
+  if (!selected || conversation.hidden || prompt.disabled || voiceBusy || attaching.has(outbox)) return;
   const agent = selected;
   const state = outbox;
-  const error = pasting.has(state) ? 'Wait for the attachments to load' : imageLimit([...state.images, ...files]);
-  if (error) {
-    state.error = error;
-    saveOutbox();
-    renderFeedback();
-    return;
-  }
-  pasting.add(state);
-  state.error = '';
+  const isCurrentDraft = () => outboxes.get(chatKey(agent)) === state;
+  attaching.add(state);
   updateSend();
   try {
-    const images = await saveImages(files);
-    if (outboxes.get(chatKey(agent)) !== state) {
+    const remainingBytes = visionLimit - visionBytes(state.images);
+    const remainingSlots = attachmentLimit - state.images.length;
+    const prepared = originals ? files : await preparePhotos(files, remainingBytes, remainingSlots);
+    if (!isCurrentDraft()) return;
+    const images = await saveImages(prepared, state.images, originals);
+    if (!isCurrentDraft()) {
       void deleteImages(images);
       return;
     }
     state.images.push(...images);
+    state.error = '';
   } catch (error) {
-    state.error = error instanceof Error ? error.message : 'Could not save attachments';
+    state.error = error instanceof Error ? error.message : 'Could not prepare attachments';
   } finally {
-    pasting.delete(state);
-    if (outboxes.get(chatKey(agent)) === state) saveOutbox(agent, state);
+    attaching.delete(state);
+    if (isCurrentDraft()) saveOutbox(agent, state);
     if (outbox === state) updateDraftImages();
   }
 }
@@ -2430,6 +2430,7 @@ composer.addEventListener('submit', event => {
 });
 
 function submitDraft(agent: Chat, state: Outbox) {
+  if (attaching.has(state) || imageLimit(state.images)) return;
   const text = state.draft.trim();
   if (!text && !state.images.length) return;
   const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: state.options, recipient: state.recipient };

@@ -1,4 +1,24 @@
 .compose-box[data-file-drag] { outline: 2px dashed var(--muted); outline-offset: -1px; }
+.attachment-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+#more-actions[data-attaching]::before {
+  position: absolute;
+  inset: 4px;
+  border: 2px solid var(--control);
+  border-block-start-color: var(--accent);
+  border-radius: 50%;
+  content: '';
+}
+@media (prefers-reduced-motion: no-preference) {
+  #more-actions[data-attaching]::before { animation: attachment-spin .8s linear infinite; }
+}
+@keyframes attachment-spin { to { transform: rotate(1turn); } }
 
 .draft-images, .message-images { margin: 0; padding: 0; list-style: none; }
 .draft-images {

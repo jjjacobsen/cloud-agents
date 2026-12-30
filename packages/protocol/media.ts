@@ -1,4 +1,7 @@
 export type ImageModel = { provider: string; modelId: string };
+export const attachmentLimit = 20;
+export const visionLimit = 24 * 1024 * 1024;
+export const totalLimit = 48 * 1024 * 1024;
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp'] as const;
 export type ImageMimeType = (typeof imageTypes)[number];
 export type Picture = { data: string; fileName?: string } & (
@@ -6,8 +9,7 @@ export type Picture = { data: string; fileName?: string } & (
 );
 
 export function pictureError(pictures: unknown) {
-  if (!Array.isArray(pictures) || pictures.length > 6) return 'Use up to 6 attachments per message';
-  const totalLimit = 48 * 1024 * 1024;
+  if (!Array.isArray(pictures) || pictures.length > attachmentLimit) return `Use up to ${attachmentLimit} attachments per message`;
   let total = 0;
   let vision = 0;
   for (const picture of pictures) {
@@ -27,7 +29,7 @@ export function pictureError(pictures: unknown) {
     total += size;
     if (total > totalLimit) return 'Attachments must total 48 MiB or less';
     if (image) vision += size;
-    if (vision > 12 * 1024 * 1024) return 'Vision images must total 12 MiB or less';
+    if (vision > visionLimit) return `Vision images must total ${visionLimit / 1024 ** 2} MiB or less`;
   }
 }
 
