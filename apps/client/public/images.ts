@@ -1,7 +1,17 @@
 import type { View } from '../../../packages/protocol/index.ts';
 import { attachmentLimit, visionLimit, totalLimit, type ImageRef, type Picture } from '../../../packages/protocol/media.ts';
+import { mountPhotoChoice } from './photo-choice.ts';
+import type { PreparedAttachment } from './photos.ts';
 
-export type DraftImage = { id: string; size: number; mimeType?: Picture['mimeType']; fileName?: string };
+export type DraftImage = {
+  id: string;
+  size: number;
+  mimeType?: Picture['mimeType'];
+  fileName?: string;
+  original?: { id: string; size: number; fileName: string };
+  sendOriginal?: boolean;
+  originalOnly?: true;
+};
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp'] as const;
 const fileType = 'application/octet-stream';
@@ -55,7 +65,7 @@ export function clipboardImages(clipboard: DataTransfer) {
   });
 }
 
-export function setupAttachments(composer: HTMLFormElement, prompt: HTMLTextAreaElement, attach: (files: File[], originals?: boolean) => void) {
+export function setupAttachments(composer: HTMLFormElement, prompt: HTMLTextAreaElement, attach: (files: File[]) => void) {
   const box = prompt.parentElement!;
   const more = box.querySelector<HTMLButtonElement>('#more-actions')!;
   const actions = box.querySelector('#chat-actions')!;
@@ -64,32 +74,26 @@ export function setupAttachments(composer: HTMLFormElement, prompt: HTMLTextArea
   status.setAttribute('role', 'status');
   box.append(status);
 
-  function picker(label: string, originals: boolean, path: string) {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.multiple = true;
-    input.hidden = true;
-    composer.append(input);
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.disabled = prompt.disabled;
-    button.innerHTML = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
-    button.append(label);
-    button.addEventListener('pointerdown', event => {
-      if (document.activeElement === prompt) event.preventDefault();
-    });
-    button.addEventListener('click', () => input.click());
-    input.addEventListener('change', () => {
-      const files = Array.from(input.files!);
-      input.value = '';
-      if (!button.disabled && files.length) attach(files, originals);
-    });
-    return button;
-  }
-
-  const button = picker('Attach files', false, 'M7.5 11.5 12 7a2.1 2.1 0 0 1 3 3l-6 6a3.5 3.5 0 0 1-5-5l7-7');
-  const originals = picker('Attach originals', true, 'M5 2h7l4 4v12H5zM12 2v4h4');
-  actions.prepend(button, originals);
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.multiple = true;
+  input.hidden = true;
+  composer.append(input);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.disabled = prompt.disabled;
+  button.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 11.5 12 7a2.1 2.1 0 0 1 3 3l-6 6a3.5 3.5 0 0 1-5-5l7-7"/></svg>';
+  button.append('Attach files');
+  button.addEventListener('pointerdown', event => {
+    if (document.activeElement === prompt) event.preventDefault();
+  });
+  button.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    const files = Array.from(input.files!);
+    input.value = '';
+    if (!button.disabled && files.length) attach(files);
+  });
+  actions.prepend(button);
 
   let depth = 0;
   const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files');
@@ -117,7 +121,7 @@ export function setupAttachments(composer: HTMLFormElement, prompt: HTMLTextArea
     if (files.length) attach(files);
   });
   return (disabled: boolean, busy: boolean) => {
-    button.disabled = originals.disabled = disabled;
+    button.disabled = disabled;
     if (disabled) box.removeAttribute('data-file-drag');
     if (more.hasAttribute('data-attaching') === busy) return;
     more.toggleAttribute('data-attaching', busy);
@@ -131,27 +135,61 @@ export function visionBytes(images: DraftImage[]) {
   return images.reduce((total, image) => total + (image.mimeType === fileType ? 0 : image.size), 0);
 }
 
+function includedOriginal(image: DraftImage) {
+  return image.mimeType !== fileType && image.sendOriginal ? image.original : undefined;
+}
+
 export function imageLimit(images: DraftImage[]) {
   if (images.length > attachmentLimit) return `Use up to ${attachmentLimit} attachments per message`;
-  if (images.reduce((total, image) => total + image.size, 0) > totalLimit) {
-    return `Attachments must total ${totalLimit / 1024 ** 2} MiB or less`;
+  const originals = images.reduce((total, image) => total + (includedOriginal(image)?.size ?? 0), 0);
+  if (originals + images.reduce((total, image) => total + image.size, 0) > totalLimit) {
+    return `Attachments must total ${totalLimit / 1024 ** 2} MiB or less` +
+      (originals ? '. Turn off an Original option or remove an attachment.' : '');
   }
   if (visionBytes(images) > visionLimit) return `Vision images must total ${visionLimit / 1024 ** 2} MiB or less`;
   return '';
 }
 
-export async function saveImages(files: File[], existing: DraftImage[], originals: boolean) {
-  const images = files.map(file => ({ id: crypto.randomUUID(), size: file.size, mimeType: originals ? fileType : pictureType(file), fileName: file.name }));
+export async function saveImages(attachments: PreparedAttachment[], existing: DraftImage[]) {
+  const images: DraftImage[] = attachments.map(({ file, original, originalOnly }) => ({
+    id: crypto.randomUUID(),
+    size: file.size,
+    mimeType: originalOnly ? fileType : pictureType(file),
+    fileName: file.name,
+    ...(originalOnly && { originalOnly }),
+    ...(original && { original: { id: crypto.randomUUID(), size: original.size, fileName: original.name } }),
+  }));
   const error = imageLimit([...existing, ...images]);
   if (error) throw new Error(error);
   await changeImages(store => {
-    files.forEach((file, i) => store.add(originals ? file.slice(0, file.size, fileType) : file, images[i].id));
+    attachments.forEach(({ file, original }, i) => {
+      const image = images[i];
+      store.add(file, image.id);
+      if (original) store.add(original, image.original!.id);
+    });
   });
   return images;
 }
 
 export function deleteImages(images: DraftImage[]) {
-  if (images.length) return changeImages(store => { for (const image of images) store.delete(image.id); });
+  if (images.length) return changeImages(store => {
+    for (const image of images) {
+      store.delete(image.id);
+      if (image.original) store.delete(image.original.id);
+    }
+  });
+}
+
+function encodeBlob(blob: Blob, mimeType: string) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = reader.result as string;
+      resolve(url.slice(url.indexOf(',') + 1));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob.slice(0, blob.size, mimeType));
+  });
 }
 
 export async function encodeImages(images: DraftImage[]): Promise<Picture[]> {
@@ -159,23 +197,21 @@ export async function encodeImages(images: DraftImage[]): Promise<Picture[]> {
   for (const image of images) {
     const blob = await readImage(image.id);
     const { mimeType = pictureType(blob), fileName } = image;
-    const data = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const url = reader.result as string;
-        resolve(url.slice(url.indexOf(',') + 1));
-      };
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(blob.slice(0, blob.size, mimeType));
-    });
-    pictures.push({ mimeType, fileName, data });
+    const data = await encodeBlob(blob, mimeType);
+    const original = includedOriginal(image);
+    if (mimeType !== fileType && original) {
+      pictures.push({
+        mimeType, fileName, data,
+        original: { fileName: original.fileName, data: await encodeBlob(await readImage(original.id), fileType) },
+      });
+    } else pictures.push({ mimeType, fileName, data });
   }
   return pictures;
 }
 
-export function setupDraftImages(list: HTMLElement, remove: (id: string) => void) {
+export function setupDraftImages(list: HTMLElement, remove: (id: string) => void, chooseOriginal: (id: string, checked: boolean) => void) {
   list.setAttribute('aria-label', 'Attachments');
-  const items = new Map<string, { element: HTMLLIElement; url?: string }>();
+  const items = new Map<string, { element: HTMLLIElement; url?: string; updateChoice?: (image: DraftImage) => void }>();
   return (images: DraftImage[]) => {
     const ids = new Set(images.map(({ id }) => id));
     for (const [id, item] of items) {
@@ -185,7 +221,8 @@ export function setupDraftImages(list: HTMLElement, remove: (id: string) => void
       items.delete(id);
     }
     list.hidden = !images.length;
-    images.forEach(({ id, fileName, mimeType }, index) => {
+    images.forEach((image, index) => {
+      const { id, fileName, mimeType } = image;
       let item = items.get(id);
       if (!item) {
         item = { element: document.createElement('li') };
@@ -201,7 +238,7 @@ export function setupDraftImages(list: HTMLElement, remove: (id: string) => void
           }).catch(() => { preview.alt = 'Image unavailable'; });
         } else {
           preview.className = 'draft-file-name';
-          preview.textContent = preview.title = name;
+          preview.textContent = preview.title = image.originalOnly ? `Original: ${name}` : name;
         }
         const button = document.createElement('button');
         button.type = 'button';
@@ -212,7 +249,11 @@ export function setupDraftImages(list: HTMLElement, remove: (id: string) => void
         });
         button.addEventListener('click', () => remove(id));
         item.element.append(preview, button);
+        if (image.original) {
+          item.updateChoice = mountPhotoChoice(item.element, checked => chooseOriginal(id, checked));
+        }
       }
+      item.updateChoice?.(image);
       const current = list.children[index];
       if (current !== item.element) list.insertBefore(item.element, current ?? null);
     });

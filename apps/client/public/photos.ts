@@ -3,6 +3,8 @@ import { attachmentLimit, visionLimit } from '../../../packages/protocol/media.t
 const maxEdge = 2048;
 const photoBytes = Math.floor(visionLimit / attachmentLimit);
 
+export type PreparedAttachment = { file: File; original?: File; originalOnly?: true };
+
 function photoType(file: File) {
   if (/^image\/hei[cf](?:-sequence)?$/.test(file.type)) return file.type;
   const heif = /\.(heic|heif)$/i.exec(file.name);
@@ -66,7 +68,7 @@ async function encodePhoto(image: HTMLImageElement, jpeg: boolean, limit: number
         if (blob.size <= limit) return blob;
         size = blob.size;
       }
-      if (edge === 1) throw new Error('The photo does not fit in the remaining attachment space');
+      if (edge === 1) throw new Error('The photo does not fit in the remaining vision image space. Remove another photo and try again.');
       edge = Math.max(1, Math.floor(edge * Math.min(0.8, 0.9 * Math.sqrt(limit / size))));
     }
   } finally {
@@ -74,28 +76,28 @@ async function encodePhoto(image: HTMLImageElement, jpeg: boolean, limit: number
   }
 }
 
-async function preparePhoto(file: File, type: string, limit: number) {
+async function preparePhoto(file: File, type: string, limit: number): Promise<PreparedAttachment> {
   const heif = type.startsWith('image/hei');
-  const named = (blob: Blob) => new File([blob], `${stem(file.name)}.${blob.type === 'image/jpeg' ? 'jpg' : 'png'}`, {
-    type: blob.type,
-    lastModified: file.lastModified,
+  const decoded = await decodePhoto(type === file.type ? file : file.slice(0, file.size, type)).catch(() => {
+    if (!heif) throw new Error('The browser could not open this image');
   });
-  const { image, url } = await decodePhoto(type === file.type ? file : file.slice(0, file.size, type)).catch(() => {
-    if (heif) throw new Error('This browser could not open the HEIC photo. Export a JPEG or use Attach originals to send the file.');
-    throw new Error('The browser could not open this image');
-  });
+  if (!decoded) return { file, originalOnly: true };
+  const { image, url } = decoded;
   try {
+    if (limit <= 0) throw new Error('Vision images must total 24 MiB or less. Remove another photo and try again.');
     if (!heif && file.size <= limit && Math.max(image.naturalWidth, image.naturalHeight) <= maxEdge) {
-      return type === file.type ? file : new File([file], file.name, { type, lastModified: file.lastModified });
+      return { file: type === file.type ? file : new File([file], file.name, { type, lastModified: file.lastModified }) };
     }
-    return named(await encodePhoto(image, heif || type === 'image/jpeg', limit));
+    const blob = await encodePhoto(image, heif || type === 'image/jpeg', limit);
+    const name = `${stem(file.name)}.${blob.type === 'image/jpeg' ? 'jpg' : 'png'}`;
+    return { file: new File([blob], name, { type: blob.type, lastModified: file.lastModified }), original: file };
   } finally {
     image.removeAttribute('src');
     URL.revokeObjectURL(url);
   }
 }
 
-export async function preparePhotos(files: File[], remainingBytes: number, remainingSlots: number): Promise<File[]> {
+export async function preparePhotos(files: File[], remainingBytes: number, remainingSlots: number): Promise<PreparedAttachment[]> {
   const batch = files.map(file => ({ file, type: photoType(file) }));
   const stills = new Set(batch.filter(({ type }) => type).map(({ file }) => stem(file.name).toLowerCase()));
   const selected = batch.filter(({ file }) => !/\.mov$/i.test(file.name) || !stills.has(stem(file.name).toLowerCase()));
@@ -103,13 +105,12 @@ export async function preparePhotos(files: File[], remainingBytes: number, remai
   // Reserve space for later additions, including when photos arrive one at a time.
   const count = selected.filter(entry => entry.type).length;
   const limit = Math.min(photoBytes, Math.floor(remainingBytes / Math.max(1, count)));
-  const prepared: File[] = [];
+  const prepared: PreparedAttachment[] = [];
   for (const { file, type } of selected) {
     if (!type) {
-      prepared.push(file);
+      prepared.push({ file });
       continue;
     }
-    if (limit <= 0) throw new Error('Photos do not fit in the remaining image space (24 MiB per message)');
     try {
       prepared.push(await preparePhoto(file, type, limit));
     } catch (error) {

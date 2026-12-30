@@ -34,7 +34,7 @@
 .draft-images li {
   position: relative;
   flex: none;
-  width: clamp(60px, min(14vw, 20dvh), 120px);
+  width: clamp(84px, min(14vw, 20dvh), 120px);
   aspect-ratio: 1;
 }
 .draft-images img, .message-images img {
@@ -60,7 +60,7 @@
   color: var(--muted);
   font-size: 12px;
 }
-.draft-images button {
+.draft-images button:not(.draft-photo-choice) {
   position: absolute;
   inset: 4px 4px auto auto;
   justify-content: center;
@@ -73,10 +73,34 @@
   color: var(--text);
   font-size: 19px;
 }
-.draft-images button:is(:hover, :focus-visible):not(:disabled) { background: var(--hover); }
+.draft-images button:not(.draft-photo-choice):is(:hover, :focus-visible):not(:disabled) { background: var(--hover); }
 @media (pointer: coarse) {
-  .draft-images button { width: 34px; min-height: 34px; }
+  .draft-images button::after { content: ''; position: absolute; inset: -4px; }
 }
+.draft-images .draft-photo-choice {
+  position: absolute;
+  inset: auto 4px 4px;
+  justify-content: center;
+  gap: 4px;
+  width: 74px;
+  min-height: 24px;
+  margin-inline: auto;
+  padding: 0;
+  border: 1px solid var(--control);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+}
+.draft-photo-choice svg { flex: none; width: 11px; }
+.draft-photo-choice:not([aria-pressed="true"]) path { visibility: hidden; }
+.draft-images .draft-photo-choice:hover { background: var(--hover); }
+.draft-images .draft-photo-choice[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+.draft-images .draft-photo-choice:focus-visible { outline: 1px solid var(--text); outline-offset: -3px; }
 .message-images { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 7px; }
 .message-images li { width: min(138px, 100%); }
 .message-images button { display: block; width: 100%; aspect-ratio: 1; }

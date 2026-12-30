@@ -433,9 +433,10 @@ function connect() {
       return;
     }
     const { type, id, author, text, images, options, handoff } = message;
-    if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string' || (!text.trim() && !images?.length)) return;
+    if (type !== 'submit' || typeof id !== 'string' || typeof author !== 'string' || typeof text !== 'string') return;
     const invalid = images !== undefined && pictureError(images);
     if (invalid) return send(connection, { type: 'error', id, message: invalid });
+    if (!text.trim() && !images?.length) return;
     reviewing?.controller.abort();
     if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select available models in agent settings first' });
     if (localChange) return send(connection, { type: 'error', id, message: 'Wait for the local endpoint change to finish' });

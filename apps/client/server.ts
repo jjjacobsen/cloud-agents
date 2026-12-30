@@ -65,6 +65,7 @@ const files = new Map([
   ['/environment.ts', ['text/javascript', stripTypeScriptTypes(asset('environment.ts'))]],
   ['/images.css', ['text/css', asset('images.css')]],
   ['/packages/protocol/media.ts', ['text/javascript', stripTypeScriptTypes(readFileSync(new URL('../../packages/protocol/media.ts', import.meta.url), 'utf8'))]],
+  ['/photo-choice.ts', ['text/javascript', stripTypeScriptTypes(asset('photo-choice.ts'))]],
   ['/photos.ts', ['text/javascript', stripTypeScriptTypes(asset('photos.ts'))]],
   ['/images.ts', ['text/javascript', stripTypeScriptTypes(asset('images.ts'))]],
   ['/resources.css', ['text/css', asset('resources.css')]],

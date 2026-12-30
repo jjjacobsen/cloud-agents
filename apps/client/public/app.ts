@@ -164,6 +164,11 @@ const renderDraftImages = setupDraftImages(draftImages, id => {
   void deleteImages(removed);
   updateDraftImages();
   if (focused) prompt.focus({ preventScroll: true });
+}, (id, checked) => {
+  outbox.images.find(image => image.id === id)!.sendOriginal = checked;
+  outbox.error = '';
+  saveOutbox();
+  updateDraftImages();
 });
 let voiceBusy = false;
 const voice = setupVoice(prompt, send, {
@@ -2384,7 +2389,7 @@ document.addEventListener('paste', event => {
   void attachFiles(files);
 });
 
-async function attachFiles(files: File[], originals = false) {
+async function attachFiles(files: File[]) {
   if (!selected || conversation.hidden || prompt.disabled || voiceBusy || attaching.has(outbox)) return;
   const agent = selected;
   const state = outbox;
@@ -2394,9 +2399,9 @@ async function attachFiles(files: File[], originals = false) {
   try {
     const remainingBytes = visionLimit - visionBytes(state.images);
     const remainingSlots = attachmentLimit - state.images.length;
-    const prepared = originals ? files : await preparePhotos(files, remainingBytes, remainingSlots);
+    const prepared = await preparePhotos(files, remainingBytes, remainingSlots);
     if (!isCurrentDraft()) return;
-    const images = await saveImages(prepared, state.images, originals);
+    const images = await saveImages(prepared, state.images);
     if (!isCurrentDraft()) {
       void deleteImages(images);
       return;

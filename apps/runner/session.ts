@@ -37,7 +37,7 @@ import { guideFeedback } from './feedback.ts';
 import { localProviderId, type FeedbackRequest, type AuthorizationRequest, type Handoff, type HistoryPage, type RunnerConfig, type ThreadSpec, type View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
-import { saveAttachments } from './attachments.ts';
+import { attachmentNames, saveAttachments } from './attachments.ts';
 import { makeClassifier } from './classifier.ts';
 import type { HandoffSend } from './handoffs.ts';
 import type { AdminSend } from './admin-tools.ts';
@@ -186,7 +186,7 @@ function rowMessage({ entry, text, tools }: ChatRow, calls: BashCalls): Message 
   const entryId = entry.id;
   const message = entry.model![0];
   if (message.role === 'user' && Prompt.is(entry)) {
-    return { id: `user:${entryId}`, entryId, role: 'user', text: contentText(message.content), author: entry.data.author, images: entry.data.images };
+    return { id: `user:${entryId}`, entryId, role: 'user', text: attachmentNames(contentText(message.content)), author: entry.data.author, images: entry.data.images };
   }
   if (message.role === 'assistant') return { id: `assistant:${entry.byTaskId}`, entryId, role: 'assistant', text: text! };
   if (message.role !== 'toolResult') throw new Error('Invalid chat row');
@@ -229,7 +229,7 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
   const queue = inbox.items.flatMap(item => {
     if (item.mode === 'write' || item.entry?.kind !== Prompt.kind) return [];
     const { author } = item.entry.data as { author: string };
-    return [`${author}: ${contentText(item.content)}`];
+    return [`${author}: ${attachmentNames(contentText(item.content))}`];
   });
   const status = live.runFailure || live.compactionFailure ? 'error'
     : live.run || live.compactions?.length ? 'running'
@@ -437,7 +437,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       const view: View = {
         ...current,
         queue: [...current.queue, ...runs.queue.map(({ text, target }) =>
-          target?.thread === thread ? text : target?.name ?? 'Main chat')],
+          target?.thread === thread ? attachmentNames(text) : target?.name ?? 'Main chat')],
         queueIds: [...current.queue.map(() => null), ...runs.queue.map(({ id }) => id)],
         run: runs.currentFor(thread),
         finishedRunId: runs.finishedRunId,
@@ -664,7 +664,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
           }
           const images = visual.map((picture, index) => savePicture(picture,
             `paste-${index + 1}.${picture.mimeType.slice(6)}`));
-          const input = files.length ? [text, await saveAttachments(id, files)].filter(Boolean).join('\n\n') : text;
+          const input = guest && pictures.length ? [text, await saveAttachments(id, pictures)].filter(Boolean).join('\n\n') : text;
           const content = visual.length ? [
             ...(input ? [{ type: 'text' as const, text: input }] : []),
             ...visual.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
