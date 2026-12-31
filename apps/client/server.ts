@@ -23,7 +23,7 @@ import type { ResourceMachine, Resources, WebAppRequest, WebAppResult, FeedbackR
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
-import { notifications, notify } from './notifications.ts';
+import { notifications, notify, type Dismissal } from './notifications.ts';
 import { authorizeHandoff, enqueueHandoff, handoffAccepted, hasPendingHandoff, startHandoffs } from './handoffs.ts';
 import { allowed, api, fail, identify, lookupDevice, removeAgentAccess, type Device, type FeedbackSession } from './auth.ts';
 
@@ -258,8 +258,16 @@ function sendDirectory(peer: WebSocket, device: Device, completed?: Completion, 
     });
   }
   const agent = completed && entries.find(entry => entry.id === completed.agent);
-  const alert = agent && { completed: agent.name, slug: agent.slug, message: completed.message, thread: completed.thread };
+  const alert = agent && { completed: agent.name, agent: agent.id, at: Date.now(), slug: agent.slug, message: completed.message, thread: completed.thread };
   peer.send(JSON.stringify({ type: 'agents', ...alert, agents: entries.sort((a, b) => a.id.localeCompare(b.id)), layout }));
+}
+
+function publishDismissal(device: string, dismissal: Dismissal) {
+  for (const [peer, client] of clients) {
+    if (!client.agent && client.device.id === device && peer.readyState === WebSocket.OPEN) {
+      peer.send(JSON.stringify({ type: 'dismiss', dismissal }));
+    }
+  }
 }
 
 function publishAgents(completed?: Completion) {
@@ -471,7 +479,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     if (req.url.split('?', 1)[0] === '/api/notifications') {
       const device = identify(req);
       if (!device) return res.writeHead(401).end();
-      void notifications(req, res, device, id => agents.get(id)?.info).catch(() => res.writeHead(500).end());
+      void notifications(req, res, device, id => agents.get(id)?.info, lookupDevice, publishDismissal).catch(() => res.writeHead(500).end());
       return;
     }
     api(req, res, identify(req), revoke, syncSettings, renameDevice, resourceStatus, machineRequest, requestRunner).catch(error => {

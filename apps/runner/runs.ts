@@ -261,7 +261,6 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
     const { alert } = settled;
     settled = undefined;
     if (!alert || active.notification === 'off' || (active.notification === 'agent' && !active.notice)) return;
-    if (active.notification === undefined) return () => alert();
     return () => alert(active.notice?.message, active.target?.thread);
   }
 

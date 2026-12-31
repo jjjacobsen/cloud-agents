@@ -1,5 +1,5 @@
 import { changedModelChoices, enhanceSelect, modelFields, refreshSelect, saveModelChoices } from './controls.ts';
-import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
+import { closeAlerts, completionAlert, dismissChat, initNotifications, setupNotifications, showDismissalLinks, type Dismissal } from './notifications.ts';
 import { openChatTerminal, syncChatTerminals } from './terminal.ts';
 import { setupUsage } from './usage.ts';
 import { setupResources } from './resources.ts';
@@ -1251,9 +1251,19 @@ function renderSidebar() {
   agentSidebar.render(currentDevice, entries, agentLayout, selected?.id, listState);
 }
 
+let viewedChat: string | undefined;
 function markFinishedRead() {
-  if (!currentDevice || !selected?.finishedRunId || conversation.hidden || document.visibilityState !== 'visible' ||
-      !document.hasFocus() || live?.readyState !== WebSocket.OPEN) return;
+  if (!currentDevice || !selected || !view || conversation.hidden || document.visibilityState !== 'visible' ||
+      !document.hasFocus() || live?.readyState !== WebSocket.OPEN) {
+    viewedChat = undefined;
+    return;
+  }
+  const keyForAlerts = chatKey(selected);
+  if (keyForAlerts !== viewedChat) {
+    viewedChat = keyForAlerts;
+    dismissChat(currentDevice.id, selected.id, selected.thread);
+  }
+  if (!selected.finishedRunId) return;
   const { id, finishedRunId } = selected;
   const key = readRunPrefix() + id;
   // The directory and conversation use separate sockets. Wait until the receipt is rendered.
@@ -1353,7 +1363,14 @@ function syncRoute() {
   else if (settingsSection === 'system') setupSystem();
   else if (settingsSection === 'usage') setupUsage();
   else if (settingsSection === 'hosts') setupHosts();
-  else if (settingsSection === 'notifications') setupNotifications();
+  else if (settingsSection === 'notifications') {
+    setupNotifications();
+    const device = currentDevice!;
+    showDismissalLinks([], device.id);
+    if (device.admin) void api<Device[]>('/api/devices').then(devices => {
+      if (device === currentDevice && settingsSection === 'notifications') showDismissalLinks(devices, device.id);
+    }).catch(() => console.warn('Could not load devices for notification sync'));
+  }
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
   else if (settingsSection === 'devices') void loadDevices(currentDevice!);
   else if (settingsSection === 'instructions') void loadInstructions(currentDevice!);
@@ -1461,8 +1478,10 @@ function startSession(profile: Device) {
   for (const link of settingsNav.querySelectorAll('a')) link.hidden = !sectionAllowed(link.pathname.split('/').at(-1)!, profile);
   syncRoute();
   stopDirectory = connect('/agents', data => {
-    const message: { type: 'agents'; agents: Agent[]; completed?: string; message?: string; thread?: string; slug?: string; layout?: AgentLayout } = JSON.parse(data);
-    if (message.completed) void completionAlert(message.completed, message.message, message.thread, message.slug);
+    const message: { type: 'agents'; agents: Agent[]; layout?: AgentLayout; completed?: string; agent: string; at: number; message?: string; thread?: string; slug?: string }
+      | { type: 'dismiss'; dismissal: Dismissal } = JSON.parse(data);
+    if (message.type === 'dismiss') return closeAlerts(profile.id, [message.dismissal]);
+    if (message.completed) void completionAlert(message.completed, message.agent, message.at, message.message, message.thread, message.slug);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
     const wasLoading = Boolean(listState);
@@ -2364,9 +2383,12 @@ setupCopy(copyInviteCode, () => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopTyping();
-  else markFinishedRead();
+  if (document.hidden) {
+    viewedChat = undefined;
+    stopTyping();
+  } else markFinishedRead();
 });
+window.addEventListener('blur', () => { viewedChat = undefined; });
 window.addEventListener('focus', markFinishedRead);
 window.addEventListener('storage', event => {
   if (currentDevice && event.storageArea === localStorage && (event.key === null || event.key.startsWith(readRunPrefix()))) renderSidebar();
