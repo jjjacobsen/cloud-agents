@@ -345,11 +345,12 @@ export async function manageGitHub(request: GitHubRequest): Promise<void> {
       if (app) throw new GitHubError('Disconnect the current GitHub App before registering another');
       if (request.preset !== 'git' && request.preset !== 'development') throw new GitHubError('Invalid GitHub permission preset');
       if (typeof request.code !== 'string' || !/^[a-zA-Z0-9_-]{1,256}$/.test(request.code)) throw new GitHubError('Invalid GitHub code');
-      const result = await json<{ id: number; slug: string; pem: string; public: boolean }>(
+      const result = await json<{ id: number; slug: string; pem: string; public?: boolean }>(
         await api(`/app-manifests/${encodeURIComponent(request.code)}/conversions`, 'POST'),
         'Could not register the GitHub App. Start registration again',
       );
-      if (result.public !== false || !numericId(result.id) || typeof result.slug !== 'string'
+      // The manifest requests a private App. GitHub can omit visibility in the conversion response.
+      if (result.public === true || !numericId(result.id) || typeof result.slug !== 'string'
         || !/^[a-z0-9][a-z0-9-]*$/i.test(result.slug) || createPrivateKey(result.pem).asymmetricKeyType !== 'rsa') {
         throw new GitHubError('GitHub did not return a valid private app');
       }
