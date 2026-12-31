@@ -369,18 +369,24 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
 .markdown hr { border: 0; border-top: 1px solid var(--line); }
 
 footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-#conversation > footer { position: relative; }
 .chat-overlays {
   position: absolute;
   z-index: 1;
-  inset: auto var(--column-gutter) calc(100% + 4px);
+  inset: -1px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
+  grid-template: 0 / minmax(0, 1fr); /* Stack overlays above the prompt without using its height. */
   pointer-events: none;
 }
+.chat-overlay-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-self: end;
+  gap: 4px;
+  margin-block-end: 4px;
+}
 .chat-overlay-actions { display: flex; align-items: end; gap: 8px; }
-.chat-overlay-actions:not(:has(> button:not([hidden]))) { display: none; }
+.chat-overlay-actions:not(:has(> button:not([hidden]))),
+.chat-overlays:has(.queue[open]) :is(#scroll-to-bottom, .chat-overlay-actions:has(#restore-terminal[hidden])) { display: none; }
 .chat-overlay-actions > button, .queue { pointer-events: auto; }
 #scroll-to-bottom {
   flex: none;
@@ -425,11 +431,18 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   content: "";
   transform: translateY(1px) rotate(-135deg);
 }
+.queue:not([open]) {
+  position: absolute;
+  inset-inline-end: calc(100% + 2px);
+  inset-block-end: 5px;
+}
+.queue:not([open]) > summary { justify-content: center; gap: 2px; width: 32px; min-height: 32px; padding: 0; }
+.queue:not([open]) > summary::after { margin-inline: 0; }
+.queue:not([open]) .queue-title { display: none; }
 .queue[open] { border-start-start-radius: 0; border-start-end-radius: 0; }
 .queue[open] > summary::after { transform: translateY(-1px) rotate(45deg); }
 .queue strong { flex: none; }
 #queue-count { color: var(--accent); }
-#queue-preview { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .queue ol {
   position: absolute;
   inset-inline: -1px;
@@ -826,6 +839,11 @@ form.settings-card { display: grid; gap: 12px; }
 .invite-link { display: flex; gap: 6px; }
 #invite-qr { width: min(160px, 100%); height: auto; image-rendering: pixelated; }
 
+@media (width < 900px) {
+  .compose-box:has(.queue:not([hidden])) { margin-inline-start: calc(48px - var(--column-gutter)); }
+  .queue:not([open]) { inset-block-end: 2px; inset-inline-end: calc(100% + 4px); }
+  .queue:not([open]) > summary { width: 38px; min-height: 38px; }
+}
 @media (max-width: 620px) {
   body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   #home, #conversation { grid-area: 2 / 1; }

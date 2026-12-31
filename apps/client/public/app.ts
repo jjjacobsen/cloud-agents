@@ -120,7 +120,6 @@ const activityTemplate = document.querySelector<HTMLTemplateElement>('#activity-
 const queue = document.querySelector<HTMLDetailsElement>('#queue')!;
 const queueSummary = queue.querySelector('summary')!;
 const queueCount = document.querySelector('#queue-count')!;
-const queuePreview = document.querySelector('#queue-preview')!;
 const queuedPrompts = document.querySelector('#queued-prompts')!;
 const typing = document.querySelector('#typing')!;
 const compacting = document.querySelector<HTMLElement>('#compacting')!;
@@ -913,9 +912,10 @@ function renderQueue(next: View) {
     if (queuedPrompts.children[index] !== item) queuedPrompts.insertBefore(item, queuedPrompts.children[index] ?? null);
   });
   const count = String(rows.length);
-  const preview = rows[0]?.querySelector('span')!.textContent ?? '';
-  if (queueCount.textContent !== count) queueCount.textContent = count;
-  if (queuePreview.textContent !== preview) queuePreview.textContent = preview;
+  if (queueCount.textContent !== count) {
+    queueCount.textContent = count;
+    queueSummary.setAttribute('aria-label', `${count} queued ${rows.length === 1 ? 'prompt' : 'prompts'}`);
+  }
   queue.hidden = !rows.length;
   if (queue.hidden) queue.open = false;
   if (focused && (queue.hidden || document.activeElement !== focused)) {
