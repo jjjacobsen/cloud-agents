@@ -37,6 +37,7 @@ export function setupGitHub(
   section: HTMLElement,
   request: (body: GitHubRequest) => Promise<void>,
   agentId: string,
+  agentName: () => string,
 ) {
   section.innerHTML = `
     <h3>GitHub App</h3>
@@ -200,7 +201,8 @@ export function setupGitHub(
       const admin = selected === 'development' && administration.checked;
       form.action = `${github}${path}/settings/apps/new?state=${state}`;
       manifest.value = JSON.stringify({
-        name: `Cloud Agents ${state.slice(0, 8)}`,
+        // GitHub limits App names to 34 characters. Keep the random suffix intact.
+        name: `Cloud Agents - ${Array.from(agentName()).slice(0, 10).join('').trimEnd()} ${state.slice(0, 8)}`,
         url: 'https://github.com/jjjacobsen/cloud-agents',
         redirect_url: redirect.href,
         public: false,

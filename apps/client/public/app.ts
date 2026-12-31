@@ -1736,7 +1736,7 @@ function setupWorkspace(editor: HTMLElement, agentId: string) {
   const github = setupGitHub(editor.querySelector<HTMLElement>('.github-settings')!, async body => {
     update(await send(body), body);
     githubUpdates.postMessage(agentId);
-  }, agentId);
+  }, agentId, () => settings!.agents.find(agent => agent.id === agentId)!.name);
 
   function setStatus(message: string, error = false) {
     status.toggleAttribute('data-error', error);
