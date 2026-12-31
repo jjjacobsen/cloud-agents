@@ -209,11 +209,10 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
   padding-block: 5px;
   border-bottom: 1px solid var(--line);
 }
-#thread-back { flex: none; padding-block: 10px; font-size: 13px; font-weight: 650; }
-#thread-header > div { min-width: 0; }
-#thread-header h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+#thread-back { flex: none; padding-block: 10px; font-size: 13px; font-weight: 650; white-space: nowrap; }
+#thread-header h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
 #thread-header time, .thread-card time, .thread-status { color: var(--muted); font-size: 12px; }
-#thread-header time { display: block; }
+#thread-header time { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #thread-error { margin-bottom: 12px; }
 .timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .thread { display: flex; min-height: 100%; flex-direction: column; padding-block: 24px 14px; }
@@ -881,8 +880,10 @@ form.settings-card { display: grid; gap: 12px; }
   #scroll-to-bottom { width: 44px; min-height: 44px; }
   .queue > summary { min-height: 34px; }
   .queue li button { min-height: 44px; }
+  #thread-header time { display: none; }
   .thread-card { grid-template-columns: minmax(0, 1fr) 9ch auto; gap: 0 8px; }
-  .thread-card strong { grid-column: 1 / span 2; }
+  .thread-card time { grid-area: 2 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .thread-card .thread-status { grid-area: 1 / 2 / span 2; }
   .thread-card::after { grid-area: 1 / 3 / span 2; }
   .settings { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .settings-sidebar { padding: 8px 12px; }

@@ -31,10 +31,38 @@
 .automation-hook > .key-value { flex: 1 1 17rem; }
 .automation-hook button, .automation-receipt .key-value button { flex: none; }
 :is(.automation-settings, #automation-dialog) code { font: 13px var(--mono); overflow-wrap: anywhere; }
-:is(.automation-help, .automation-history) summary { width: fit-content; font-weight: 600; cursor: pointer; }
-:is(.automation-help, .automation-history) p { margin-top: 8px; overflow-wrap: anywhere; }
-.automation-history ul { list-style: none; margin: 4px 0 0; padding: 0; }
-.automation-history a { display: block; width: fit-content; padding-block: 6px; }
+.automation-help summary { width: fit-content; font-weight: 600; cursor: pointer; }
+.automation-help p { margin-top: 8px; overflow-wrap: anywhere; }
+.automation-history :is(summary, a) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.automation-history summary { font-weight: 650; list-style: none; cursor: pointer; }
+.automation-history summary[aria-busy="true"] { cursor: progress; }
+.automation-history summary::-webkit-details-marker { display: none; }
+.automation-history summary::before, .automation-history a::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.automation-history[open] summary::before { transform: translateY(-1px) rotate(45deg); }
+.automation-history :is(summary, a):is(:hover, :focus-visible) { background: var(--hover); }
+.automation-history ul { list-style: none; margin: 2px 0 0 14px; padding: 0; }
+.automation-history ul:empty { display: none; }
+.automation-history a { text-decoration: none; }
+.automation-history a:is(:hover, :focus-visible) time { text-decoration: underline; }
+.automation-history a span { color: var(--muted); text-transform: capitalize; }
+.automation-history p { margin: 4px 0 0 22px; }
 .automation-receipt { border-color: var(--accent); }
 .automation-settings > [data-new], .automation-receipt > button, .automation-retry { justify-self: start; }
 .automation-delete.secondary:not(:disabled) { color: var(--error); }

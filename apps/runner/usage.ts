@@ -125,7 +125,10 @@ async function query(provider: UsageProvider, now: number, challenge: Buffer): P
       if (auth?.type !== 'oauth') return { provider, status: 'not_configured' };
       if (typeof auth.access !== 'string' || !bearer.test(auth.access) || finite(auth.expires) === undefined) return { provider, status: 'unavailable' };
       // Read the saved access token without invoking Pi's refresh or write path.
-      if (auth.expires <= now) return { provider, status: 'expired' };
+      if (auth.expires <= now) {
+        if (typeof auth.refresh !== 'string' || !auth.refresh.trim()) return { provider, status: 'expired', reauthRequired: true };
+        return { provider, status: 'expired' };
+      }
       const accountId = typeof auth.accountId === 'string' && uuid.test(auth.accountId) ? auth.accountId : undefined;
       return await codexUsage(auth.access, now, accountId);
     }

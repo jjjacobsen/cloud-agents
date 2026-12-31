@@ -103,7 +103,7 @@ export function initNotifications() {
   preferences = undefined;
   void refresh().catch(() => render?.());
   if (pushSupported && (!appleMobile || standalone) && !registration) {
-    void navigator.serviceWorker.register('/sw.js')
+    void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
       .then(() => navigator.serviceWorker.ready)
       .then(async worker => {
         registration = worker;
@@ -126,6 +126,11 @@ document.addEventListener('click', handleGesture, true);
 document.addEventListener('keydown', handleGesture, true);
 tabs.addEventListener('message', () => {
   if (paired) void refresh().catch(() => render?.());
+});
+document.addEventListener('visibilitychange', () => {
+  if (paired && registration && document.visibilityState === 'visible') {
+    void registration.update().catch(() => console.warn('Could not check for notification updates'));
+  }
 });
 window.addEventListener('focus', () => {
   if (paired) void refresh().catch(() => render?.());

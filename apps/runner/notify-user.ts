@@ -19,7 +19,7 @@ export function makeNotifyUser(save: (api: ToolExecutionApi, ctx: Context, messa
         throw new Error(`Use a nonblank, single-line message with at most ${maxLength} characters`);
       }
       await save(api, ctx, text);
-      return { output: [{ type: 'text', text: 'Notification set for the end of this run.' }] };
+      return { output: [{ type: 'text', text: `Notification set for the end of this run: ${text}` }] };
     },
   });
 }

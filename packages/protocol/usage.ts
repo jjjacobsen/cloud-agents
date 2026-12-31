@@ -17,7 +17,8 @@ export type UsageWindow = {
 };
 
 export type ProviderUsage = (
-  | { provider: UsageProvider; status: 'not_configured' | 'expired' | 'denied' | 'unavailable' }
+  | { provider: UsageProvider; status: 'not_configured' | 'denied' | 'unavailable' }
+  | { provider: 'openai-codex'; status: 'expired'; reauthRequired?: true }
   | { provider: 'openai-codex'; status: 'ok'; windows: UsageWindow[]; accountKey?: string; resetCredits?: number; spendBlocked?: boolean }
   | { provider: 'opencode-go'; status: 'ok'; windows: UsageWindow[] }
   | { provider: CreditProvider; status: 'ok'; balanceUsd: number }

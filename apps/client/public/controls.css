@@ -112,10 +112,11 @@ form[data-scope] .save-actions > button[type="submit"]:is(:hover, :focus-visible
 .provider-login-header > button { min-height: 32px; padding: 5px 8px; white-space: nowrap; }
 .provider-login-header > button[aria-disabled="true"] { opacity: .55; cursor: default; }
 .provider-login-header > .provider-refresh-status {
-  display: block;
+  display: grid;
   flex: 1 0 8rem;
   min-width: 0;
   block-size: 2.5em;
+  align-content: safe center;
   overflow: auto;
   line-height: 1.25;
 }

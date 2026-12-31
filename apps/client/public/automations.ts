@@ -342,34 +342,82 @@ function mountChatAutomation(dialog: HTMLDialogElement) {
 }
 
 function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, automation: string) {
+  const summary = details.querySelector('summary')!;
   const status = details.querySelector<HTMLElement>('.save-status')!;
   const list = details.querySelector('ul')!;
-  details.hidden = false;
+  const links = new Map<string, HTMLAnchorElement>();
+  let slug = agent.slug;
+  let ready = false;
   let loading = false;
-  details.addEventListener('toggle', async () => {
-    if (!details.open || loading) return;
+  details.hidden = false;
+
+  const threadPath = (id: string) => `/c/${encodeURIComponent(slug)}?thread=${encodeURIComponent(id)}`;
+
+  async function load() {
+    if (loading) return;
     loading = true;
-    setStatus(status, 'Loading history…');
     try {
       const response = await fetch(`/api/threads/${encodeURIComponent(agent.id)}?automation=${encodeURIComponent(automation)}`);
       const result: { threads: AutomationThread[] } | { error: string } = await response.json();
       if ('error' in result) throw new Error(result.error);
       if (!response.ok) throw new Error('Could not load history');
-      list.replaceChildren(...result.threads.map(({ id, started, status }) => {
-        const item = document.createElement('li');
-        const link = document.createElement('a');
-        link.href = `/c/${encodeURIComponent(agent.slug)}?thread=${encodeURIComponent(id)}`;
-        link.textContent = `${date.format(started)} · ${status}`;
-        item.append(link);
-        return item;
-      }));
+      const ids = new Set(result.threads.map(({ id }) => id));
+      for (const [id, link] of links) {
+        if (ids.has(id)) continue;
+        link.parentElement!.remove();
+        links.delete(id);
+      }
+      result.threads.forEach(({ id, started, status }, index) => {
+        let link = links.get(id);
+        if (!link) {
+          const item = document.createElement('li');
+          item.innerHTML = '<a><time></time> <span></span></a>';
+          link = item.querySelector('a')!;
+          link.href = threadPath(id);
+          links.set(id, link);
+        }
+        const time = link.querySelector('time')!;
+        const instant = new Date(started).toISOString();
+        if (time.dateTime !== instant) {
+          time.dateTime = instant;
+          time.textContent = date.format(started);
+        }
+        const state = link.querySelector('span')!;
+        if (state.textContent !== status) state.textContent = status;
+        const item = link.parentElement!;
+        if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
+      });
       setStatus(status, result.threads.length ? '' : 'No automation threads');
     } catch (error) {
       setStatus(status, (error as Error).message, true);
     } finally {
+      ready = true;
       loading = false;
     }
+  }
+
+  summary.addEventListener('click', async event => {
+    if (details.open) return;
+    if (ready) {
+      void load();
+      return;
+    }
+    // Open with the first result so the card expands only once.
+    event.preventDefault();
+    if (loading) return;
+    summary.setAttribute('aria-busy', 'true');
+    await load();
+    summary.removeAttribute('aria-busy');
+    details.open = true;
   });
+
+  return (nextSlug: string) => {
+    if (slug !== nextSlug) {
+      slug = nextSlug;
+      for (const [id, link] of links) link.href = threadPath(id);
+    }
+    if (details.open) void load();
+  };
 }
 
 function mountAutomations(mount: HTMLElement, admin: boolean, scope?: { agent: string; heading: HTMLElement }) {
@@ -410,9 +458,9 @@ function mountAutomations(mount: HTMLElement, admin: boolean, scope?: { agent: s
           <button type="button" class="secondary" data-rotate>Rotate secret</button>
         </div>
         <details class="automation-history" hidden>
-          <summary>Thread history on this agent</summary>
-          <p class="save-status" role="status"></p>
+          <summary>Thread history</summary>
           <ul></ul>
+          <p class="save-status" role="status"></p>
         </details>
       </li>
     </template>`;
@@ -429,7 +477,8 @@ function mountAutomations(mount: HTMLElement, admin: boolean, scope?: { agent: s
   const template = get<HTMLTemplateElement>('template');
   let agents: AutomationAgent[] = [];
   let automations: AutomationInfo[] = [];
-  const rows = new Map<string, { element: HTMLLIElement; key: string }>();
+  type Row = { element: HTMLLIElement; key: string; agent?: string; refreshHistory?: ReturnType<typeof mountHistory> };
+  const rows = new Map<string, Row>();
   let loaded = false;
   let loadVersion = 0;
   let receiptId: string | undefined;
@@ -473,7 +522,7 @@ function mountAutomations(mount: HTMLElement, admin: boolean, scope?: { agent: s
     editor.focus();
   }
 
-  function row(info: AutomationInfo, assignedAgent: AutomationAgent | undefined) {
+  function row(info: AutomationInfo, assignedAgent: AutomationAgent | undefined, key: string, previous?: Row): Row {
     const { pending, triggered, last, error, ...automation } = info;
     const { id, name, enabled, trigger } = automation;
     const fragment = template.content.cloneNode(true) as DocumentFragment;
@@ -519,8 +568,21 @@ function mountAutomations(mount: HTMLElement, admin: boolean, scope?: { agent: s
         }
       });
     }
-    if (assignedAgent) mountHistory(fragment.querySelector('.automation-history')!, assignedAgent, id);
-    return fragment.firstElementChild as HTMLLIElement;
+    const element = fragment.firstElementChild as HTMLLIElement;
+    if (previous && previous.agent === assignedAgent?.id) {
+      const [actions, hook] = previous.element.children;
+      const [nextActions, nextHook] = element.children;
+      actions.replaceWith(nextActions);
+      hook.replaceWith(nextHook);
+      if (assignedAgent) previous.refreshHistory!(assignedAgent.slug);
+      return { ...previous, key };
+    }
+    return {
+      element,
+      key,
+      agent: assignedAgent?.id,
+      refreshHistory: assignedAgent && mountHistory(element.querySelector('.automation-history')!, assignedAgent, id),
+    };
   }
 
   function renderRows() {
@@ -537,9 +599,10 @@ function mountAutomations(mount: HTMLElement, admin: boolean, scope?: { agent: s
       const assigned = agents.find(({ id }) => id === info.agent);
       const key = JSON.stringify([info, assigned]);
       const previous = rows.get(info.id);
-      const element = previous?.key === key ? previous.element : row(info, assigned);
+      const current = previous?.key === key ? previous : row(info, assigned, key, previous);
+      const { element } = current;
       if (previous && element !== previous.element) previous.element.remove();
-      rows.set(info.id, { element, key });
+      rows.set(info.id, current);
       if (list.children[index] !== element) list.insertBefore(element, list.children[index] ?? null);
     });
     updateView();

@@ -13,7 +13,7 @@ const providers: Record<UsageProvider, string> = {
   'vercel-ai-gateway': 'Vercel AI Gateway',
 };
 const windows = { primary: 'Primary', secondary: 'Secondary', rolling: '5h window', weekly: 'Weekly', monthly: 'Monthly' };
-const providerStatus = { expired: 'Access token expired. Refresh after the next turn or sign in again', denied: 'Access denied', unavailable: 'Usage unavailable', not_configured: '' };
+const providerStatus = { denied: 'Access denied', unavailable: 'Usage unavailable', not_configured: '' };
 const statusRank = { not_configured: 0, unavailable: 1, expired: 2, denied: 2, ok: 3 };
 const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
@@ -92,6 +92,12 @@ function groupRow(group: UsageGroup, now: number) {
     title.append(time);
   }
   row.append(title);
+  if (usage.status === 'expired') {
+    const reauth = usage.reauthRequired;
+    const message = reauth ? 'Sign in to Codex again to view usage' : 'Refresh usage after this agent’s next successful Codex request';
+    row.append(element('p', reauth ? 'usage-unavailable' : 'usage-meta', message));
+    return row;
+  }
   if (usage.status !== 'ok') {
     const credit = usage.provider === 'openrouter' || usage.provider === 'vercel-ai-gateway';
     const message = credit ? (usage.status === 'denied' ? 'Credit balance unavailable with the saved credential' : 'Credit balance unavailable') : providerStatus[usage.status];
