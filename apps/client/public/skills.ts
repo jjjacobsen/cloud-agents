@@ -128,7 +128,6 @@ export function setupSkills(section: HTMLElement, id: string) {
     const origin = document.createElement('a');
     origin.target = '_blank';
     origin.rel = 'noreferrer';
-    const preserved = document.createElement('p');
     const problem = document.createElement('p');
     problem.className = 'error';
     const actions = document.createElement('div');
@@ -144,7 +143,7 @@ export function setupSkills(section: HTMLElement, id: string) {
       else if (confirm(`Remove /${skill.name} and its files from the VM?`)) void request({ action: 'remove', name: skill.id });
     });
     remove.classList.add('skills-remove');
-    detail.append(name, kind, description, path, origin, preserved, problem);
+    detail.append(name, kind, description, path, origin, problem);
     actions.append(update, convert, remove);
     row.append(detail, actions);
     return { row, update(next: Skill) {
@@ -155,7 +154,6 @@ export function setupSkills(section: HTMLElement, id: string) {
       path.textContent = skill.path;
       origin.hidden = skill.type !== 'snapshot';
       if (skill.type === 'snapshot') origin.href = origin.textContent = skill.url;
-      preserved.textContent = skill.type === 'linked' && skill.preservedPath ? `Inactive copy: ${skill.preservedPath}` : '';
       problem.textContent = skill.problem ?? '';
       update.hidden = skill.type !== 'snapshot';
       convert.hidden = skill.type === 'linked';
@@ -216,18 +214,18 @@ export function setupSkills(section: HTMLElement, id: string) {
       if ('error' in result) throw new Error(result.error);
       if (!response.ok) throw new Error('Could not update skills');
       if (data.action === 'github' && url.value.trim() === data.url) github.reset();
-      if (data.action === 'link') {
+      if (data.action === 'link' || data.action === 'convert') {
         if (repo.value === (data.location.repository ?? primary)) {
           linkForm.reset();
           linkSave.disabled = true;
           refreshSelect(repo);
         }
-        if (converting?.id === data.name) setConversion();
+        if (data.action === 'convert' && converting?.id === data.name) setConversion();
       } else if (data.action === 'remove' && converting?.id === data.name) setConversion();
       render(result);
       const message = {
         list: result.skills.length ? '' : 'No skills installed', install: 'Local skill installed', github: 'Snapshot installed',
-        link: 'Repository skill linked', update: 'Snapshot updated', remove: 'Skill removed', unlink: 'Repository skill unlinked',
+        link: 'Repository skill linked', convert: 'Repository skill linked', update: 'Snapshot updated', remove: 'Skill removed', unlink: 'Repository skill unlinked',
       }[action];
       status.textContent = result.preservedPath ? `${message}. Previous copy: ${result.preservedPath}` : message;
     } catch (error) {
@@ -281,8 +279,9 @@ export function setupSkills(section: HTMLElement, id: string) {
   linkForm.addEventListener('submit', event => {
     event.preventDefault();
     if (busy || !repo.value) return;
-    if (converting && !confirm(`Link /${converting.name} to this repository? The current files will stay in the VM as an inactive copy.`)) return;
-    void request({ action: 'link', name: converting?.id, location: { repository: repo.value === primary ? null : repo.value, path: '' } });
+    if (converting && !confirm(`Replace /${converting.name} with the repository version? This deletes the installed copy, including local edits.`)) return;
+    const location = { repository: repo.value === primary ? null : repo.value, path: '' };
+    void request(converting ? { action: 'convert', name: converting.id, location } : { action: 'link', location });
   });
   cancel.addEventListener('click', () => {
     if (busy) return;

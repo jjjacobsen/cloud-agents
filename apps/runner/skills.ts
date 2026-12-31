@@ -11,8 +11,8 @@ const root = '/home/agent/.cloud-agents-skills';
 // Sources and uploaded bytes go over stdin, not in shell or Node arguments.
 const guestSkills = String.raw`
   import { randomUUID } from 'node:crypto';
-  import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, opendirSync,
-    readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+  import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, opendirSync,
+    readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
   import { basename, dirname } from 'node:path';
 
   const [, root, workspace] = process.argv;
@@ -305,11 +305,11 @@ const guestSkills = String.raw`
         const folder = fdPath(fd);
         const source = readSource(folder);
         if (source?.type === 'linked') {
-          const { location, identity, name, copy } = source;
+          const { location, identity, name } = source;
           const skill = linkedSkill(location, identity);
           const base = repoPath(location.repository);
           return [{ id, name: skill?.name ?? name, description: skill?.description ?? '', type: 'linked', location,
-            path: copyPath(base, location.path) + '/SKILL.md', preservedPath: copy === undefined ? undefined : copyPath(path, copy),
+            path: copyPath(base, location.path) + '/SKILL.md',
             problem: skill ? undefined : 'Linked repository or valid SKILL.md is unavailable' }];
         }
         let content;
@@ -360,6 +360,56 @@ const guestSkills = String.raw`
     } finally { rmSync(stage, { force: true }); }
   }
 
+  function checkCopyRemoval(folder) {
+    accessSync(folder, constants.W_OK | constants.X_OK);
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const fd = openSync(folder + '/' + entry.name, dirFlags);
+      try { checkCopyRemoval(fdPath(fd)); }
+      finally { closeSync(fd); }
+    }
+  }
+
+  function convertToLinked(store, target, folder, prior, registration) {
+    if (prior?.type === 'linked') throw new SourceError('Unlink the existing repository skill first');
+    if (prior && readdirSync(folder).some(entry => entry !== sourceFile && entry !== prior.copy)) {
+      throw new SourceError('Move extra files out of the snapshot registration folder before converting: ' + root + '/' + basename(target));
+    }
+    let content;
+    try {
+      if (prior) content = openSync(copyPath(folder, prior.copy), dirFlags);
+      const installed = readSkill(prior ? fdPath(content) : folder);
+      if (!installed) throw new SourceError('The installed copy has no valid SKILL.md');
+      if (installed.name !== registration.name) throw new SourceError('Select a repository skill with the same name as the installed copy');
+      checkCopyRemoval(folder);
+    } catch (error) {
+      if (unavailable(error)) throw new SourceError('The installed copy is unavailable or cannot be removed');
+      throw error;
+    } finally { if (content !== undefined) closeSync(content); }
+
+    const stage = mkdtempSync(store + '/.link-');
+    const next = stage + '/linked';
+    const previous = stage + '/previous';
+    const recoveryPath = root + '/' + basename(stage) + '/previous';
+    try {
+      mkdirSync(next, { mode: 0o700 });
+      saveSource(next, registration);
+      renameSync(target, previous);
+      try { renameSync(next, target); }
+      catch (error) {
+        try { renameSync(previous, target); }
+        catch { throw new SourceError('Could not restore the installed copy. It is at ' + recoveryPath); }
+        throw error;
+      }
+      // Keep the linked registration usable if cleanup fails after publication.
+      try { rmSync(previous, { recursive: true }); }
+      catch { throw new SourceError('Skill linked, but could not fully remove the old copy at ' + recoveryPath); }
+    } finally {
+      rmSync(next, { recursive: true, force: true });
+      if (!lstatSync(previous, { throwIfNoEntry: false })) rmdirSync(stage);
+    }
+  }
+
   async function fetchSnapshot(url) {
     try { return await githubFiles(url); }
     catch (error) { throw new SourceError(error.message); }
@@ -368,7 +418,9 @@ const guestSkills = String.raw`
   async function manage({ action, files, name, source, cwd, url, location }, store) {
     if (action === 'list') return;
     const adding = action === 'install' || action === 'github' || action === 'path';
-    const linking = action === 'link' || action === 'link-path';
+    const linking = action === 'link' || action === 'convert' || action === 'link-path';
+    if (action === 'link' && name !== undefined) throw new SourceError('Refresh the page before converting a skill');
+    if (action === 'convert' && !validName(name)) throw new SourceError('Select an installed skill to convert');
     let details;
     if (adding) {
       if (action === 'github') files = await fetchSnapshot(url);
@@ -392,6 +444,7 @@ const guestSkills = String.raw`
     if (linkNew) name = details.name;
     if (!validName(name)) throw new SourceError('Enter a valid skill name');
     const target = store + '/' + name;
+    const registration = linking && { type: 'linked', location, name: details.name, identity: details.identity };
     if (details && listSkills(store).some(skill => skill.id !== name && !skill.problem && skill.name === details.name)) {
       throw new SourceError('Another installed skill uses this name');
     }
@@ -400,7 +453,7 @@ const guestSkills = String.raw`
       if (lstatSync(target, { throwIfNoEntry: false })) throw new SourceError('A skill with this name already exists');
       const stage = mkdtempSync(store + '/.install-');
       try {
-        if (linkNew) saveSource(stage, { type: 'linked', location, name: details.name, identity: details.identity });
+        if (linkNew) saveSource(stage, registration);
         else if (action === 'github') {
           const copy = 'snapshot-' + randomUUID();
           writeFiles(copyPath(stage, copy), files);
@@ -419,8 +472,7 @@ const guestSkills = String.raw`
         const folder = fdPath(fd);
         const prior = readSource(folder);
         if (linking) {
-          if (prior?.type === 'linked') throw new SourceError('Unlink the existing repository skill first');
-          saveSource(folder, { type: 'linked', location, name: details.name, identity: details.identity, copy: prior?.copy ?? '' });
+          convertToLinked(store, target, folder, prior, registration);
         } else if (action === 'update') {
           if (prior?.type !== 'snapshot') throw new SourceError('Only GitHub snapshots can be updated');
           files = await fetchSnapshot(prior.url);
@@ -441,14 +493,11 @@ const guestSkills = String.raw`
           rmSync(target, { recursive: true });
         } else if (action === 'unlink') {
           if (prior?.type !== 'linked') throw new SourceError('Only repository skills can be unlinked');
-          // Unlink changes only the registration and any preserved copy in the store.
-          if (prior.copy !== undefined) {
-            const archive = '.preserved-' + name + '-' + randomUUID();
-            renameSync(target, store + '/' + archive);
-            rmSync(folder + '/' + sourceFile);
-            return { changed: name, preservedPath: copyPath(root + '/' + archive, prior.copy) };
+          if (readdirSync(folder).some(entry => entry !== sourceFile)) {
+            throw new SourceError('Move the old copy and any extra files out of the registration folder before unlinking: ' + root + '/' + name);
           }
-          rmSync(target, { recursive: true });
+          rmSync(folder + '/' + sourceFile);
+          rmdirSync(target);
         } else throw new SourceError('Unknown skill action');
       } finally { closeSync(fd); }
     }
@@ -530,7 +579,7 @@ export async function manageSkills(request: SkillRequest, abort?: AbortSignal): 
 export function makeSkillInstaller(cwd: string) {
   return defineTool({
     name: 'install_skill',
-    description: 'Install, link, convert or update a trusted skill only when a person explicitly requests that change. Review SKILL.md and supporting files at the source before calling. Set reviewed to true only after review. Install a public GitHub snapshot or copy a VM folder or SKILL.md. Link a VM folder or SKILL.md in an existing workspace repository without copying or pulling. To convert an installed copy to linked, give its installed name; the copy is kept. To update a snapshot, review the new files at its saved URL and give its installed name. This tool does not run the skill.',
+    description: 'Install, link, convert or update a trusted skill only when a person explicitly requests that change. Review SKILL.md and supporting files at the source before calling. Set reviewed to true only after review. Install a public GitHub snapshot or copy a VM folder or SKILL.md. Link a VM folder or SKILL.md in an existing workspace repository without copying or pulling. To convert an installed copy to linked, give its installed name and select the same skill in the repository. Conversion removes the installed copy and keeps only the link registration. To update a snapshot, review the new files at its saved URL and give its installed name. This tool does not run the skill.',
     callers: ['model'],
     replay: 'unsafe',
     parameters: {
@@ -561,7 +610,7 @@ export function makeSkillInstaller(cwd: string) {
       const result = await requestSkills(request, ctx.abortSignal);
       if ('error' in result) return error(result.error);
       const skill = result.skills.find(skill => skill.id === result.changed)!;
-      const preserved = result.preservedPath ?? (skill.type === 'linked' ? skill.preservedPath : undefined);
+      const preserved = action === 'update' ? result.preservedPath : undefined;
       const verb = action === 'link' ? 'Linked' : action === 'update' ? 'Updated' : 'Installed';
       return { output: [{ type: 'text', text: verb + ' skill: ' + skill.path + (preserved ? '\nPrevious copy kept at ' + preserved : '') }] };
     },
