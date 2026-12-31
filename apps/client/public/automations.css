@@ -1,4 +1,4 @@
-#automations, .automation-controls, .automation-fields, .automation-card, .automation-receipt { display: grid; gap: 12px; min-width: 0; }
+.automation-settings, .automation-controls, .automation-fields, .automation-card, .automation-receipt { display: grid; gap: 12px; min-width: 0; }
 #automation-dialog {
   width: min(640px, calc(100% - 24px));
   max-width: none;
@@ -20,7 +20,7 @@
   gap: 8px;
 }
 .automations-header, .automation-row { justify-content: space-between; }
-#automations .automations-header h2 { margin: 0; }
+.automation-settings .automations-header h2 { margin: 0; }
 .automation-row > div:first-child { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
 .automation-controls, .automation-fields, .automation-list { margin: 0; padding: 0; border: 0; }
 .automation-list { list-style: none; }
@@ -30,15 +30,15 @@
 .automation-editor .choice input { width: auto; min-height: 0; }
 .automation-hook > .key-value { flex: 1 1 17rem; }
 .automation-hook button, .automation-receipt .key-value button { flex: none; }
-:is(#automations, #automation-dialog) code { font: 13px var(--mono); overflow-wrap: anywhere; }
+:is(.automation-settings, #automation-dialog) code { font: 13px var(--mono); overflow-wrap: anywhere; }
 :is(.automation-help, .automation-history) summary { width: fit-content; font-weight: 600; cursor: pointer; }
 :is(.automation-help, .automation-history) p { margin-top: 8px; overflow-wrap: anywhere; }
 .automation-history ul { list-style: none; margin: 4px 0 0; padding: 0; }
 .automation-history a { display: block; width: fit-content; padding-block: 6px; }
 .automation-receipt { border-color: var(--accent); }
-.automation-receipt > button, .automation-retry { justify-self: start; }
+.automation-settings > [data-new], .automation-receipt > button, .automation-retry { justify-self: start; }
 .automation-delete.secondary:not(:disabled) { color: var(--error); }
 .automation-delete.secondary:is(:hover, :focus-visible):not(:disabled) { background: var(--error-wash); }
 @media (max-width: 620px) {
-  :is(#automations, #automation-dialog) button { min-height: 42px; }
+  :is(.automation-settings, #automation-dialog) button { min-height: 42px; }
 }

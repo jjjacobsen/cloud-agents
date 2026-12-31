@@ -17,11 +17,29 @@ const cronPart = /^(?:\d+|(?:\*|\d+-\d+)(?:\/0*[1-9]\d*)?)$/;
 const hookURL = (id: string) => `${location.origin}/hooks/${encodeURIComponent(id)}`;
 type AutomationAgent = AutomationList['agents'][number];
 let settingsAutomations: ReturnType<typeof mountAutomations> | undefined;
+const agentAutomations = new WeakMap<HTMLElement, ReturnType<typeof mountAutomations>>();
+let currentAgentAutomations: ReturnType<typeof mountAutomations> | undefined;
 let chatAutomation: ReturnType<typeof mountChatAutomation> | undefined;
 let memberAgents: Set<string> | undefined;
 
 export function setupAutomations(admin: boolean) {
-  (settingsAutomations ??= mountAutomations(admin)).load();
+  (settingsAutomations ??= mountAutomations(document.querySelector<HTMLElement>('#automations')!, admin)).load();
+}
+
+export function setupAgentAutomations(panel: HTMLElement, agent: string, heading: HTMLElement) {
+  let automations = agentAutomations.get(panel);
+  if (!automations) {
+    automations = mountAutomations(panel, true, { agent, heading });
+    agentAutomations.set(panel, automations);
+  }
+  currentAgentAutomations = automations;
+  automations.load();
+}
+
+function syncAutomationLists(result: AutomationList, source?: (result: AutomationList) => void) {
+  for (const view of [settingsAutomations, currentAgentAutomations]) {
+    if (view && view.renderList !== source) view.renderList(result);
+  }
 }
 
 export function syncAutomationAccess(agents: AutomationAgent[]) {
@@ -31,7 +49,7 @@ export function syncAutomationAccess(agents: AutomationAgent[]) {
 
 export function resetAutomations() {
   settingsAutomations?.reset();
-  settingsAutomations = undefined;
+  settingsAutomations = currentAgentAutomations = undefined;
   memberAgents = undefined;
 }
 
@@ -82,14 +100,14 @@ async function automationRequest(body?: AutomationRequest) {
   return result;
 }
 
-function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: AutomationList) => void, cancel: () => void) {
+function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: AutomationList) => void, cancel: () => void, fixedAgent?: string) {
   const cronHelp = `${headingId}-cron-format`;
   form.innerHTML = `
     <fieldset class="automation-fields">
       <h3 id="${headingId}"></h3>
       <div class="automation-grid">
         <label>Name<input name="name" required maxlength="80"></label>
-        <label>Agent<select name="agent" required data-select-search></select></label>
+        ${fixedAgent ? '' : '<label>Agent<select name="agent" required data-select-search></select></label>'}
       </div>
       <label>Prompt<textarea name="prompt" required maxlength="16000" rows="6"></textarea></label>
       <div class="automation-grid">
@@ -118,7 +136,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
   const get = <T extends HTMLElement = HTMLElement>(selector: string) => form.querySelector<T>(selector)!;
   const fields = get<HTMLFieldSetElement>('fieldset');
   const name = get<HTMLInputElement>('[name="name"]');
-  const agent = get<HTMLSelectElement>('[name="agent"]');
+  const agent = form.querySelector<HTMLSelectElement>('[name="agent"]');
   const prompt = get<HTMLTextAreaElement>('[name="prompt"]');
   const enabled = get<HTMLInputElement>('[name="enabled"]');
   const trigger = get<HTMLSelectElement>('[name="trigger"]');
@@ -132,7 +150,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
   const fresh = get<HTMLInputElement>('[name="fresh"]');
   const run = get('.automation-run-fields');
   const status = get('[data-form-status]');
-  const selects = [agent, trigger, preset, timezone, day, notification];
+  const selects = [...form.querySelectorAll('select')];
   let editing: Automation | undefined;
   let readRun: ReturnType<typeof runFields>;
 
@@ -170,14 +188,15 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     return at;
   }
 
-  function setAgents(agents: AutomationAgent[], selected = agent.value) {
+  function setAgents(agents: AutomationAgent[], selected = agent?.value) {
+    if (!agent) return;
     if (agent.options.length !== agents.length + 1 || agents.some(({ id, name }, index) =>
       agent.options[index + 1].value !== id || agent.options[index + 1].text !== name)) {
       const placeholder = new Option('Select an agent', '');
       placeholder.hidden = placeholder.disabled = true;
       agent.replaceChildren(placeholder, ...agents.map(({ id, name }) => new Option(name, id)));
     }
-    agent.value = selected;
+    agent.value = selected ?? '';
     if (agent.selectedIndex < 0) agent.value = '';
     refreshSelect(agent);
   }
@@ -186,7 +205,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     editing = automation;
     const schedule = scheduleFields(automation?.cron);
     const zone = automation?.timezone ?? browserZone;
-    agent.disabled = lockAgent;
+    if (agent) agent.disabled = lockAgent;
     setAgents(agents, automation?.agent ?? (agents.length === 1 ? agents[0].id : ''));
     timezone.replaceChildren(...(zones.includes(zone) ? zones : [zone, ...zones]).map(value => new Option(value, value)));
     timezone.value = zone;
@@ -224,7 +243,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
         automation: {
           id: editing?.id,
           name: name.value.trim(),
-          agent: agent.value,
+          agent: fixedAgent ?? agent!.value,
           prompt: prompt.value,
           enabled: enabled.checked,
           trigger: kind,
@@ -282,11 +301,11 @@ function mountReceipt(receipt: HTMLElement, headingId: string, dismiss: () => vo
       receipt.hidden = true;
       url.textContent = secret.textContent = '';
     },
-    show(id: string, value: string) {
+    show(id: string, value: string, focus = true) {
       url.textContent = hookURL(id);
       secret.textContent = value;
       receipt.hidden = false;
-      receipt.querySelector('h3')!.focus();
+      if (focus) receipt.querySelector('h3')!.focus();
     },
   };
 }
@@ -297,7 +316,7 @@ function mountChatAutomation(dialog: HTMLDialogElement) {
   const secret = 'chat-automation-secret';
   const editor = mountEditor(form, title, result => {
     if (!dialog.open) return;
-    settingsAutomations?.renderList(result);
+    syncAutomationLists(result);
     if (!result.id || !result.secret) return dialog.close();
     form.hidden = true;
     dialog.setAttribute('aria-labelledby', secret);
@@ -353,14 +372,15 @@ function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, autom
   });
 }
 
-function mountAutomations(admin: boolean) {
-  const mount = document.querySelector<HTMLElement>('#automations')!;
-  mount.setAttribute('aria-labelledby', 'automations-title');
+function mountAutomations(mount: HTMLElement, admin: boolean, scope?: { agent: string; heading: HTMLElement }) {
+  const prefix = scope ? `agent-${scope.agent}-automation` : 'automation';
+  const createButton = '<button type="button" data-new hidden>New automation</button>';
+  if (!scope) mount.setAttribute('aria-labelledby', 'automations-title');
   mount.innerHTML = `
-    <header class="automations-header">
+    ${scope ? createButton : `<header class="automations-header">
       <h2 id="automations-title" tabindex="-1">Automations</h2>
-      <button type="button" data-new hidden>New automation</button>
-    </header>
+      ${createButton}
+    </header>`}
     <p class="save-status" data-status role="status"></p>
     <button class="secondary automation-retry" type="button" hidden>Reload automations</button>
     <section class="settings-card automation-receipt" hidden></section>
@@ -397,6 +417,7 @@ function mountAutomations(admin: boolean) {
       </li>
     </template>`;
   const get = <T extends HTMLElement = HTMLElement>(selector: string) => mount.querySelector<T>(selector)!;
+  const heading = scope?.heading ?? get('h2');
   const newButton = get<HTMLButtonElement>('[data-new]');
   const status = get('[data-status]');
   const retry = get<HTMLButtonElement>('.automation-retry');
@@ -413,7 +434,7 @@ function mountAutomations(admin: boolean) {
   let loadVersion = 0;
   let receiptId: string | undefined;
   let opener: HTMLButtonElement;
-  const editor = mountEditor(form, 'automation-editor-title', result => {
+  const editor = mountEditor(form, `${prefix}-editor-title`, result => {
     const wasOpen = !form.hidden;
     editor.clear();
     if (wasOpen) finish(result, 'Automation saved', true);
@@ -422,8 +443,8 @@ function mountAutomations(admin: boolean) {
     editor.clear();
     updateView();
     (opener.isConnected ? opener : newButton).focus({ preventScroll: true });
-  });
-  const receipt = mountReceipt(get('.automation-receipt'), 'automation-secret-title', () => {
+  }, scope?.agent);
+  const receipt = mountReceipt(get('.automation-receipt'), `${prefix}-secret-title`, () => {
     clearReceipt();
     if (form.hidden) newButton.focus();
     else editor.focus();
@@ -438,7 +459,8 @@ function mountAutomations(admin: boolean) {
     newButton.hidden = !form.hidden || !loaded || !agents.length;
     list.hidden = !form.hidden || !loaded || !list.children.length;
     empty.hidden = !form.hidden || !loaded || Boolean(list.children.length);
-    empty.textContent = agents.length ? 'No automations yet' : admin ? 'Pair an agent to create an automation' : 'No agents available';
+    empty.textContent = agents.length ? 'No automations yet' : scope ? 'Agent unavailable'
+      : admin ? 'Pair an agent to create an automation' : 'No agents available';
     help.hidden = !form.hidden || !loaded || !automations.some(automation => automation.trigger === 'webhook');
   }
 
@@ -457,7 +479,7 @@ function mountAutomations(admin: boolean) {
     const fragment = template.content.cloneNode(true) as DocumentFragment;
     fragment.querySelector('h3')!.textContent = name;
     fragment.querySelector('.save-status')!.textContent = [
-      assignedAgent?.name ?? 'Agent unavailable',
+      scope ? '' : assignedAgent?.name ?? 'Agent unavailable',
       enabled ? 'Enabled' : 'Disabled',
       trigger === 'webhook' ? 'Webhook' : trigger === 'once' ? `Once: ${localDate.format(automation.at!)}` : scheduleLabel(automation),
       `Notifications: ${notificationLabels[automation.notification ?? 'off']}`,
@@ -475,7 +497,7 @@ function mountAutomations(admin: boolean) {
       return button;
     }
 
-    action('[data-edit]', button => openEditor(button, automation));
+    action('[data-edit]', button => openEditor(button, automation)).disabled = Boolean(scope && !assignedAgent);
     action('[data-toggle]', () => {
       void request({ action: 'save', automation: { ...automation, enabled: !enabled } }, enabled ? 'Automation disabled' : 'Automation enabled');
     }, enabled ? 'Disable' : 'Enable').disabled = !assignedAgent;
@@ -522,7 +544,7 @@ function mountAutomations(admin: boolean) {
     });
     updateView();
     if (focused && focused !== document.activeElement) {
-      (focused.isConnected ? focused : newButton.hidden ? get('h2') : newButton).focus({ preventScroll: true });
+      (focused.isConnected ? focused : newButton.hidden ? heading : newButton).focus({ preventScroll: true });
     }
   }
 
@@ -538,27 +560,29 @@ function mountAutomations(admin: boolean) {
     if (revoked) editor.clear();
     else if (!form.hidden) editor.setAgents(agents);
     renderRows();
-    if (focused) (newButton.hidden ? get('h2') : newButton).focus({ preventScroll: true });
+    if (focused) (newButton.hidden ? heading : newButton).focus({ preventScroll: true });
   }
 
   function renderList(result: AutomationList) {
     if (!list.isConnected) return;
     ++loadVersion;
-    agents = result.agents;
-    automations = result.automations;
+    agents = scope ? result.agents.filter(({ id }) => id === scope.agent) : result.agents;
+    automations = scope ? result.automations.filter(({ agent }) => agent === scope.agent) : result.automations;
     loaded = true;
     retry.hidden = true;
     applyAccess();
   }
 
   function finish(result: AutomationList, success: string, fromEditor = false) {
+    if (!list.isConnected) return;
     renderList(result);
+    syncAutomationLists(result, renderList);
     setStatus(status, success);
-    if (!list.isConnected || mount.hidden) return;
-    if (result.id && result.secret && rows.has(result.id)) {
+    const visible = !mount.closest('[hidden]');
+    if (result.id && result.secret && rows.has(result.id) && (visible || scope)) {
       receiptId = result.id;
-      receipt.show(result.id, result.secret);
-    } else if (fromEditor) newButton.focus({ preventScroll: true });
+      receipt.show(result.id, result.secret, visible);
+    } else if (fromEditor && visible) newButton.focus({ preventScroll: true });
   }
 
   async function request(body: AutomationRequest, success: string) {
@@ -599,8 +623,8 @@ function mountAutomations(admin: boolean) {
       if (!mount.hidden) void load();
     },
     load() {
-      clearReceipt();
-      if (!admin || form.hidden) void load();
+      if (!scope) clearReceipt();
+      if (scope || !admin || form.hidden) void load();
     },
     reset: () => mount.replaceChildren(),
   };

@@ -289,6 +289,7 @@
         <nav id="agent-settings-nav" aria-label="Agent settings" hidden>
           <a data-tab="general">General</a>
           <a data-tab="models">Models</a>
+          <a data-tab="automations">Automations</a>
           <a data-tab="environment">Environment</a>
           <a data-tab="skills">Skills</a>
           <a data-tab="mcp">MCP</a>
@@ -329,7 +330,7 @@
             </article>
           </template>
         </section>
-        <section data-section="automations" id="automations" hidden></section>
+        <section class="automation-settings" data-section="automations" id="automations" hidden></section>
         <section data-section="hosts" aria-labelledby="hosts-title" hidden>
           <h2 id="hosts-title">Hosts</h2>
           <div id="hosts"></div>
@@ -488,6 +489,7 @@
                 <p class="model-catalog-status" role="status">Connect the runner to load models</p>
                 <div class="save-actions" hidden><button type="submit">Save</button><p class="save-status" role="status"></p></div>
               </form>
+              <section class="automation-settings" data-agent-tab="automations" aria-labelledby="agents-title" hidden></section>
               <section class="settings-card environment-settings" data-agent-tab="environment" hidden></section>
               <section class="settings-card skills-settings" data-agent-tab="skills" hidden></section>
               <section class="settings-card mcp-settings" data-agent-tab="mcp" hidden></section>

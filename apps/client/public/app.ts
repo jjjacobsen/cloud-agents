@@ -10,7 +10,7 @@ import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { closeBackups, setupBackups } from './backups.ts';
 import { setupBackupSchedule } from './backup-schedule.ts';
 import { setupRuns, renderRun } from './runs.ts';
-import { openAutomation, resetAutomations, setupAutomations, syncAutomationAccess } from './automations.ts';
+import { openAutomation, resetAutomations, setupAgentAutomations, setupAutomations, syncAutomationAccess } from './automations.ts';
 import { setupSystem } from './system.ts';
 import { setupSidebar } from './sidebar.ts';
 import { githubRepository, setupGitHub } from './github.ts';
@@ -1640,10 +1640,11 @@ function renderAgentSettings(routeChanged = false) {
         modelFields(form, agent, updateSettingsSave);
         updateSettingsSave(form);
       }
-    } else if (tab === 'backups') {
+    } else if (tab === 'backups' || tab === 'automations') {
       if (routeChanged || !initializedAgentTabs.has(panel)) {
         initializedAgentTabs.add(panel);
-        setupBackupSchedule(panel.querySelector<HTMLElement>('.backup-schedule-settings')!, agent.id);
+        if (tab === 'automations') setupAgentAutomations(panel, agent.id, agentSettingsTitle);
+        else setupBackupSchedule(panel.querySelector<HTMLElement>('.backup-schedule-settings')!, agent.id);
       }
     } else if (!initializedAgentTabs.has(panel)) {
       initializedAgentTabs.add(panel);
