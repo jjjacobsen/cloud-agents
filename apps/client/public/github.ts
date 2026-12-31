@@ -3,10 +3,10 @@ import type { GitHubInfo, GitHubPreset, GitHubRequest } from '../../../packages/
 
 const github = 'https://github.com';
 const presets = { git: 'Git only', development: 'Development' };
-type Pending<Draft> = { state: string; expires: number; preset: GitHubPreset; organization: string; administration: boolean; draft: Draft };
-type Callback<Draft> = { pending: Pending<Draft>; code: string } | { pending?: Pending<Draft>; error: string };
+type Pending = { state: string; expires: number; preset: GitHubPreset; organization: string; administration: boolean };
+type Callback = { pending: Pending; code: string } | { pending?: Pending; error: string };
 
-function readCallback<Draft>(agentId: string, storageKey: string): Callback<Draft> | undefined {
+function readCallback(agentId: string, storageKey: string): Callback | undefined {
   const url = new URL(location.href);
   const params = url.searchParams;
   if (url.pathname !== '/settings/agents' || params.get('agent') !== agentId) return;
@@ -20,11 +20,12 @@ function readCallback<Draft>(agentId: string, storageKey: string): Callback<Draf
 
   const invalid = { error: 'Could not verify GitHub setup. Start again' };
   try {
-    const saved = sessionStorage.getItem(storageKey);
-    sessionStorage.removeItem(storageKey);
+    const saved = localStorage.getItem(storageKey);
     if (!state || !saved) return invalid;
-    const pending = JSON.parse(saved) as Pending<Draft>;
-    if (pending.state !== state || !(pending.expires > Date.now()) || !Object.hasOwn(presets, pending.preset)) return invalid;
+    const pending = JSON.parse(saved) as Pending;
+    if (pending.state !== state) return invalid;
+    localStorage.removeItem(storageKey);
+    if (!(pending.expires > Date.now()) || !Object.hasOwn(presets, pending.preset)) return invalid;
     if (failed || !code) return { error: 'GitHub did not complete app setup. Start again', pending };
     return { code, pending };
   } catch {
@@ -32,15 +33,14 @@ function readCallback<Draft>(agentId: string, storageKey: string): Callback<Draf
   }
 }
 
-export function setupGitHub<Draft>(
+export function setupGitHub(
   section: HTMLElement,
   request: (body: GitHubRequest) => Promise<void>,
   agentId: string,
-  saveDraft: () => Draft,
 ) {
   section.innerHTML = `
     <h3>GitHub App</h3>
-    <form method="post" target="_self" hidden>
+    <form method="post" target="_blank" rel="noopener" hidden>
       <div class="model-fields">
         <label>Permissions
           <select class="github-permissions">
@@ -103,7 +103,7 @@ export function setupGitHub<Draft>(
   const redirect = new URL('/settings/agents', location.origin);
   redirect.searchParams.set('agent', agentId);
   redirect.searchParams.set('tab', 'workspace');
-  let callback = readCallback<Draft>(agentId, storageKey);
+  let callback = readCallback(agentId, storageKey);
   const pending = callback?.pending;
   let app: GitHubInfo | undefined;
   let busy = false;
@@ -203,7 +203,6 @@ export function setupGitHub<Draft>(
         name: `Cloud Agents ${state.slice(0, 8)}`,
         url: 'https://github.com/jjjacobsen/cloud-agents',
         redirect_url: redirect.href,
-        hook_attributes: { active: false },
         public: false,
         default_permissions: {
           contents: 'write',
@@ -213,8 +212,9 @@ export function setupGitHub<Draft>(
           }),
         },
       });
-      const saved: Pending<Draft> = { state, expires: Date.now() + 3_600_000, preset: selected, organization: org, administration: admin, draft: saveDraft() };
-      sessionStorage.setItem(storageKey, JSON.stringify(saved));
+      // The callback runs in another tab. Never share the code or Workspace drafts.
+      const saved: Pending = { state, expires: Date.now() + 3_600_000, preset: selected, organization: org, administration: admin };
+      localStorage.setItem(storageKey, JSON.stringify(saved));
     } catch {
       event.preventDefault();
       notice = { text: 'Could not start GitHub setup in this tab', error: true };
@@ -224,5 +224,5 @@ export function setupGitHub<Draft>(
   check.addEventListener('click', () => void run({ action: 'github-check' }, 'Refreshing GitHub access…'));
   disconnect.addEventListener('click', () => void run({ action: 'github-disconnect' }, 'Disconnecting…', 'Disconnected from this agent'));
 
-  return { update, draft: pending?.draft, setBusy(value: boolean) { busy = value; render(); } };
+  return { update, setBusy(value: boolean) { busy = value; render(); } };
 }

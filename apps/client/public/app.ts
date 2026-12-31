@@ -1687,6 +1687,11 @@ function renderAgentSettings(routeChanged = false) {
 type RepositoryTarget = 'primary' | 'replace' | 'additional';
 const repositoryUrl = /^(?:git@[\w.-]+:[\w][\w.-]*\/[\w][\w.-]*\.git|https:\/\/[\w.-]+\/[\w][\w.-]*\/[\w][\w.-]*)$/;
 
+const githubUpdates = new BroadcastChannel('cloud-agents-github');
+githubUpdates.onmessage = ({ data }) => {
+  editors.get(data)?.querySelector<HTMLButtonElement>('.workspace-retry')?.click();
+};
+
 function setupWorkspace(editor: HTMLElement, agentId: string) {
   const section = editor.querySelector<HTMLElement>('.workspace-settings')!;
   const fields = section.querySelector('fieldset')!;
@@ -1699,7 +1704,6 @@ function setupWorkspace(editor: HTMLElement, agentId: string) {
   const list = section.querySelector<HTMLUListElement>('.workspace-repositories')!;
   const rowTemplate = section.querySelector<HTMLTemplateElement>('.workspace-repository-row')!;
   const identity = section.querySelector<HTMLFormElement>('.workspace-identity')!;
-  const identityDetails = identity.closest('details')!;
   const name = identity.querySelector<HTMLInputElement>('[name="name"]')!;
   const email = identity.querySelector<HTMLInputElement>('[name="email"]')!;
   const publicKey = section.querySelector('.workspace-key code')!;
@@ -1724,23 +1728,15 @@ function setupWorkspace(editor: HTMLElement, agentId: string) {
   const retry = section.querySelector<HTMLButtonElement>('.workspace-retry')!;
   const rows = new Map<string, HTMLElement>();
   const keys = new Map<string, string>();
-  let drafts: Partial<Record<RepositoryTarget, string>> = {};
+  const drafts: Partial<Record<RepositoryTarget, string>> = {};
   let granted: string[] = [];
   let occupied = false;
   let target: RepositoryTarget | undefined;
   let busy = false;
   const github = setupGitHub(editor.querySelector<HTMLElement>('.github-settings')!, async body => {
     update(await send(body), body);
-  }, agentId, () => ({
-    target,
-    drafts: target ? { ...drafts, [target]: url.value } : drafts,
-    name: name.value !== name.defaultValue ? name.value : undefined,
-    email: email.value !== email.defaultValue ? email.value : undefined,
-    deployUrl: deployUrl.value,
-    identityOpen: identityDetails.open,
-    sshOpen: ssh.open,
-  }));
-  if (github.draft) drafts = github.draft.drafts;
+    githubUpdates.postMessage(agentId);
+  }, agentId);
 
   function setStatus(message: string, error = false) {
     status.toggleAttribute('data-error', error);
@@ -1851,15 +1847,6 @@ function setupWorkspace(editor: HTMLElement, agentId: string) {
     fields.hidden = false;
     retry.hidden = true;
     updatePicker(info.github?.repositories ?? []);
-    if (initial && github.draft) {
-      const draft = github.draft;
-      name.value = draft.name ?? info.name;
-      email.value = draft.email ?? info.email;
-      deployUrl.value = draft.deployUrl;
-      identityDetails.open = draft.identityOpen;
-      ssh.open = draft.sshOpen;
-      stage(draft.target);
-    }
     renderDeployKey();
     if (focused === generate && generate.hidden) copy.focus({ preventScroll: true });
     if (body.action === 'clone' && repository.contains(focused)) {
