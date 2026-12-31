@@ -734,7 +734,32 @@ form.settings-card { display: grid; gap: 12px; }
 .workspace-repositories { margin: 0; padding: 0; list-style: none; }
 .workspace-repositories li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .workspace-repository { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
-.workspace-fields summary { cursor: pointer; }
+.workspace-fields > details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  list-style: none;
+  cursor: pointer;
+}
+.workspace-fields > details > summary::-webkit-details-marker { display: none; }
+.workspace-fields > details > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.workspace-fields > details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+.workspace-fields > details > summary:is(:hover, :focus-visible) { background: var(--hover); }
+.workspace-fields > details > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
 .workspace-fields details > :not(summary) { margin-top: 8px; }
 .workspace-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
 .workspace-settings .save-status { block-size: 3em; overflow: auto; overflow-wrap: anywhere; }
