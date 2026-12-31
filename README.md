@@ -118,7 +118,7 @@ In **Settings → Agents → Skills** or through an explicit request to the agen
 
 - **Local**: Upload files or install from a VM path. Edit the copy in `~/.cloud-agents-skills`. Existing copies without saved sources stay local
 - **Snapshot**: Install from a public GitHub URL. **Update** replaces the copy from that URL, including local edits, after validation
-- **Linked**: Select a trusted checkout and the folder containing `SKILL.md`. The next turn uses local changes without a pull. Converting an installed skill keeps its previous files. **Unlink** never removes repository files
+- **Linked**: Select a trusted checkout with `SKILL.md` at its root. For a skill in a subfolder, ask the agent to link its path. The next turn uses local changes without a pull. Converting an installed skill keeps its previous files. **Unlink** never removes repository files
 
 In **Settings → Agents → Skills**, upload a trusted folder or a single `SKILL.md`, or paste a public GitHub repository, folder or `SKILL.md` link. The skill folder must contain a `SKILL.md` with `name` and `description` in its YAML header. Use lowercase letters, numbers and single hyphens for the name. Limit: 200 files, 4 MiB total. Review scripts and instructions before installing. Agents and subagents can use them with the agent's permissions
 

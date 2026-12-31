@@ -1678,6 +1678,8 @@ function renderAgentSettings(routeChanged = false) {
       else if (tab === 'skills') setupSkills(panel, agent.id);
       else if (tab === 'mcp') setupMcp(panel, agent.id);
       else if (tab === 'workspace') setupWorkspace(editor, agent.id);
+    } else if (tab === 'skills' && routeChanged) {
+      panel.querySelector<HTMLButtonElement>('.skills-reload')!.click();
     } else if (tab === 'workspace' && routeChanged && agents.some(entry => entry.id === agent.id && entry.status !== 'offline')) {
       retryWorkspace();
     }

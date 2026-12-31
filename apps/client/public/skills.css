@@ -28,6 +28,6 @@
 }
 .skills-github > label, .skills-link form > :is(label, .select-field) { flex: 1 1 14rem; }
 .skills-link form { margin-top: 8px; }
-.skills-footer { display: flex; align-items: start; gap: 8px; }
-.skills-footer .save-status { display: block; flex: 1; block-size: 3em; overflow: auto; overflow-wrap: anywhere; }
+.skills-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.skills-settings > .save-status { display: block; block-size: 3em; overflow: auto; overflow-wrap: anywhere; }
 .skills-settings[data-saving] :is(.skills-actions button, .skills-row-actions button, button[type="submit"], .skills-reload) { opacity: .55; cursor: default; }

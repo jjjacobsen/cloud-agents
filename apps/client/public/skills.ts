@@ -51,7 +51,10 @@ export function setupSkills(section: HTMLElement, id: string) {
   editors.set(section, id);
   section.classList.add('skills-settings');
   section.innerHTML = `
-    <h3>Skills</h3>
+    <div class="skills-heading">
+      <h3>Skills</h3>
+      <button class="secondary skills-reload" type="button" title="Refresh installed skills and repositories">Refresh</button>
+    </div>
     <p class="skills-warning">Install only trusted skills. They can use the agent’s tools and credentials</p>
     <fieldset class="skills-fields">
       <ul class="skills-list" aria-label="Installed skills" hidden></ul>
@@ -69,16 +72,12 @@ export function setupSkills(section: HTMLElement, id: string) {
         <summary>Link repository skill</summary>
         <form method="post">
           <label>Repository<select disabled data-select-search><option value="" selected disabled hidden>Select a repository</option></select></label>
-          <label>Folder (blank for repository root)<input maxlength="4095" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
           <button class="secondary skills-link-save" type="submit" disabled>Link skill</button>
           <button class="secondary skills-link-cancel" type="button" hidden>Cancel conversion</button>
         </form>
       </details>
     </fieldset>
-    <div class="skills-footer">
-      <p class="save-status" role="status"></p>
-      <button class="secondary skills-reload" type="button">Reload skills</button>
-    </div>`;
+    <p class="save-status" role="status"></p>`;
 
   const fields = section.querySelector('fieldset')!;
   const list = section.querySelector('ul')!;
@@ -87,7 +86,6 @@ export function setupSkills(section: HTMLElement, id: string) {
   const link = section.querySelector<HTMLDetailsElement>('.skills-link')!;
   const linkForm = link.querySelector('form')!;
   const repo = linkForm.querySelector('select')!;
-  const folder = linkForm.querySelector('input')!;
   const linkSave = linkForm.querySelector<HTMLButtonElement>('.skills-link-save')!;
   const cancel = linkForm.querySelector<HTMLButtonElement>('.skills-link-cancel')!;
   const status = section.querySelector('.save-status')!;
@@ -106,7 +104,7 @@ export function setupSkills(section: HTMLElement, id: string) {
     cancel.hidden = !skill;
     if (skill) {
       link.open = true;
-      (repo.disabled ? folder : linkForm.querySelector<HTMLButtonElement>('.select-trigger')!).focus();
+      (repo.disabled ? cancel : linkForm.querySelector<HTMLButtonElement>('.select-trigger')!).focus();
     }
   }
 
@@ -157,7 +155,7 @@ export function setupSkills(section: HTMLElement, id: string) {
       path.textContent = skill.path;
       origin.hidden = skill.type !== 'snapshot';
       if (skill.type === 'snapshot') origin.href = origin.textContent = skill.url;
-      preserved.textContent = skill.type === 'linked' && skill.preservedPath ? `Previous copy: ${skill.preservedPath}` : '';
+      preserved.textContent = skill.type === 'linked' && skill.preservedPath ? `Inactive copy: ${skill.preservedPath}` : '';
       problem.textContent = skill.problem ?? '';
       update.hidden = skill.type !== 'snapshot';
       convert.hidden = skill.type === 'linked';
@@ -219,7 +217,7 @@ export function setupSkills(section: HTMLElement, id: string) {
       if (!response.ok) throw new Error('Could not update skills');
       if (data.action === 'github' && url.value.trim() === data.url) github.reset();
       if (data.action === 'link') {
-        if (repo.value === (data.location.repository ?? primary) && folder.value.trim() === data.location.path) {
+        if (repo.value === (data.location.repository ?? primary)) {
           linkForm.reset();
           linkSave.disabled = true;
           refreshSelect(repo);
@@ -283,13 +281,13 @@ export function setupSkills(section: HTMLElement, id: string) {
   linkForm.addEventListener('submit', event => {
     event.preventDefault();
     if (busy || !repo.value) return;
-    if (converting && !confirm(`Link /${converting.name} to this repository folder and keep the previous copy in the VM?`)) return;
-    void request({ action: 'link', name: converting?.id, location: { repository: repo.value === primary ? null : repo.value, path: folder.value.trim() } });
+    if (converting && !confirm(`Link /${converting.name} to this repository? The current files will stay in the VM as an inactive copy.`)) return;
+    void request({ action: 'link', name: converting?.id, location: { repository: repo.value === primary ? null : repo.value, path: '' } });
   });
   cancel.addEventListener('click', () => {
     if (busy) return;
     setConversion();
-    linkSave.focus();
+    linkForm.querySelector<HTMLButtonElement>('.select-trigger')!.focus();
   });
   const load = () => void request({ action: 'list' });
   reload.addEventListener('click', load);
