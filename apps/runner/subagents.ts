@@ -6,6 +6,8 @@ import type { WorkerActivity } from '../../packages/protocol/index.ts';
 
 export const subagentName = 'subagent';
 const maxSummary = 4000;
+const maxRepeated = 16_384;
+const runawaySummary = 'Worker stopped because the model repeated one character excessively. Retry with a new worker or continue without it.';
 const workerInstructions = 'You are a temporary worker, not the orchestrator. Do only the assigned work, and do it yourself. If asked to implement a change, make the change instead of returning only a plan. Do not delegate or coordinate other tasks. Return a concise summary of results, changes, and blockers. Do not copy raw tool output.';
 
 export function workerActivity(details: unknown) {
@@ -41,6 +43,34 @@ function toolLines(entries: ConversationView['entries'], bash: string | undefine
   const lines = [...tools.values()].slice(bash ? -11 : -12);
   if (bash) lines.push(bash);
   return lines.join('\n');
+}
+
+function runawayTask(live: LiveState, previous: LiveState | undefined) {
+  const { run, generation } = live;
+  if (!run || !generation?.message) return;
+  const before = previous?.run?.taskId === run.taskId && previous.generation?.attempt === generation.attempt
+    ? previous.generation.message : undefined;
+  const repeats = generation.message.content.some((block, index) => {
+    if (block.type !== 'text' && block.type !== 'thinking') return false;
+    const text = block.type === 'text' ? block.text : block.thinking;
+    if (text.length < maxRepeated) return false;
+    const prior = before?.content[index];
+    const old = block.type === 'text' && prior?.type === 'text' ? prior.text
+      : block.type === 'thinking' && prior?.type === 'thinking' ? prior.thinking : undefined;
+    if (old === text) return false;
+    // Scan the new text plus enough overlap for a repeat split across updates. A character can use two code units.
+    const start = old !== undefined && old.length < text.length
+      ? Math.max(0, old.length - 2 * (maxRepeated - 1)) : 0;
+    let last = '';
+    let count = 0;
+    for (const character of text.slice(start)) {
+      count = character === last ? count + 1 : 1;
+      if (count === maxRepeated) return true;
+      last = character;
+    }
+    return false;
+  });
+  if (repeats) return run.taskId;
 }
 
 export function makeSubagents(getHarness: () => Harness, workerModel: () => AgentChange | undefined) {
@@ -85,7 +115,8 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
           });
           return child.id;
         }, ctx);
-        const conversation = (await getHarness().conversation(id, ctx))!;
+        const harness = getHarness();
+        const conversation = (await harness.conversation(id, ctx))!;
         const { model, thinkingLevel } = await conversation.agent(ctx);
         const activity = {
           ...identity,
@@ -95,8 +126,18 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
         const watch = await conversation.watch(ctx);
         let bash: string | undefined;
         let lastTools: string | undefined;
+        let previous: LiveState | undefined;
+        let runaway = false;
         async function update({ docs, entries }: ConversationView) {
           const live = docs[LiveDoc.definition.kind] as LiveState;
+          const taskId = runaway ? undefined : runawayTask(live, previous);
+          previous = live;
+          if (taskId !== undefined) {
+            runaway = true;
+            // Abort the worker generation, not its owning tool call. Durable settles the submission and records usage.
+            runaway = await harness.abortTask(taskId, ctx) === 'marked';
+            if (runaway) return;
+          }
           bash = latestBash(entries) ?? bash;
           const tools = toolLines(entries, bash, live.tools);
           if (tools === lastTools) return;
@@ -115,7 +156,9 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
             : undefined;
           const text = answer?.role === 'assistant' ? contentText(answer.content).trim() : '';
           const summary = (text.length > maxSummary ? `${text.slice(0, maxSummary - 1)}…` : text)
-            || (result.status === 'unanswered' ? `Worker failed: ${result.reason}` : 'Worker ended without a summary');
+            || (result.status === 'unanswered'
+              ? runaway && result.reason === 'aborted' ? runawaySummary : `Worker failed: ${result.reason}`
+              : 'Worker ended without a summary');
           const recent = await conversation.entries({}, 50, undefined, ctx);
           const entries = [...recent.items].reverse();
           const tools = toolLines(entries, latestBash(entries) ?? bash);

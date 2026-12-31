@@ -231,9 +231,10 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
     const { author } = item.entry.data as { author: string };
     return [`${author}: ${attachmentNames(contentText(item.content))}`];
   });
-  const status = live.runFailure || live.compactionFailure ? 'error'
+  const stopped = live.runFailure?.reason === 'aborted';
+  const status = (live.runFailure && !stopped) || live.compactionFailure ? 'error'
     : live.run || live.compactions?.length ? 'running'
-    : messages.length || committed.hasEarlier ? 'finished' : 'idle';
+    : stopped ? 'idle' : messages.length || committed.hasEarlier ? 'finished' : 'idle';
   return { ...committed, status, messages, queue, compacting: Boolean(live.compactions?.length) };
 }
 
