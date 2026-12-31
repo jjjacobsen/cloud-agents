@@ -15,6 +15,10 @@ const fields = {
   timezone: { type: 'string', maxLength: 128, description: 'IANA zone, for example Etc/UTC. Required for schedule' },
   at: { type: 'string', description: 'ISO 8601 date and time with Z or a UTC offset. Required for once' },
   fresh: { type: 'boolean', description: 'Use a fresh automation thread instead of the main chat. Defaults to false' },
+  notification: {
+    type: 'string', enum: ['off', 'agent', 'always'],
+    description: 'off: no alerts (default on creation). agent: alert only if the agent calls notify_user once with a relevant custom message. Use this for requests like “alert me only if…” and put the criteria in the prompt. always: alert after every run, using the normal completion alert if notify_user was not called',
+  },
   options: {
     type: 'object', additionalProperties: false, description: 'Optional run target and final prompt. Use either minutes or tokens, not both. An empty object clears options',
     properties: {
@@ -52,19 +56,19 @@ export function makeAdminTools(active: (task: Task, ctx: Context) => Promise<Adm
     execute: (args, api, ctx) => execute({ action: 'instructions', ...args as { mode: 'append' | 'replace'; instructions: string } }, api, ctx),
   }), defineTool({
     name: 'list_automations',
-    description: `List automation IDs, schedules, and state for this agent only. Prompts and webhook credentials are not returned. ${permission}`,
+    description: `List automation IDs, schedules, notification modes, and state for this agent only. Prompts and webhook credentials are not returned. ${permission}`,
     callers: ['model'], executionMode: 'sequential', replay: 'safe',
     parameters: { type: 'object', properties: {}, additionalProperties: false } as const,
     execute: (_args, api, ctx) => execute({ action: 'list' }, api, ctx),
   }), defineTool({
     name: 'create_automation',
-    description: `Create a recurring, one-time, or webhook automation for this agent only. Specify the time zone or offset for timed triggers. Use Settings → Automations to issue webhook credentials. ${permission}`,
+    description: `Create a recurring, one-time, or webhook automation for this agent only. Set notification to match the human’s request for alerts. Specify the time zone or offset for timed triggers. Use Settings → Automations to issue webhook credentials. ${permission}`,
     callers: ['model'], executionMode: 'sequential',
     parameters: { type: 'object', additionalProperties: false, required: ['name', 'prompt', 'trigger'], properties: fields } as const,
     execute: (args, api, ctx) => execute({ action: 'create', fields: args as AutomationFields }, api, ctx),
   }), defineTool({
     name: 'update_automation',
-    description: `Update only specified fields of an automation on this agent. List first to find the ID. When changing the trigger, supply its required fields. Options replace the previous options as a unit. Use Settings → Automations to issue webhook credentials. ${permission}`,
+    description: `Update only specified fields of an automation on this agent. List first to find the ID. Set notification to change alert behavior without disabling the automation. Omit notification to keep the existing mode. When changing the trigger, supply its required fields. Options replace the previous options as a unit. Use Settings → Automations to issue webhook credentials. ${permission}`,
     callers: ['model'], executionMode: 'sequential',
     parameters: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idField, ...fields } } as const,
     execute: ({ id, ...patch }, api, ctx) => execute({ action: 'update', id, fields: patch }, api, ctx),

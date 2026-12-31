@@ -68,8 +68,23 @@ function pageAlerts() {
     localStorage.getItem(pageAlertKey()) === 'on';
 }
 
-export async function completionAlert(name: string) {
-  if (paired && pageAlerts()) new Notification('Cloud Agents', { body: `${name} finished a turn`, tag: 'cloud-agents' });
+export async function completionAlert(name: string, message?: string, thread?: string, slug?: string) {
+  if (paired && pageAlerts()) {
+    const custom = message?.trim();
+    const notice = new Notification('Cloud Agents', {
+      body: custom ? `${name}: ${custom}` : `${name} finished a turn`,
+      tag: custom || thread ? undefined : 'cloud-agents',
+    });
+    if (slug) {
+      const path = `/c/${encodeURIComponent(slug)}` + (thread ? `?thread=${encodeURIComponent(thread)}` : '');
+      const device = preferences!.device;
+      notice.onclick = () => {
+        notice.close();
+        window.focus();
+        if (paired && preferences?.device === device && location.pathname + location.search !== path) location.assign(path);
+      };
+    }
+  }
   if (polling || !paired || !preferences?.sound || audio?.state !== 'running') return;
   polling = true;
   const context = audio;

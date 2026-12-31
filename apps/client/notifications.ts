@@ -25,6 +25,8 @@ type Target = {
   push_id: string | null;
   push_agent: string | null;
   push_slug: string | null;
+  push_message: string | null;
+  push_thread: string | null;
   pushed_at: number;
 };
 
@@ -45,9 +47,13 @@ function store() {
       device_id TEXT PRIMARY KEY, endpoint TEXT UNIQUE, subject TEXT,
       sound INTEGER NOT NULL DEFAULT 0, tested_at INTEGER NOT NULL DEFAULT 0,
       last_run TEXT, push_id TEXT, push_agent TEXT, push_slug TEXT, pushed_at INTEGER,
-      ping_agent TEXT, ping_at INTEGER
+      ping_agent TEXT, ping_at INTEGER, push_message TEXT, push_thread TEXT
     );
   `);
+  const columns = db.prepare('PRAGMA table_info(targets)').all();
+  for (const column of ['push_message', 'push_thread']) {
+    if (!columns.some(row => row.name === column)) db.exec(`ALTER TABLE targets ADD COLUMN ${column} TEXT`);
+  }
   return database = db;
 }
 
@@ -79,7 +85,8 @@ function vapid() {
 
 function clearEndpoint(deviceId: string, endpoint: string) {
   store().prepare(`UPDATE targets SET endpoint = NULL, subject = NULL, push_id = NULL,
-    push_agent = NULL, push_slug = NULL, pushed_at = NULL WHERE device_id = ? AND endpoint = ?`).run(deviceId, endpoint);
+    push_agent = NULL, push_slug = NULL, push_message = NULL, push_thread = NULL, pushed_at = NULL
+    WHERE device_id = ? AND endpoint = ?`).run(deviceId, endpoint);
 }
 
 const tokens = new Map<string, { expires: number; header: string }>();
@@ -144,6 +151,10 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
   json(res, 400, { error: 'Expected a JSON object' });
 }
 
+function agentPath(slug: string, thread: string | null) {
+  return `/c/${encodeURIComponent(slug)}` + (thread ? `?thread=${encodeURIComponent(thread)}` : '');
+}
+
 export async function notifications(req: IncomingMessage, res: ServerResponse, device: Device, lookupAgent: (id: string) => { name: string; slug: string } | undefined): Promise<void> {
   const db = store();
   const getTarget = () => db.prepare('SELECT * FROM targets WHERE device_id = ?').get(device.id) as Target | undefined;
@@ -151,15 +162,23 @@ export async function notifications(req: IncomingMessage, res: ServerResponse, d
     const query = new URLSearchParams(req.url!.split('?', 2)[1]);
     const target = getTarget();
     const id = query.get('id');
+    const routeAgent = query.get('agent');
+    if (routeAgent !== null) {
+      // Recheck access when an older custom alert no longer owns the pending slot.
+      const agent = target?.endpoint && query.get('device') === device.id && allowed(device, routeAgent) && lookupAgent(routeAgent);
+      return json(res, 200, agent ? { path: agentPath(agent.slug, query.get('thread')) } : null);
+    }
     if (query.has('pending') || id !== null) {
       if (!target?.endpoint || !target.push_id ||
         (target.push_agent && !allowed(device, target.push_agent)) ||
         target.pushed_at <= Date.now() - (id === null ? pushLifetime : clickLifetime) ||
         (id !== null && target.push_id !== id)) return json(res, 200, null);
       const agent = target.push_agent ? lookupAgent(target.push_agent) : undefined;
-      return json(res, 200, id === null ? { id: target.push_id, name: agent?.name } : {
-        path: agent ? `/c/${encodeURIComponent(agent.slug)}` : '/',
-      });
+      if (id !== null) return json(res, 200, { path: agent ? agentPath(agent.slug, target.push_thread) : '/' });
+      const route = agent && (target.push_message || target.push_thread) ? {
+        device: device.id, agent: target.push_agent, thread: target.push_thread, expires: target.pushed_at + clickLifetime,
+      } : undefined;
+      return json(res, 200, { id: target.push_id, name: target.push_agent ? agent?.name : null, message: route && target.push_message, route });
     }
     return json(res, 200, {
       device: device.id, alerts: Boolean(target?.endpoint), sound: Boolean(target?.sound),
@@ -183,7 +202,7 @@ export async function notifications(req: IncomingMessage, res: ServerResponse, d
       if (previous) clearEndpoint(previous.device_id as string, endpoint);
       db.prepare(`INSERT INTO targets (device_id, endpoint, subject) VALUES (?, ?, ?)
         ON CONFLICT(device_id) DO UPDATE SET endpoint = excluded.endpoint, subject = excluded.subject,
-        push_id = NULL, push_agent = NULL, push_slug = NULL, pushed_at = NULL`)
+        push_id = NULL, push_agent = NULL, push_slug = NULL, push_message = NULL, push_thread = NULL, pushed_at = NULL`)
         .run(device.id, endpoint, req.headers.origin!);
       break;
     }
@@ -211,8 +230,8 @@ export async function notifications(req: IncomingMessage, res: ServerResponse, d
       if (!target?.endpoint) return json(res, 409, { error: 'Enable browser alerts first' });
       const now = Date.now();
       if (now - target.tested_at < 5000) return json(res, 429, { error: 'Wait before sending another test alert' });
-      db.prepare(`UPDATE targets SET tested_at = ?, push_id = ?, push_agent = NULL, push_slug = NULL, pushed_at = ?
-        WHERE device_id = ?`).run(now, randomUUID(), now, device.id);
+      db.prepare(`UPDATE targets SET tested_at = ?, push_id = ?, push_agent = NULL, push_slug = NULL,
+        push_message = NULL, push_thread = NULL, pushed_at = ? WHERE device_id = ?`).run(now, randomUUID(), now, device.id);
       if (!await sendPush(target)) return json(res, 502, { error: 'The push service did not accept the test alert' });
       break;
     }
@@ -224,6 +243,7 @@ export async function notifications(req: IncomingMessage, res: ServerResponse, d
 
 export async function notify(
   agent: { id: string; name: string; slug: string }, runId: string, lookup: (id: string) => Device | undefined,
+  message?: string, thread?: string,
 ): Promise<void> {
   const db = store();
   const targets = db.prepare('SELECT * FROM targets WHERE endpoint IS NOT NULL OR sound = 1').all() as Target[];
@@ -231,12 +251,15 @@ export async function notify(
     push_id = CASE WHEN endpoint IS NOT NULL THEN ? END,
     push_agent = CASE WHEN endpoint IS NOT NULL THEN ? END,
     push_slug = CASE WHEN endpoint IS NOT NULL THEN ? END,
+    push_message = CASE WHEN endpoint IS NOT NULL THEN ? END,
+    push_thread = CASE WHEN endpoint IS NOT NULL THEN ? END,
     pushed_at = CASE WHEN endpoint IS NOT NULL THEN ? END,
     ping_agent = CASE WHEN sound = 1 THEN ? END,
     ping_at = CASE WHEN sound = 1 THEN ? END
     WHERE device_id = ? AND last_run IS NOT ?`);
   const run = createHash('sha256').update(JSON.stringify([agent.id, runId])).digest('base64url');
   const now = Date.now();
+  const custom = message || null;
   await Promise.all(targets.map(async target => {
     const device = lookup(target.device_id);
     if (!device) {
@@ -245,7 +268,7 @@ export async function notify(
       return;
     }
     if (!allowed(device, agent.id)) return;
-    const { changes } = update.run(run, randomUUID(), agent.id, agent.slug, now, agent.id, now, target.device_id, run);
+    const { changes } = update.run(run, randomUUID(), agent.id, agent.slug, custom, thread ?? null, now, agent.id, now, target.device_id, run);
     if (changes && target.endpoint) await sendPush(target);
   }));
 }

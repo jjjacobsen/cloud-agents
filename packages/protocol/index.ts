@@ -1,7 +1,7 @@
 import type { ViewerRequest, ViewerResponse } from './viewer.ts';
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
-import type { RunOptions, RunStats } from './runs.ts';
+import type { AutomationNotification, RunOptions, RunStats } from './runs.ts';
 import type { UsageRequest, UsageResult } from './usage.ts';
 import type { McpRequest, McpResult } from './mcp.ts';
 import type { SkillRequest, SkillResult } from './skills.ts';
@@ -118,7 +118,7 @@ export type FeedbackResult = { command?: string; incomplete?: boolean; unclear?:
 export type WebAppRequest = { name?: string; path?: string };
 export type WebAppResult = { apps: string[] } | { body: string; kind: 'html' | 'json' } | { error: string };
 
-export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec; adminGrant?: string })
+export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec; adminGrant?: string; notification?: AutomationNotification })
   | { type: 'watchThreads'; ids: string[] }
   | { type: 'threads'; id: string; automation: string }
   | ViewerRequest
@@ -148,7 +148,7 @@ export type ResourceMachine = { id: string; name: string; kind: 'client' | 'host
 export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'resources'; resources: Resources }
   | { type: 'controlError'; id: string; message: string }
-  | { type: 'completion'; id: string }
+  | { type: 'completion'; id: string; message?: string; thread?: string }
   | { type: 'handoff'; id: string; runId: string; text: string }
   | { type: 'adminTool'; id: string; runId: string; grant: string; request: AdminToolRequest }
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }

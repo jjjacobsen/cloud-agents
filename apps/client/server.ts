@@ -244,7 +244,9 @@ function openTerminal(peer: WebSocket, agent: string, device: Device) {
   runner.send(JSON.stringify({ type: 'terminalOpen', id } satisfies TerminalRequest));
 }
 
-function sendDirectory(peer: WebSocket, device: Device, completed?: string, layout = agentLayout()) {
+type Completion = { agent: string; message?: string; thread?: string };
+
+function sendDirectory(peer: WebSocket, device: Device, completed?: Completion, layout = agentLayout()) {
   const entries = [...agents.values()].map(({ info }) => info).filter(info => allowed(device, info.id))
     .map(info => androidHost(info.id) ? { ...info, android: true } : info);
   if (!device.admin) {
@@ -255,10 +257,12 @@ function sendDirectory(peer: WebSocket, device: Device, completed?: string, layo
       return agents.length ? [{ ...item, agents }] : [];
     });
   }
-  peer.send(JSON.stringify({ type: 'agents', completed: entries.find(agent => agent.id === completed)?.name, agents: entries.sort((a, b) => a.id.localeCompare(b.id)), layout }));
+  const agent = completed && entries.find(entry => entry.id === completed.agent);
+  const alert = agent && { completed: agent.name, slug: agent.slug, message: completed.message, thread: completed.thread };
+  peer.send(JSON.stringify({ type: 'agents', ...alert, agents: entries.sort((a, b) => a.id.localeCompare(b.id)), layout }));
 }
 
-function publishAgents(completed?: string) {
+function publishAgents(completed?: Completion) {
   for (const [peer, client] of clients) {
     if (!client.agent && peer.readyState === WebSocket.OPEN) sendDirectory(peer, client.device, completed);
   }
@@ -787,8 +791,10 @@ function register(peer: WebSocket, id: string) {
       return;
     }
     if (parsed.type === 'completion') {
-      void notify(entry.info, parsed.id, lookupDevice).catch(() => console.error('Could not deliver completion alert'));
-      publishAgents(id);
+      const message = typeof parsed.message === 'string' ? parsed.message.trim().slice(0, 180).toWellFormed() : undefined;
+      const thread = typeof parsed.thread === 'string' ? parsed.thread : undefined;
+      void notify(entry.info, parsed.id, lookupDevice, message, thread).catch(() => console.error('Could not deliver completion alert'));
+      publishAgents({ agent: id, message, thread });
       return;
     }
     if (parsed.type === 'catalog') {

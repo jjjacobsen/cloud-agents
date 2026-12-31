@@ -113,7 +113,7 @@ async function start(config: RunnerConfig) {
   }, selected, guest, config, runId => {
     // Bind the alert to the connection that saw the settlement, not a later reconnect.
     const connection = socket;
-    if (connection?.readyState === WebSocket.OPEN) return () => send(connection, { type: 'completion', id: runId });
+    if (connection?.readyState === WebSocket.OPEN) return (message, thread) => send(connection, { type: 'completion', id: runId, message, thread });
   }, sendAdmin, sendHandoff, (thread, message) => send(socket, { type: 'threadError', thread, message }));
   model = selected;
   return started;
@@ -451,7 +451,7 @@ function connect() {
     }
     submitting++;
     try {
-      await session.submit(id, author, text, images, options, handoff, message.thread, message.fresh, adminGrant);
+      await session.submit(id, author, text, images, options, handoff, message.thread, message.fresh, adminGrant, message.notification);
       send(connection, { type: 'ack', id });
     } catch {
       const files = images?.some(picture => picture.mimeType === 'application/octet-stream');

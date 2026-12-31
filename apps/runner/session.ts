@@ -36,7 +36,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { guideFeedback } from './feedback.ts';
 import { localProviderId, type FeedbackRequest, type AuthorizationRequest, type Handoff, type HistoryPage, type RunnerConfig, type ThreadSpec, type View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
-import type { RunOptions, RunStats } from '../../packages/protocol/runs.ts';
+import type { AutomationNotification, RunOptions, RunStats } from '../../packages/protocol/runs.ts';
 import { attachmentNames, saveAttachments } from './attachments.ts';
 import { makeClassifier } from './classifier.ts';
 import type { HandoffSend } from './handoffs.ts';
@@ -652,7 +652,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
         if ('skills' in result) updateSkills(result.skills);
         return result;
       },
-      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec, adminGrant?: string) {
+      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec, adminGrant?: string, notification?: AutomationNotification) {
         const files = pictures.filter(picture => picture.mimeType === 'application/octet-stream');
         if (files.length && !guest) throw new Error('Files require an agent VM');
         if (files.some(file => file.fileName === undefined)) throw new Error('A file name is required');
@@ -670,7 +670,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
             ...visual.map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
           ] : input;
           return { content, images };
-        }, options, handoff, thread, fresh, adminGrant);
+        }, options, handoff, thread, fresh, adminGrant, notification);
       },
       control: runs.control,
       configure(config: RunnerConfig) {

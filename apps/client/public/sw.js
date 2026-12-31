@@ -20,12 +20,14 @@ self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 self.addEventListener('push', event => {
   event.waitUntil((async () => {
     const pending = await details('pending=1');
+    const name = pending?.name || 'An agent';
     await self.registration.showNotification('Cloud Agents', {
-      body: pending?.name === null ? 'Test alert' : `${pending?.name || 'An agent'} finished a turn`,
+      body: pending?.message ? `${name}: ${pending.message}`
+        : pending?.name === null ? 'Test alert' : `${name} finished a turn`,
       icon: '/icon.png',
-      tag: 'cloud-agents',
+      tag: pending?.route ? `cloud-agents-${pending.id}` : 'cloud-agents',
       renotify: true,
-      data: { id: pending?.id },
+      data: { id: pending?.id, route: pending?.route },
     });
   })());
 });
@@ -33,9 +35,14 @@ self.addEventListener('push', event => {
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   event.waitUntil((async () => {
-    const id = event.notification.data?.id;
-    const pending = id && await details(`id=${encodeURIComponent(id)}`);
-    const path = /^\/c\/[\w%-]+$/.test(pending?.path) ? pending.path : '/';
+    const { id, route } = event.notification.data ?? {};
+    let pending;
+    if (route && route.expires > Date.now()) {
+      const query = new URLSearchParams({ agent: route.agent, device: route.device });
+      if (route.thread) query.set('thread', route.thread);
+      pending = await details(query);
+    } else if (id) pending = await details(`id=${encodeURIComponent(id)}`);
+    const path = /^\/c\/[\w%-]+(?:\?thread=[\w%.!~*'()-]+)?$/.test(pending?.path) ? pending.path : '/';
     const url = new URL(path, self.location.origin).href;
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const matching = windows.find(client => client.url === url);

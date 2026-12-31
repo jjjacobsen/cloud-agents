@@ -21,6 +21,7 @@ export type RunStats = {
   cacheWrite: number;
   status: 'running' | 'finishing' | 'finished' | 'stopped' | 'failed';
 };
+export type AutomationNotification = 'off' | 'agent' | 'always';
 export type Automation = {
   id: string;
   agent: string;
@@ -32,6 +33,7 @@ export type Automation = {
   timezone?: string;
   at?: number;
   fresh?: boolean;
+  notification?: AutomationNotification;
   options?: RunOptions;
 };
 export type AutomationInfo = Automation & { pending: number; triggered?: boolean; last?: number; error?: string };

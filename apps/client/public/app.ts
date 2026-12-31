@@ -1450,8 +1450,8 @@ function startSession(profile: Device) {
   for (const link of settingsNav.querySelectorAll('a')) link.hidden = !sectionAllowed(link.pathname.split('/').at(-1)!, profile);
   syncRoute();
   stopDirectory = connect('/agents', data => {
-    const message: { type: 'agents'; agents: Agent[]; completed?: string; layout?: AgentLayout } = JSON.parse(data);
-    if (message.completed) void completionAlert(message.completed);
+    const message: { type: 'agents'; agents: Agent[]; completed?: string; message?: string; thread?: string; slug?: string; layout?: AgentLayout } = JSON.parse(data);
+    if (message.completed) void completionAlert(message.completed, message.message, message.thread, message.slug);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
     const wasLoading = Boolean(listState);

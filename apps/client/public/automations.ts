@@ -1,5 +1,5 @@
 import type { AutomationThread } from '../../../packages/protocol/index.ts';
-import type { Automation, AutomationInfo, AutomationList, AutomationRequest } from '../../../packages/protocol/runs.ts';
+import type { Automation, AutomationInfo, AutomationList, AutomationNotification, AutomationRequest } from '../../../packages/protocol/runs.ts';
 import { enhanceSelect, refreshSelect } from './controls.ts';
 import { setupCopy } from './copy.ts';
 import { runFields } from './runs.ts';
@@ -8,6 +8,7 @@ const endpoint = '/api/automations';
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const zones = [...new Set(['UTC', browserZone, ...Intl.supportedValuesOf('timeZone')])].sort();
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const notificationLabels: Record<AutomationNotification, string> = { off: 'Off', agent: 'When the agent decides', always: 'Every run' };
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const localDate = new Intl.DateTimeFormat(undefined, {
   year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric', timeZoneName: 'short',
@@ -105,6 +106,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
       </div>
       <label data-once>Date and time (${browserZone})<input type="datetime-local" name="once"></label>
       <p class="save-status" data-hook-note>Save to get the webhook URL and secret</p>
+      <label>Notifications<select name="notification"></select></label>
       <label class="choice"><input type="checkbox" name="fresh">Start each turn with fresh context</label>
       <div class="automation-run-fields"></div>
       <p class="save-status" data-form-status role="status"></p>
@@ -126,14 +128,16 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
   const day = get<HTMLSelectElement>('[name="day"]');
   const cron = get<HTMLInputElement>('[name="cron"]');
   const once = get<HTMLInputElement>('[name="once"]');
+  const notification = get<HTMLSelectElement>('[name="notification"]');
   const fresh = get<HTMLInputElement>('[name="fresh"]');
   const run = get('.automation-run-fields');
   const status = get('[data-form-status]');
-  const selects = [agent, trigger, preset, timezone, day];
+  const selects = [agent, trigger, preset, timezone, day, notification];
   let editing: Automation | undefined;
   let readRun: ReturnType<typeof runFields>;
 
   day.replaceChildren(...days.map((label, index) => new Option(label, String(index))));
+  notification.replaceChildren(...Object.entries(notificationLabels).map(([value, label]) => new Option(label, value)));
   for (const select of selects) enhanceSelect(select);
 
   function updateTrigger() {
@@ -195,6 +199,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
     day.value = schedule.day;
     cron.value = automation?.cron ?? '';
     once.value = automation?.at === undefined ? '' : localDateTime(automation.at);
+    notification.value = automation?.notification ?? 'off';
     fresh.checked = automation?.fresh ?? false;
     run.replaceChildren();
     readRun = runFields(run, automation?.options);
@@ -225,6 +230,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
           trigger: kind,
           ...(kind === 'schedule' ? { cron: cronExpression(), timezone: timezone.value } : {}),
           ...(kind === 'once' ? { at: onceInstant() } : {}),
+          notification: notification.value as AutomationNotification,
           fresh: fresh.checked,
           options: readRun(),
         },
@@ -454,6 +460,7 @@ function mountAutomations(admin: boolean) {
       assignedAgent?.name ?? 'Agent unavailable',
       enabled ? 'Enabled' : 'Disabled',
       trigger === 'webhook' ? 'Webhook' : trigger === 'once' ? `Once: ${localDate.format(automation.at!)}` : scheduleLabel(automation),
+      `Notifications: ${notificationLabels[automation.notification ?? 'off']}`,
       triggered && !pending ? 'Triggered' : '',
       pending ? `${pending} queued` : '',
       last === undefined ? '' : `Last turn: ${date.format(last)}`,

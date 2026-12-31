@@ -14,6 +14,7 @@
 }
 .skills-warning, .skills-list p { color: var(--muted); font-size: 13px; }
 .skills-list p:empty { display: none; }
+.skills-remove { flex: none; white-space: nowrap; }
 .skills-remove.secondary:not(:disabled) { color: var(--error); }
 .skills-remove.secondary:is(:hover, :focus-visible):not(:disabled) { background: var(--error-wash); }
 .skills-actions, .skills-github { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }

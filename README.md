@@ -82,6 +82,8 @@ Select the microphone to record for up to an hour (64 MiB maximum). The browser 
 
 In **Settings → Notifications**, enable alerts on each paired browser. The optional sound needs an open page. On iOS 16.4 or later, use Safari → Share → Add to Home Screen, open the installed app and pair it if prompted. Use **Send test alert**. The push service receives no chat content. Alerts can show the agent name on the lock screen when the browser can reach the web host. It does not need public inbound access
 
+Automation alerts default to **Off**, including for existing automations. Choose **When the agent decides** and describe the condition in the prompt, or **Every run** for a custom message or the usual completion alert. For example, ask in main chat: “Check for new themes nightly at 9 PM Eastern. Notify me only if there are new ones and include the count.” The message can appear on the lock screen of every subscribed device with access to that agent
+
 ## Turn controls and automations
 
 Expand **Queue** above the prompt to read pending messages. Use **Cancel** to remove one before it starts. To ask another agent for work, use **+ → Target and handoff → Hand off to agent** and describe the request in your prompt. The sending device needs access to both agents. The same pair can exchange up to five requests and five replies. Follow-ups stop when the task is complete. Both chats can see the exchanged text, not the other chat's history. The web host keeps undelivered messages while the destination is offline. Revoking access blocks further deliveries, not work already accepted by a runner

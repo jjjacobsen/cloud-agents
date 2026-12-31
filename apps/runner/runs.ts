@@ -7,9 +7,10 @@ import {
 } from '@earendil-works/pi-durable';
 import type { Handoff, RunAction, ThreadSpec } from '../../packages/protocol/index.ts';
 import type { ImageRef } from '../../packages/protocol/media.ts';
-import { validateOptions, type RunOptions, type RunStats } from '../../packages/protocol/runs.ts';
+import { validateOptions, type AutomationNotification, type RunOptions, type RunStats } from '../../packages/protocol/runs.ts';
 import { canSendHandoff, makeHandoffs, type HandoffSend } from './handoffs.ts';
 import { makeAdminTools, type AdminSend } from './admin-tools.ts';
+import { makeNotifyUser } from './notify-user.ts';
 import type { makeRunConfig } from './run-config.ts';
 import { Thread, ThreadCard, ThreadIds, ThreadRequest, threadIdPattern, type ThreadRecord } from './threads.ts';
 
@@ -22,12 +23,14 @@ export function runText(text: string) { return text.replace(marker, ''); }
 
 type Counters = Pick<RunStats, 'input' | 'output' | 'cacheRead' | 'cacheWrite'>;
 type Target = { thread: string; name: string; conversation: ConversationId };
-type Pending = { id: string; author: string; content: JsonRepresentation<UserInput>; images?: ImageRef[]; options: RunOptions; handoff?: Handoff; target?: Target };
+type Pending = { id: string; author: string; content: JsonRepresentation<UserInput>; images?: ImageRef[]; options: RunOptions; handoff?: Handoff; target?: Target; notification?: AutomationNotification };
 type Active = {
   id: string;
   options: RunOptions;
   handoff?: Handoff;
   target?: Target;
+  notification?: AutomationNotification;
+  notice?: { task: TaskId; message: string };
   submission: SubmissionId;
   firstTask: TaskId;
   placed: number;
@@ -67,6 +70,7 @@ function delta(total: Counters, baseline: Counters): Counters {
   };
 }
 
+function canNotify(mode?: AutomationNotification) { return mode === 'agent' || mode === 'always'; }
 function target({ minutes, tokens }: RunOptions) { return minutes !== undefined || tokens !== undefined; }
 function budget({ options, started, input, output, cacheWrite }: RunStats, now: number, answer?: Counters) {
   if (options.minutes !== undefined) {
@@ -81,7 +85,8 @@ function finishInstruction({ finalPrompt }: RunOptions) {
   return `${finishPrefix}Stop optional work and give the user a final answer now. Report any incomplete work or blockers. No padding.${finalPrompt ? ` Follow the user's final instructions:\n${finalPrompt}` : ''}`;
 }
 
-export type CompletionFor = (id: string) => (() => void) | undefined;
+type Completion = (message?: string, thread?: string) => void;
+export type CompletionFor = (id: string) => Completion | undefined;
 export type FinishedRun = { conversation: ConversationId; entry?: EntryId; receipt: RunStats };
 
 export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typeof makeRunConfig>, sendAdmin: AdminSend, sendHandoff?: HandoffSend) {
@@ -94,7 +99,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
   let scheduled = false;
   let sequence = Promise.resolve();
   let current: RunStats | undefined;
-  let settled: { id: SubmissionId; answered: boolean; alert?: () => void } | undefined;
+  let settled: { id: SubmissionId; answered: boolean; alert?: Completion } | undefined;
   let failed = false;
   let compacting = false;
   let legacyRunning = false;
@@ -145,8 +150,24 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
     if (!live?.run?.inputs.includes(active.submission) || !live.tools?.some(tool => tool.taskId === taskId)) return;
     return { id: active.id, grant };
   }, sendAdmin);
-  function toolsFor(handoff?: Handoff, allowAdmin = false) {
-    return { remove: [...(canSendHandoff(handoff) ? [] : handoffs.tools.remove), ...(allowAdmin ? [] : admin.tools)] };
+  const notifyUser = makeNotifyUser(({ conversationId: id, taskId, commit }, ctx, message) => commit(async tx => {
+    const active = (await tx.doc(RunQueue, root.id)).active;
+    if (!active || active.handoff || active.stop || !canNotify(active.notification) || id !== conversationId(active)) {
+      throw new Error('Only the active automation can set a notification');
+    }
+    const live = await tx.doc(LiveDoc, id);
+    if (!live.run?.inputs.includes(active.submission) || !live.tools?.some(tool => tool.taskId === taskId)) {
+      throw new Error('Only the active automation can set a notification');
+    }
+    if (active.notice) {
+      // Recovery can replay the tool after its decision was stored but before its result was committed.
+      if (active.notice.task === taskId) return;
+      throw new Error('This run already has a notification');
+    }
+    active.notice = { task: taskId, message };
+  }, ctx));
+  function toolsFor(handoff?: Handoff, allowAdmin = false, allowNotify = false) {
+    return { remove: [...(canSendHandoff(handoff) ? [] : handoffs.tools.remove), ...(allowAdmin ? [] : admin.tools), ...(allowNotify ? [] : [notifyUser])] };
   }
   async function used(scope: ConversationId | undefined, ctx: Context = context) {
     // Runs admitted by older runners have a store-wide baseline.
@@ -187,6 +208,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
 
   const extension = defineExtension({
     name: 'cloud-runs',
+    tools: [notifyUser],
     hooks: [hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
         if (!activeRun || api.conversationId !== conversationId(activeRun)) return;
@@ -238,7 +260,9 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
     if (settled?.id !== active.submission) return;
     const { alert } = settled;
     settled = undefined;
-    return alert;
+    if (!alert || active.notification === 'off' || (active.notification === 'agent' && !active.notice)) return;
+    if (active.notification === undefined) return () => alert();
+    return () => alert(active.notice?.message, active.target?.thread);
   }
 
   async function advance() {
@@ -279,7 +303,9 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
             };
             const entry = outcome.answer ?? outcome.entry;
             if (entry !== undefined) await tx.doc(RunReceipt, owner.id, String(entry), receipt);
-            if (finished.handoff || finished.stop || adminGrants.has(finished.id)) await configure(tx, owner.id, { tools: toolsFor() });
+            if (finished.handoff || finished.stop || canNotify(finished.notification) || adminGrants.has(finished.id)) {
+              await configure(tx, owner.id, { tools: toolsFor() });
+            }
             if (finished.target) {
               const saved = await tx.doc(Thread, root.id, finished.target.thread, null);
               saved.thread.status = receipt.status;
@@ -298,7 +324,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
         }
         runConfig.release();
         if (queue.length) {
-          const { id, author, content, images, options, handoff, target } = queue[0];
+          const { id, author, content, images, options, handoff, target, notification } = queue[0];
           const usageScope = target?.conversation ?? root.id;
           const targetConversation = await conversation(usageScope);
           const baseline = await used(usageScope);
@@ -318,10 +344,10 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
               entry: { kind: Prompt.kind, data: { id, author, ...(images ? { images } : {}) } },
             });
             await runConfig.pin(tx, targetConversation, targetLive.run!.first);
-            await configure(tx, targetConversation.id, { tools: toolsFor(handoff, !handoff && !target && adminGrants.has(id)) });
+            await configure(tx, targetConversation.id, { tools: toolsFor(handoff, !handoff && !target && adminGrants.has(id), canNotify(notification)) });
             if (target) (await tx.doc(Thread, root.id, target.thread, null)).thread.status = 'running';
             const next = { id, options, submission, baseline, usageScope, placed, firstTask: targetLive.run!.taskId,
-              ...(handoff ? { handoff } : {}), ...(target ? { target } : {}) };
+              ...(handoff ? { handoff } : {}), ...(target ? { target } : {}), ...(notification !== undefined ? { notification } : {}) };
             state.active = next;
             state.queue.shift();
             return next;
@@ -379,7 +405,8 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
       const owner = await conversation(conversationId(activeRun));
       const live = (await harness.snapshot(LiveDoc, owner.id, context))!;
       if (activeRun || live.run) await runConfig.restore(harness, owner, live.run?.first);
-      await root.configure({ tools: toolsFor(activeRun?.handoff) }, context);
+      if (owner.id !== root.id) await root.configure({ tools: toolsFor() }, context);
+      await owner.configure({ tools: toolsFor(activeRun?.handoff, false, !activeRun?.stop && canNotify(activeRun?.notification)) }, context);
     },
     async resume() {
       detach = harness.observeCommits({
@@ -424,8 +451,12 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
       }));
       return result;
     },
-    async submit(id: string, author: string, prepare: () => Promise<Pick<Pending, 'content' | 'images'>>, options: RunOptions = {}, handoff?: Handoff, threadId?: string, fresh?: ThreadSpec, adminGrant?: string) {
+    async submit(id: string, author: string, prepare: () => Promise<Pick<Pending, 'content' | 'images'>>, options: RunOptions = {}, handoff?: Handoff, threadId?: string, fresh?: ThreadSpec, adminGrant?: string, notification?: AutomationNotification) {
       const checked = validateOptions(options)!;
+      if (notification !== undefined && (handoff || adminGrant || (threadId !== undefined && !fresh)
+          || (notification !== 'off' && !canNotify(notification)))) {
+        throw new Error('Invalid automation notification mode');
+      }
       if (fresh !== undefined && (!fresh || typeof fresh.automation !== 'string' || !fresh.automation.trim()
           || typeof fresh.name !== 'string' || !fresh.name.trim() || (threadId !== undefined && threadId !== id))) {
         throw new Error('Invalid fresh automation thread');
@@ -464,7 +495,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
           if (target) await tx.doc(ThreadRequest, root.id, id, target.thread);
           (await tx.doc(RunQueue, root.id)).queue.push({
             id, author, content, options: checked, ...(images?.length ? { images } : {}),
-            ...(handoff ? { handoff } : {}), ...(target ? { target } : {}),
+            ...(handoff ? { handoff } : {}), ...(target ? { target } : {}), ...(notification !== undefined ? { notification } : {}),
           });
         }, context);
         if (adminGrant && !handoff && destination === undefined) adminGrants.set(id, adminGrant);
