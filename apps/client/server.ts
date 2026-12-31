@@ -560,6 +560,18 @@ function expireAccess(peer: WebSocket, expires: number) {
   check();
 }
 
+function watchPrivateLink(peer: WebSocket) {
+  let missedPongs = 0;
+  peer.on('pong', () => { missedPongs = 0; });
+  const timer = setInterval(() => {
+    if (peer.readyState !== WebSocket.OPEN) return;
+    if (missedPongs === 2) return peer.terminate();
+    missedPongs++;
+    peer.ping();
+  }, 30_000).unref();
+  peer.once('close', () => clearInterval(timer));
+}
+
 // Only the dedicated Access listener accepts the configured public hostname.
 for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
   const http = createServer((req, res) => {
@@ -593,8 +605,11 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
     const upgrades = route === 'terminal' || viewer ? interactiveSockets : sockets;
     upgrades.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
-      if (host) return registerHost(peer, id, removeMachine, syncSettings);
-      if (runner) return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
+      if (host || runner) {
+        watchPrivateLink(peer);
+        if (host) return registerHost(peer, id, removeMachine, syncSettings);
+        return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
+      }
       const device = identify(req);
       if (!device) return peer.close(4001);
       const identity = accessIdentity(req);
