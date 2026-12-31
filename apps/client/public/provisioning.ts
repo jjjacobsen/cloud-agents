@@ -543,11 +543,6 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
       <p id="machine-android-status" class="provisioning-resources" role="status"></p>
       <button type="button" class="secondary" aria-describedby="machine-android-status"></button>
     </div>
-    <section class="machine-ssh" aria-labelledby="machine-ssh-title" hidden>
-      <h4 id="machine-ssh-title">Administrator SSH</h4>
-      <p class="provisioning-resources">Run on <strong></strong> as the Lima owner, the Mac user account that manages this VM. The SSH login has sudo access in the VM</p>
-      <div class="key-value"><code></code><button type="button" class="secondary" aria-label="Copy SSH command">Copy</button></div>
-    </section>
     <dialog class="provisioning-dialog machine-resize-dialog" aria-labelledby="resize-machine-title">
       <form class="settings-card">
         <h3 id="resize-machine-title" tabindex="-1" autofocus>Resize VM</h3>
@@ -595,9 +590,6 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
   const androidRow = section.querySelector<HTMLElement>('.machine-android')!;
   const androidStatus = androidRow.querySelector('p')!;
   const androidButton = androidRow.querySelector('button')!;
-  const ssh = section.querySelector<HTMLElement>('.machine-ssh')!;
-  const command = ssh.querySelector('code')!;
-  setupCopy(ssh.querySelector('button')!, () => command.textContent);
   const resizeDialog = section.querySelector<HTMLDialogElement>('.machine-resize-dialog')!;
   const resizeForm = resizeDialog.querySelector('form')!;
   const resizeFields = [...resizeForm.querySelectorAll<HTMLInputElement>('input')];
@@ -734,8 +726,6 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
   }
 
   function showMachine(info?: Machine) {
-    ssh.hidden = !info?.host || info.kind === 'proxmox';
-    text(ssh.querySelector('strong')!, info?.host ?? '');
     const owner = info?.host ? hostLabel(info.host, info) : '—';
     text(host, info?.status === 'host-offline' ? `${owner} (offline)` : owner);
     text(runner, !info ? '—' : info.runner === 'running' ? 'Working'
@@ -898,7 +888,6 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
       stopRefresh();
       closeDialogs();
       id = next;
-      command.textContent = `ssh -o ClearAllForwardings=yes -F "\${LIMA_HOME:-$HOME/.lima}/${id}/ssh.config" lima-${id}`;
       section.hidden = !id;
       machine = undefined;
       loadError = commandError = completed = '';

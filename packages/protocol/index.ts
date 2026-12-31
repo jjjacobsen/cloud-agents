@@ -67,11 +67,13 @@ export type ProviderEvent =
   | { status: 'done'; catalog?: ModelCatalog; message?: string }
   | { status: 'error'; error: string };
 type Choices = { image?: ImageModel; classifier?: ClassifierChoice; orchestrator?: ModelChoice; worker?: ModelChoice };
+export type GitHubPreset = 'git' | 'development';
 export type GitHubInfo = {
-  repository: string; slug: string; status: 'install' | 'connected' | 'error'; message?: string;
+  slug: string; status: 'install' | 'connected' | 'error'; message?: string;
+  preset: GitHubPreset; repositories: string[]; installationId?: number;
 } | null;
 export type GitHubRequest =
-  | { action: 'github-register'; code: string; repository: string; url?: string }
+  | { action: 'github-register'; code: string; preset: GitHubPreset }
   | { action: 'github-check' | 'github-disconnect' };
 export type WorkspaceRequest =
   | GitHubRequest

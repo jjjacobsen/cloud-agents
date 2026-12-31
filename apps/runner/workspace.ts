@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import type { WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
-import { GitHubError, githubInfo, manageGitHub } from './github.ts';
+import { GitHubError, githubGitOptions, githubInfo, manageGitHub } from './github.ts';
 import { makeGuestTools } from './tools.ts';
 
 const home = '/home/agent';
@@ -29,10 +29,10 @@ function repositoryUrl(url: unknown) {
   const ssh = sshUrl.exec(url);
   const match = ssh ?? httpsUrl.exec(url);
   if (!match) return;
-  const [, hostname, owner, repo] = match;
+  const [, hostname, , repo] = match;
   const name = repo.replace(/\.git$/, '');
   if (name.length > 255) return;
-  return { url, ssh: Boolean(ssh), name, github: hostname.toLowerCase() === 'github.com' ? `${owner}/${name}` : '' };
+  return { url, ssh: Boolean(ssh), name, github: hostname.toLowerCase() === 'github.com' };
 }
 
 function deployKey(url: string) {
@@ -157,13 +157,6 @@ export async function workspace(request: WorkspaceRequest): Promise<WorkspaceInf
         if (!repo) throw new WorkspaceError(repositoryError);
         const target = request.target === undefined ? 'primary' : request.target;
         if (target !== 'primary' && target !== 'replace' && target !== 'additional') throw new WorkspaceError('Unknown repository target');
-        if (target !== 'additional') {
-          const app = githubInfo();
-          if (app && app.repository.toLowerCase() !== repo.github.toLowerCase()) {
-            throw new WorkspaceError('Disconnect the GitHub App before changing the primary repository');
-          }
-        }
-
         const destination = target === 'additional' ? `${repositoriesDirectory}/${repo.name}` : directory;
         if (request.action === 'clone') {
           if (target === 'primary' && await occupied()) throw new WorkspaceError('The workspace is not empty. Select replace to archive it first');
@@ -171,7 +164,7 @@ export async function workspace(request: WorkspaceRequest): Promise<WorkspaceInf
         }
 
         const environment: Record<string, string> = { ...gitEnv, GIT_ALLOW_PROTOCOL: repo.ssh ? 'ssh' : 'https' };
-        const gitOptions: string[] = [];
+        const gitOptions = !repo.ssh && repo.github ? githubGitOptions : [];
         const cloneOptions: string[] = [];
         if (repo.ssh) {
           const key = deployKey(repo.url);
@@ -180,11 +173,6 @@ export async function workspace(request: WorkspaceRequest): Promise<WorkspaceInf
           environment.GIT_SSH_COMMAND = sshCommand(perRepo ? key : keyPath);
           environment.GIT_SSH_VARIANT = 'ssh';
           if (perRepo) cloneOptions.push('--config', `core.sshCommand=${environment.GIT_SSH_COMMAND}`);
-        } else if (target !== 'additional' && repo.github) {
-          // Git matches the credential context against this HTTPS URL. Read the rotating token only on get.
-          const helper = `credential.${repo.url}.helper=!f() { if [ "$1" = get ] && [ -r /var/lib/cloud-github/token ]; then echo username=x-access-token; printf password=; cat /var/lib/cloud-github/token; echo; fi; }; f`;
-          gitOptions.push('-c', helper);
-          cloneOptions.push('--config', helper);
         }
 
         const access = repo.ssh ? 'Check the URL and SSH key access' : 'Check the URL and repository access';
@@ -239,16 +227,7 @@ export async function workspace(request: WorkspaceRequest): Promise<WorkspaceInf
     const remote = repositoryUrl(rawOrigin)?.url ?? '';
     const repositories = await Promise.all(names.map(async name => ({ name, remote: repositoryUrl(await origin(`${repositoriesDirectory}/${name}`))?.url ?? '' })));
     if (request.action === 'github-register' || request.action === 'github-check' || request.action === 'github-disconnect') {
-      let githubRemote = remote;
-      if (request.action === 'github-register' && request.url) {
-        const repo = repositoryUrl(request.url);
-        if (!repo?.github || repo.ssh) throw new WorkspaceError('Enter an HTTPS GitHub repository URL first');
-        githubRemote = repo.url;
-      } else if (request.action === 'github-check') {
-        const app = githubInfo();
-        if (app) githubRemote = `https://github.com/${app.repository}`;
-      }
-      await manageGitHub(request, githubRemote);
+      await manageGitHub(request);
     }
     return { directory, name, email, publicKey, remote, occupied: inUse, repositories, archived, generatedKey, github: githubInfo() };
   } catch (error) {

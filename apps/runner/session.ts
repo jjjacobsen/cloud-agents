@@ -251,16 +251,22 @@ export async function openSession(path: string, publish: (view: View, thread?: s
   providerCatalog.local = local.info;
   const runConfig = makeRunConfig(initialConfig, select);
   const runs = makeRuns(completionFor, runConfig, sendAdmin, sendHandoff);
-  const installed = guest ? await manageSkills({ action: 'list' }) : { skills: [] };
-  let skills = 'skills' in installed ? installed.skills : [];
-  function updateSkills(next: typeof skills) { skills = next; }
   let repositories: string[] = [];
+  let skillCatalog: { turn: string; text: string } | undefined;
   const library = defineExtension({
     name: 'cloud-skills',
-    sections: [{ key: 'cloud-skills', tag: false, render: () => skills.length
-      ? 'When a request matches a skill, read its SKILL.md before acting. Resolve relative paths from its folder. Available skills:\n' +
-        skills.map(({ name, description, path }) => `${name}: ${description} (${path})`).join('\n')
-      : '' }, {
+    sections: [{ key: 'cloud-skills', tag: false, async render(_input, { abortSignal }) {
+      const turn = runs.activeId;
+      if (skillCatalog && skillCatalog.turn === turn) return skillCatalog.text;
+      const result = await manageSkills({ action: 'list' }, abortSignal);
+      if ('error' in result) return result.error;
+      const skills = result.skills.filter(skill => !skill.problem);
+      const text = skills.length ? 'When a request matches a skill, read its SKILL.md before acting. Resolve relative paths from its folder. Available skills:\n' +
+        skills.map(skill => `${skill.name}${skill.id === skill.name ? '' : ` [installed name: ${skill.id}]`}: ${skill.description} (${skill.path})` +
+          (skill.type === 'snapshot' ? ` [snapshot source: ${skill.url}]` : ` [${skill.type}]`)).join('\n') : '';
+      if (turn) skillCatalog = { turn, text };
+      return text;
+    } }, {
       key: 'cloud-repositories', tag: false, render: () => repositories.length
         ? 'Additional repositories:\n' + repositories.map(name => '/home/agent/repositories/' + name).join('\n')
         : '',
@@ -269,7 +275,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
   const registry = createRegistry();
   const mcp = guest ? makeMcp(registry) : undefined;
   const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
-  const installSkill = modelConfig && workspace ? makeSkillInstaller(workspace.cwd, updateSkills) : undefined;
+  const installSkill = modelConfig && workspace ? makeSkillInstaller(workspace.cwd) : undefined;
   const sandbox = modelConfig && makeCodemodeSandbox(workspace?.connection);
   let harness: Harness | undefined;
 
@@ -649,9 +655,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       },
       async skills(request: SkillRequest): Promise<SkillResult> {
         if (!guest) return { error: 'Skills require an agent VM' };
-        const result = await manageSkills(request);
-        if ('skills' in result) updateSkills(result.skills);
-        return result;
+        return manageSkills(request);
       },
       async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec, adminGrant?: string, notification?: AutomationNotification) {
         const files = pictures.filter(picture => picture.mimeType === 'application/octet-stream');

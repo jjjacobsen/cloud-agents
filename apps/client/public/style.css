@@ -726,7 +726,7 @@ form.settings-card { display: grid; gap: 12px; }
 #agent-editors:has(+ #machine:not([hidden])) { border-bottom: 1px solid var(--line); }
 .agent-editor > form { border: 0; padding: 0; background: transparent; gap: 18px; }
 .agent-editor > form > label:first-child { max-width: 24rem; }
-.workspace-settings, .workspace-fields, .workspace-fields form, .workspace-key, .workspace-deploy-key, .workspace-additional, .workspace-repositories { display: grid; gap: 10px; }
+.workspace-settings, .workspace-fields, .workspace-fields form, .workspace-key, .workspace-deploy-key, .workspace-primary, .workspace-additional, .workspace-repositories { display: grid; gap: 10px; }
 .workspace-fields { gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .workspace-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
 .workspace-row > div { min-width: 0; overflow-wrap: anywhere; }
@@ -734,7 +734,7 @@ form.settings-card { display: grid; gap: 12px; }
 .workspace-repositories { margin: 0; padding: 0; list-style: none; }
 .workspace-repositories li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .workspace-repository { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
-.workspace-fields > details > summary {
+:is(.workspace-fields > details, .skills-link) > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -747,8 +747,8 @@ form.settings-card { display: grid; gap: 12px; }
   list-style: none;
   cursor: pointer;
 }
-.workspace-fields > details > summary::-webkit-details-marker { display: none; }
-.workspace-fields > details > summary::before {
+:is(.workspace-fields > details, .skills-link) > summary::-webkit-details-marker { display: none; }
+:is(.workspace-fields > details, .skills-link) > summary::before {
   content: "";
   flex: none;
   width: 6px;
@@ -757,12 +757,12 @@ form.settings-card { display: grid; gap: 12px; }
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(-45deg);
 }
-.workspace-fields > details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
-.workspace-fields > details > summary:is(:hover, :focus-visible) { background: var(--hover); }
-.workspace-fields > details > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+:is(.workspace-fields > details, .skills-link)[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+:is(.workspace-fields > details, .skills-link) > summary:is(:hover, :focus-visible) { background: var(--hover); }
+:is(.workspace-fields > details, .skills-link) > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
 .workspace-fields details > :not(summary) { margin-top: 8px; }
 .workspace-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
-.workspace-settings .save-status { block-size: 3em; overflow: auto; overflow-wrap: anywhere; }
+.workspace-settings .save-status { display: block; block-size: 3em; overflow: auto; overflow-wrap: anywhere; }
 .workspace-settings button[aria-disabled="true"] { opacity: .55; cursor: default; }
 .workspace-settings .secondary:disabled { border: 1px solid transparent; }
 .key-value { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-radius: 6px; background: var(--subtle); }

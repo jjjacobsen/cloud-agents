@@ -4,6 +4,7 @@
 .skills-list { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
 .skills-list > li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -12,11 +13,21 @@
   background: var(--subtle);
   overflow-wrap: anywhere;
 }
-.skills-warning, .skills-list p { color: var(--muted); font-size: 13px; }
+.skills-list > li > div:first-child { flex: 1 1 16rem; min-width: 0; }
+.skills-warning, .skills-list p, .skills-list a, .skills-kind { color: var(--muted); font-size: 13px; }
+.skills-kind { margin-inline-start: 8px; }
+.skills-list .error { color: var(--error); }
 .skills-list p:empty { display: none; }
-.skills-remove { flex: none; white-space: nowrap; }
 .skills-remove.secondary:not(:disabled) { color: var(--error); }
 .skills-remove.secondary:is(:hover, :focus-visible):not(:disabled) { background: var(--error-wash); }
-.skills-actions, .skills-github { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-.skills-github > label { flex: 1 1 14rem; }
-.skills-retry { justify-self: start; }
+.skills-actions, .skills-row-actions, .skills-github, .skills-link form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.skills-github > label, .skills-link form > :is(label, .select-field) { flex: 1 1 14rem; }
+.skills-link form { margin-top: 8px; }
+.skills-footer { display: flex; align-items: start; gap: 8px; }
+.skills-footer .save-status { display: block; flex: 1; block-size: 3em; overflow: auto; overflow-wrap: anywhere; }
+.skills-settings[data-saving] :is(.skills-actions button, .skills-row-actions button, button[type="submit"], .skills-reload) { opacity: .55; cursor: default; }

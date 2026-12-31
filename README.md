@@ -114,7 +114,11 @@ In **Settings → Agents**, create an agent or select one to open its settings. 
 
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
 
-Ask the agent to install a reviewed public GitHub skill, a VM folder or a VM `SKILL.md` with `install_skill`. You can also ask it to turn a workflow into a skill and install it. This uses the same store as Settings. Anyone who can prompt the agent can request installation. Installation does not execute scripts or replace an existing skill
+In **Settings → Agents → Skills** or through an explicit request to the agent, install a reviewed skill. Anyone who can prompt the agent can request installation. Installation does not run scripts
+
+- **Local**: Upload files or install from a VM path. Edit the copy in `~/.cloud-agents-skills`. Existing copies without saved sources stay local
+- **Snapshot**: Install from a public GitHub URL. **Update** replaces the copy from that URL, including local edits, after validation
+- **Linked**: Select a trusted checkout and the folder containing `SKILL.md`. The next turn uses local changes without a pull. Converting an installed skill keeps its previous files. **Unlink** never removes repository files
 
 In **Settings → Agents → Skills**, upload a trusted folder or a single `SKILL.md`, or paste a public GitHub repository, folder or `SKILL.md` link. The skill folder must contain a `SKILL.md` with `name` and `description` in its YAML header. Use lowercase letters, numbers and single hyphens for the name. Limit: 200 files, 4 MiB total. Review scripts and instructions before installing. Agents and subagents can use them with the agent's permissions
 
@@ -128,10 +132,10 @@ For mobile projects, see [Optional Android testing on a Mac worker](docs/android
 
 Open **Settings → Agents → Workspace** and save the Git name and email under **Git identity**. Agents make local commits for completed work unless your instructions or repository rules say otherwise. Pushes require an explicit request
 
-The primary repository stays in `/home/agent/workspace`. **Add repository** clones a sibling into `/home/agent/repositories/<name>`. **Change repository** clones first, then archives the previous workspace, including uncommitted files. **Archive** moves an additional repository aside. Both keep the files under `/home/agent/repository-archives`. Changing the workspace does not reset the conversation or remove credentials
+The optional primary repository stays in `/home/agent/workspace`. **Add repository** clones a sibling into `/home/agent/repositories/<name>`. **Change repository** clones first, then archives the previous workspace, including uncommitted files. **Archive** moves an additional repository aside. Both keep the files under `/home/agent/repository-archives`. Changing the workspace does not reset the conversation or remove credentials
 
-- SSH: Select **Default SSH key → Generate key**. On GitHub, add the public key under the repository’s **Settings → Deploy keys**, not your account settings. Allow write access only if the agent needs to push. Enter the repository SSH URL, select **Test connection**, then select **Clone repository**. For another repository, use **Generate deploy key** to give the new URL its own key instead of the default key
-- HTTPS: Enter a public URL without credentials. For a private GitHub primary, enter its HTTPS URL and complete the GitHub App setup below before cloning. Disconnect the old app before switching to another primary. Use SSH for private additional repositories and private Bitbucket repositories
+- HTTPS: Choose a repository granted to the GitHub App or enter a URL without credentials. The App supports both primary and additional repositories
+- SSH: For Bitbucket or other Git hosts, expand **SSH keys**. Register the public key with the host. Use separate deploy keys for repository-specific access
 
 ## View an agent's browser or Android screen
 
@@ -165,13 +169,11 @@ For Apple Messages, [connect an agent to BubbleTerm](docs/bubbleterm.md) through
 
 ## Connect GitHub CLI
 
-After entering a primary GitHub HTTPS URL or cloning over SSH, open **Settings → Agents → Workspace → GitHub App**. Choose the repository owner type and create a private app. In the same browser, follow **Install on GitHub**, choose **Only select repositories** and select just the workspace repository. Return to the agent and select **Check connection**
+Open **Settings → Agents → Workspace → GitHub App**. Create one private App per agent. No primary repository or personal CLI login is required. Choose **Git only** for contents read/write or **Development** for issues, pull requests, Actions, workflows, checks, secrets and environments. Development uses all approved permissions. Leave optional administration off unless the agent needs it, as it can allow repository deletion
 
-New apps request **Secrets** and **Environments** read and write access. This permits listing, replacing and deleting repository and environment secrets, but not retrieving their values. **Allow repository administration** also permits creating and editing environments and deleting the repository
+Follow **Install on GitHub**, choose **Only select repositories** and grant only the repositories this VM should access. Use one installation. Select **Refresh** after changing access. For an existing single-repository App, Refresh adopts the full GitHub selection. Archiving a checkout does not revoke access
 
-For an existing app, open the owner's **Developer settings → GitHub Apps → Edit → Permissions & events** on GitHub. Set **Secrets** and **Environments** to **Read and write**. Add **Administration** only if needed. Save, approve the new installation permissions on GitHub, then select **Check connection** in Cloud Agents
-
-The runner keeps the app key private. It renews a short-lived token for that repository only. The agent uses `gh` as the app, not your personal account. Anyone who can prompt the agent can use its access, including changing workflows and triggering deployments. Git over SSH still uses the separate deploy key
+The runner renews credentials for HTTPS Git and `gh`. VM administrators can access the App key. For existing SSH checkouts, switch the remote to HTTPS and verify access before retiring the deploy key. Remove personal CLI credentials separately
 
 **Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub only if no other agent needs it. A duplicate VM inherits the same app, SSH keys, CLI sessions, environment variables and provider credentials. For older guests, run `sudo bash images/base/install-gh.sh` from the installed application inside the VM
 

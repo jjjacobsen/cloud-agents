@@ -4,6 +4,7 @@ This repository is public. Use synthetic examples only. Never include private da
 
 - Keep the UI stable during updates. Preserve scroll position, focus and in-progress edits. Avoid flicker, layout shifts and controls that change size
 - Keep each checkbox small and immediately to the left of its label on the same row. Do not apply text input sizing to checkboxes. Check the layout on desktop and mobile
+- For expandable sections, use native `details` and `summary` with the small rotating chevron used in Workspace and Thread history. Hide the default triangle. Keep the label in place and preserve keyboard controls and visible focus
 - Use the shared `enhanceSelect` dropdown for every client select, including ones created dynamically. Keep its style and keyboard navigation. Omit the search field for small, fixed lists (usually five choices or fewer) so they do not open the on-screen keyboard. Set `data-select-search` for lists that can grow, even when they have few choices. Large lists must always offer search. Call `refreshSelect` after changes to the options or selection in code, including form resets
 - Inspect the full diff and untracked files before a commit. Do not rely on ignore rules to protect secrets
 - Keep installation settings and agent data outside this checkout. Never put credentials in VM images

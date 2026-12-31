@@ -379,6 +379,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
 
   return {
     extension, handoffs, admin, toolsFor,
+    get activeId() { return activeRun?.id; },
     get finishedRunId() { return finishedRunId; },
     currentFor(thread?: string) { return activeRun?.target?.thread === thread ? current : undefined; },
     get queue() { return queued; },

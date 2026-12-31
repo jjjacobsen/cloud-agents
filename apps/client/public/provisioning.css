@@ -38,9 +38,6 @@
 .machine-details dd { margin: 0; overflow-wrap: anywhere; }
 .machine-android { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .machine-android button { min-height: 32px; }
-.machine-ssh { display: grid; gap: 6px; min-width: 0; }
-.machine-ssh h4 { margin: 0; font-size: 14px; }
-.machine-ssh code { font-family: var(--mono); overflow-wrap: anywhere; }
 .machine-status.save-status { display: block; min-block-size: 1lh; }
 .machine-actions button, .machine-resize-dialog button { min-height: 44px; justify-content: center; border: 1px solid transparent; }
 @media (max-width: 540px) {

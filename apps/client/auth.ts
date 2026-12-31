@@ -9,7 +9,7 @@ import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts'
 import { validUsageChallenge, type UsageRequest, type UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
 import type { WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
-import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
+import { isSkillAction, type SkillRequest, type SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { backupUploadActive, deleteBackup } from './backups.ts';
 import { storageError, updateBackupStorage } from './backup-storage.ts';
@@ -482,8 +482,9 @@ export async function api(
     return json(res, 'error' in result ? 400 : 200, result);
   }
   if (skills) {
-    if (!['list', 'install', 'github', 'remove'].includes(String(body.action))) return fail(res, 400, 'Invalid skill action');
+    if (!isSkillAction(body.action)) return fail(res, 400, 'Invalid skill action');
     const result = await requestRunner(skills, { type: 'skills', request: body as SkillRequest });
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
     return json(res, 'error' in result ? 400 : 200, result);
   }
   if (env) {

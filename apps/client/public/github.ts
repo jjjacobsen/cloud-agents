@@ -1,16 +1,12 @@
-import { enhanceSelect, refreshSelect } from './controls.ts';
-import type { GitHubInfo, GitHubRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
+import { enhanceSelect } from './controls.ts';
+import type { GitHubInfo, GitHubPreset, GitHubRequest } from '../../../packages/protocol/index.ts';
 
 const github = 'https://github.com';
+const presets = { git: 'Git only', development: 'Development' };
+type Pending<Draft> = { state: string; expires: number; preset: GitHubPreset; organization: string; administration: boolean; draft: Draft };
+type Callback<Draft> = { pending: Pending<Draft>; code: string } | { pending?: Pending<Draft>; error: string };
 
-type Callback = { url?: string } & ({ code: string; repository: string } | { error: string });
-
-export function githubRepository(url: string) {
-  const match = /^(?:git@github\.com:|https:\/\/github\.com\/)([\w][\w.-]*\/[\w][\w.-]*)$/i.exec(url);
-  return match?.[1].replace(/\.git$/, '') ?? '';
-}
-
-function readCallback(agentId: string, storageKey: string): Callback | undefined {
+function readCallback<Draft>(agentId: string, storageKey: string): Callback<Draft> | undefined {
   const url = new URL(location.href);
   const params = url.searchParams;
   if (url.pathname !== '/settings/agents' || params.get('agent') !== agentId) return;
@@ -27,120 +23,154 @@ function readCallback(agentId: string, storageKey: string): Callback | undefined
     const saved = sessionStorage.getItem(storageKey);
     sessionStorage.removeItem(storageKey);
     if (!state || !saved) return invalid;
-    const pending = JSON.parse(saved);
-    if (pending.state !== state || !(pending.expires > Date.now())) return invalid;
-    if (failed || !code) return { error: 'GitHub did not complete app setup. Start again', url: pending.url };
-    return { code, repository: pending.repository, url: pending.url };
+    const pending = JSON.parse(saved) as Pending<Draft>;
+    if (pending.state !== state || !(pending.expires > Date.now()) || !Object.hasOwn(presets, pending.preset)) return invalid;
+    if (failed || !code) return { error: 'GitHub did not complete app setup. Start again', pending };
+    return { code, pending };
   } catch {
     return invalid;
   }
 }
 
-export function setupGitHub(
+export function setupGitHub<Draft>(
   section: HTMLElement,
   request: (body: GitHubRequest) => Promise<void>,
   agentId: string,
+  saveDraft: () => Draft,
 ) {
   section.innerHTML = `
     <h3>GitHub App</h3>
-    <p class="github-repository">Repository: <code></code></p>
-    <form method="post" target="_self">
-      <p class="github-before-clone git-hint" hidden>For a private HTTPS clone, create and install the app, then check the connection before cloning</p>
-      <p class="git-hint">This agent can manage code, issues, pull requests, releases, workflows, repository secrets, and environment secrets and variables. It can trigger deployments</p>
-      <label>Repository owner
-        <select>
-          <option value="personal">Personal account</option>
-          <option value="organization">Organization</option>
-        </select>
+    <form method="post" target="_self" hidden>
+      <div class="model-fields">
+        <label>Permissions
+          <select class="github-permissions">
+            <option value="git">${presets.git}</option>
+            <option value="development">${presets.development}</option>
+          </select>
+        </label>
+        <label>App owner
+          <select class="github-owner">
+            <option value="personal">Personal account</option>
+            <option value="organization">Organization</option>
+          </select>
+        </label>
+      </div>
+      <label class="github-organization" hidden>Organization name
+        <input required pattern="[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*" maxlength="39" autocomplete="off" autocapitalize="none" spellcheck="false">
       </label>
-      <label class="choice"><input type="checkbox">Allow repository administration</label>
-      <p class="git-hint">Required to create or edit environments. Also allows repository deletion</p>
-      <input type="hidden" name="manifest" hidden>
+      <p class="git-hint github-git">Read and write repository contents</p>
+      <div class="github-development" hidden>
+        <p class="git-hint">Manage code, issues, pull requests, releases, workflows, repository secrets, and environment secrets and variables. Trigger deployments</p>
+        <label class="choice"><input type="checkbox">Allow repository administration</label>
+        <p class="git-hint">Required to create or edit environments. Also allows repository deletion</p>
+      </div>
+      <input type="hidden" name="manifest">
       <button type="submit">Create private app</button>
     </form>
     <div class="github-app" hidden>
-      <p class="github-install git-hint"><a target="_blank" rel="noopener noreferrer">Install on GitHub</a> in a new tab. Choose <strong>Only select repositories</strong> and select the repository above. Return here to check the connection</p>
+      <p><strong class="github-slug"></strong> · <span class="github-preset"></span></p>
+      <div>
+        <strong>Granted repositories</strong>
+        <ul class="github-repositories"></ul>
+      </div>
+      <p class="git-hint">On GitHub, choose <strong>Only select repositories</strong>. Select Refresh here after you change access</p>
+      <a class="github-manage" target="_blank" rel="noopener noreferrer"></a>
       <div class="save-actions">
-        <button class="secondary github-check" type="button">Check connection</button>
+        <button class="secondary github-check" type="button">Refresh</button>
         <button class="secondary github-disconnect" type="button">Disconnect</button>
       </div>
-      <p class="git-hint">Uninstall the app on GitHub only if no other agent uses it</p>
     </div>
     <p class="github-feedback" role="status"></p>`;
 
-  const repositoryLine = section.querySelector<HTMLElement>('.github-repository')!;
-  const repositoryName = repositoryLine.querySelector('code')!;
-  const beforeClone = section.querySelector<HTMLElement>('.github-before-clone')!;
   const form = section.querySelector('form')!;
-  const owner = form.querySelector('select')!;
+  const preset = form.querySelector<HTMLSelectElement>('.github-permissions')!;
+  const owner = form.querySelector<HTMLSelectElement>('.github-owner')!;
+  const organization = form.querySelector<HTMLInputElement>('.github-organization input')!;
   const administration = form.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-  const manifest = form.querySelector<HTMLInputElement>('input[name="manifest"]')!;
+  const git = form.querySelector<HTMLElement>('.github-git')!;
+  const development = form.querySelector<HTMLElement>('.github-development')!;
   const create = form.querySelector('button')!;
-  enhanceSelect(owner);
+  const manifest = form.querySelector<HTMLInputElement>('input[name="manifest"]')!;
   const registered = section.querySelector<HTMLElement>('.github-app')!;
-  const install = section.querySelector<HTMLElement>('.github-install')!;
-  const installLink = install.querySelector('a')!;
-  const check = section.querySelector<HTMLButtonElement>('.github-check')!;
-  const disconnect = section.querySelector<HTMLButtonElement>('.github-disconnect')!;
+  const slug = registered.querySelector('.github-slug')!;
+  const presetName = registered.querySelector('.github-preset')!;
+  const list = registered.querySelector('.github-repositories')!;
+  const manage = registered.querySelector<HTMLAnchorElement>('.github-manage')!;
+  const check = registered.querySelector<HTMLButtonElement>('.github-check')!;
+  const disconnect = registered.querySelector<HTMLButtonElement>('.github-disconnect')!;
   const feedback = section.querySelector('.github-feedback')!;
   const storageKey = `cloud-agents-github:${agentId}`;
   const redirect = new URL('/settings/agents', location.origin);
   redirect.searchParams.set('agent', agentId);
-  let callback = readCallback(agentId, storageKey);
-  const pendingUrl = callback?.url;
-  let repository = '';
-  let registrationUrl = '';
-  let app: GitHubInfo = null;
-  let mismatch = false;
+  redirect.searchParams.set('tab', 'workspace');
+  let callback = readCallback<Draft>(agentId, storageKey);
+  const pending = callback?.pending;
+  let app: GitHubInfo | undefined;
   let busy = false;
   let notice: { text: string; error?: boolean } | undefined;
 
-  function render() {
-    section.hidden = !repository && !app && !notice;
-    repositoryName.textContent = app && !mismatch ? app.repository : repository || app?.repository || '';
-    repositoryLine.hidden = !repositoryName.textContent;
-    form.hidden = !repository || Boolean(app);
-    beforeClone.hidden = !registrationUrl;
-    const organization = `Organization (${repository.split('/')[0]})`;
-    if (owner.options[1].textContent !== organization) {
-      owner.options[1].textContent = organization;
-      refreshSelect(owner);
-    }
-    registered.hidden = !app;
-    install.hidden = !app?.slug || mismatch || app.status === 'connected';
-    if (!install.hidden) installLink.href = `${github}/apps/${encodeURIComponent(app!.slug)}/installations/new`;
-    check.hidden = mismatch;
-    for (const button of [create, check, disconnect]) button.ariaDisabled = String(busy);
+  if (pending) {
+    preset.value = pending.preset;
+    owner.value = pending.organization ? 'organization' : 'personal';
+    organization.value = pending.organization;
+    administration.checked = pending.administration;
+  }
+  enhanceSelect(preset);
+  enhanceSelect(owner);
 
-    const status = mismatch ? `This app is for ${app!.repository}. Disconnect it before setup`
-      : app?.status === 'connected' ? app.message || 'Connected'
-      : app?.message || (app?.status === 'error' ? 'Could not connect to GitHub' : app ? 'Waiting for installation' : '');
+  function renderForm() {
+    organization.disabled = owner.value !== 'organization';
+    organization.parentElement!.hidden = organization.disabled;
+    development.hidden = preset.value !== 'development';
+    git.hidden = !development.hidden;
+  }
+  owner.addEventListener('change', renderForm);
+  preset.addEventListener('change', renderForm);
+  renderForm();
+
+  function render() {
+    form.hidden = app === undefined || Boolean(app);
+    registered.hidden = !app;
+    for (const button of [create, check, disconnect]) button.ariaDisabled = String(busy);
+    const status = app?.message || (app?.status === 'connected' ? 'Connected' : app?.status === 'error'
+      ? 'Could not connect to GitHub' : app ? 'Waiting for installation' : '');
     const message = notice?.text ?? status;
     if (feedback.textContent !== message) feedback.textContent = message;
-    feedback.toggleAttribute('data-error', notice ? Boolean(notice.error) : mismatch || app?.status === 'error');
+    feedback.toggleAttribute('data-error', notice ? Boolean(notice.error) : app?.status === 'error');
   }
 
-  function update(info: WorkspaceInfo, primaryUrl: string) {
-    const current = githubRepository(info.remote);
-    const candidate = /^https:\/\//i.test(primaryUrl) ? githubRepository(primaryUrl) : '';
-    registrationUrl = candidate ? primaryUrl : '';
-    repository = candidate || current;
-    app = info.github;
-    mismatch = Boolean(app && repository && app.repository.toLowerCase() !== repository.toLowerCase());
-
-    const result = callback;
-    callback = undefined;
-    if (result) {
-      requestAnimationFrame(() => section.scrollIntoView({ block: 'nearest' }));
-      if ('error' in result) notice = { text: result.error, error: true };
-      else if (result.repository.toLowerCase() !== repository.toLowerCase() || (result.url ?? '') !== registrationUrl) {
-        notice = { text: 'The workspace repository changed. Start GitHub setup again', error: true };
-      } else {
-        void run({ action: 'github-register', code: result.code, repository, ...(result.url && { url: result.url }) }, 'Registering GitHub App…');
-        return;
+  function update(info: GitHubInfo) {
+    const previous = app;
+    const focused = document.activeElement;
+    app = info;
+    if (app) {
+      if (slug.textContent !== app.slug) slug.textContent = app.slug;
+      if (presetName.textContent !== presets[app.preset]) presetName.textContent = presets[app.preset];
+      const installed = app.installationId !== undefined || app.status === 'connected';
+      const manageText = installed ? 'Manage access on GitHub' : 'Install on GitHub';
+      // GitHub offers Configure for accounts where this app is already installed.
+      manage.href = `${github}/apps/${encodeURIComponent(app.slug)}/installations/new`;
+      if (manage.textContent !== manageText) manage.textContent = manageText;
+      const repos = app.repositories;
+      if (!previous || repos.length !== previous.repositories.length || repos.some((repo, i) => repo !== previous.repositories[i])) {
+        const scroll = previous ? list.scrollTop : 0;
+        list.replaceChildren(...(repos.length ? repos : ['No repositories granted']).map(repo => {
+          const item = document.createElement('li');
+          item.textContent = repo;
+          return item;
+        }));
+        list.scrollTop = scroll;
       }
     }
+    const result = callback;
+    callback = undefined;
+    if (result && 'error' in result) notice = { text: result.error, error: true };
     render();
+    if (app && form.contains(focused)) manage.focus({ preventScroll: true });
+    if (!app && registered.contains(focused)) create.focus({ preventScroll: true });
+    if (result && 'code' in result) {
+      void run({ action: 'github-register', code: result.code, preset: result.pending.preset }, 'Registering GitHub App…');
+    }
   }
 
   async function run(body: GitHubRequest, progress: string, success?: string) {
@@ -148,10 +178,8 @@ export function setupGitHub(
     notice = { text: progress };
     render();
     try {
-      const focused = document.activeElement;
       await request(body);
       notice = success ? { text: success } : undefined;
-      if (focused === disconnect && document.activeElement === document.body && !form.hidden) create.focus({ preventScroll: true });
     } catch (error) {
       notice = { text: (error as Error).message, error: true };
     } finally {
@@ -160,35 +188,41 @@ export function setupGitHub(
   }
 
   form.addEventListener('submit', event => {
-    if (busy || !repository || app) {
+    if (busy || app) {
       event.preventDefault();
       return;
     }
     try {
       const state = crypto.randomUUID();
-      const org = encodeURIComponent(repository.split('/')[0]);
-      const path = owner.value === 'organization' ? `/organizations/${org}` : '';
+      const org = organization.disabled ? '' : organization.value;
+      const path = org ? `/organizations/${encodeURIComponent(org)}` : '';
+      const selected = preset.value as GitHubPreset;
+      const admin = selected === 'development' && administration.checked;
       form.action = `${github}${path}/settings/apps/new?state=${state}`;
       manifest.value = JSON.stringify({
-        name: `Cloud-${repository.split('/')[1].slice(0, 13)}-${state.slice(0, 8)}`,
-        url: `${github}/${repository}`,
+        name: `Cloud Agents ${state.slice(0, 8)}`,
+        url: 'https://github.com/jjjacobsen/cloud-agents',
         redirect_url: redirect.href,
+        hook_attributes: { active: false },
         public: false,
         default_permissions: {
-          contents: 'write', issues: 'write', actions: 'write', pull_requests: 'write', workflows: 'write', checks: 'read',
-          secrets: 'write', environments: 'write',
-          ...(administration.checked && { administration: 'write' }),
+          contents: 'write',
+          ...(selected === 'development' && {
+            issues: 'write', actions: 'write', pull_requests: 'write', workflows: 'write', checks: 'read',
+            secrets: 'write', environments: 'write', ...(admin && { administration: 'write' }),
+          }),
         },
       });
-      sessionStorage.setItem(storageKey, JSON.stringify({ state, repository, url: registrationUrl || undefined, expires: Date.now() + 3_600_000 }));
+      const saved: Pending<Draft> = { state, expires: Date.now() + 3_600_000, preset: selected, organization: org, administration: admin, draft: saveDraft() };
+      sessionStorage.setItem(storageKey, JSON.stringify(saved));
     } catch {
       event.preventDefault();
       notice = { text: 'Could not start GitHub setup in this tab', error: true };
       render();
     }
   });
-  check.addEventListener('click', () => void run({ action: 'github-check' }, 'Checking connection…'));
+  check.addEventListener('click', () => void run({ action: 'github-check' }, 'Refreshing GitHub access…'));
   disconnect.addEventListener('click', () => void run({ action: 'github-disconnect' }, 'Disconnecting…', 'Disconnected from this agent'));
 
-  return { update, pendingUrl, setBusy(value: boolean) { busy = value; render(); } };
+  return { update, draft: pending?.draft, setBusy(value: boolean) { busy = value; render(); } };
 }

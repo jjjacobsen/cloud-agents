@@ -1,10 +1,23 @@
 .github-settings, .github-settings form, .github-app { display: grid; gap: 10px; }
 .github-settings form > button { justify-self: start; }
-.github-settings .select-field { max-width: 24rem; }
+.github-settings .github-organization { max-width: 24rem; }
 .github-settings .choice { display: flex; gap: 8px; }
 .github-settings .choice input { width: 1rem; height: 1rem; min-height: 0; margin: 0; padding: 0; }
-.github-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
 .github-settings button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.github-manage { justify-self: start; }
+.github-repositories {
+  block-size: 5em;
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  list-style: none;
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--muted);
+  font: 13px/1.55 var(--mono);
+}
+.github-slug { overflow-wrap: anywhere; }
 .github-feedback {
   block-size: 3em;
   overflow: auto;
