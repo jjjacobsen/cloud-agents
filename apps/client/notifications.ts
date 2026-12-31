@@ -16,8 +16,6 @@ const pushPaths = new Map([
   ['https://updates.push.services.mozilla.com', /^\/wpush\/v[12]\/[\w-]+$/],
 ]);
 
-export type Dismissal = { agent: string; thread?: string; through: number };
-
 type Target = {
   device_id: string;
   endpoint: string | null;
@@ -51,33 +49,12 @@ function store() {
       last_run TEXT, push_id TEXT, push_agent TEXT, push_slug TEXT, pushed_at INTEGER,
       ping_agent TEXT, ping_at INTEGER, push_message TEXT, push_thread TEXT
     );
-    CREATE TABLE IF NOT EXISTS links (
-      first TEXT NOT NULL, second TEXT NOT NULL, PRIMARY KEY (first, second)
-    );
-    CREATE TABLE IF NOT EXISTS dismissals (
-      device TEXT NOT NULL, source TEXT NOT NULL, agent TEXT NOT NULL, thread TEXT NOT NULL,
-      through INTEGER NOT NULL, PRIMARY KEY (device, agent, thread)
-    );
   `);
   const columns = db.prepare('PRAGMA table_info(targets)').all();
   for (const column of ['push_message', 'push_thread']) {
     if (!columns.some(row => row.name === column)) db.exec(`ALTER TABLE targets ADD COLUMN ${column} TEXT`);
   }
   return database = db;
-}
-
-function pruneDismissals(db: DatabaseSync, now: number) {
-  db.prepare('DELETE FROM dismissals WHERE through <= ?').run(now - clickLifetime);
-}
-
-function linkedDevices(db: DatabaseSync, id: string, lookup: (id: string) => Device | undefined) {
-  const linked = new Map<string, Device>();
-  for (const row of db.prepare(`SELECT second AS peer FROM links WHERE first = ?
-    UNION ALL SELECT first FROM links WHERE second = ?`).all(id, id)) {
-    const peer = lookup(row.peer as string);
-    if (peer) linked.set(peer.id, peer);
-  }
-  return linked;
 }
 
 function webPushURL(endpoint: unknown) {
@@ -178,12 +155,7 @@ function agentPath(slug: string, thread: string | null) {
   return `/c/${encodeURIComponent(slug)}` + (thread ? `?thread=${encodeURIComponent(thread)}` : '');
 }
 
-export async function notifications(
-  req: IncomingMessage, res: ServerResponse, device: Device,
-  lookupAgent: (id: string) => { name: string; slug: string } | undefined,
-  lookupDevice: (id: string) => Device | undefined,
-  publishDismissal: (deviceId: string, dismissal: Dismissal) => void,
-): Promise<void> {
+export async function notifications(req: IncomingMessage, res: ServerResponse, device: Device, lookupAgent: (id: string) => { name: string; slug: string } | undefined): Promise<void> {
   const db = store();
   const getTarget = () => db.prepare('SELECT * FROM targets WHERE device_id = ?').get(device.id) as Target | undefined;
   if (req.method === 'GET') {
@@ -203,26 +175,14 @@ export async function notifications(
         (id !== null && target.push_id !== id)) return json(res, 200, null);
       const agent = target.push_agent ? lookupAgent(target.push_agent) : undefined;
       if (id !== null) return json(res, 200, { path: agent ? agentPath(agent.slug, target.push_thread) : '/' });
-      const route = target.push_agent ? {
+      const route = agent && (target.push_message || target.push_thread) ? {
         device: device.id, agent: target.push_agent, thread: target.push_thread, expires: target.pushed_at + clickLifetime,
       } : undefined;
-      return json(res, 200, {
-        id: target.push_id, name: target.push_agent ? agent?.name : null,
-        message: route && target.push_message, route, at: route && target.pushed_at,
-      });
+      return json(res, 200, { id: target.push_id, name: target.push_agent ? agent?.name : null, message: route && target.push_message, route });
     }
-    const now = Date.now();
-    pruneDismissals(db, now);
-    const linked = linkedDevices(db, device.id, lookupDevice);
-    const recent = db.prepare('SELECT source, agent, thread, through FROM dismissals WHERE device = ?')
-      .all(device.id) as (Dismissal & { source: string })[];
-    const dismissals = recent.filter(({ source, agent }) => {
-      const peer = linked.get(source);
-      return peer && allowed(peer, agent) && allowed(device, agent) && lookupAgent(agent);
-    }).map(({ agent, thread, through }) => thread ? { agent, thread, through } : { agent, through });
     return json(res, 200, {
       device: device.id, alerts: Boolean(target?.endpoint), sound: Boolean(target?.sound),
-      publicKey: vapid().publicKey, since: now, linked: [...linked.keys()], dismissals,
+      publicKey: vapid().publicKey, since: Date.now(),
     });
   }
   if (req.method !== 'POST') {
@@ -234,42 +194,6 @@ export async function notifications(
   const current = identify(req);
   if (current?.id !== device.id) return json(res, 401, { error: 'Pair this device first' });
   switch (body.action) {
-    case 'link': {
-      if (!current.admin) return json(res, 403, { error: 'Admin access required' });
-      const { device: peer, enabled } = body;
-      if (typeof peer !== 'string' || !peer || peer === current.id || typeof enabled !== 'boolean') {
-        return json(res, 400, { error: 'Expected another device and a link setting' });
-      }
-      if (!lookupDevice(peer)?.admin) return json(res, 404, { error: 'Administrator device not found' });
-      const [first, second] = [current.id, peer].sort();
-      if (enabled) db.prepare('INSERT INTO links VALUES (?, ?) ON CONFLICT DO NOTHING').run(first, second);
-      else {
-        db.prepare('DELETE FROM dismissals WHERE (device = ? AND source = ?) OR (source = ? AND device = ?)')
-          .run(first, second, first, second);
-        db.prepare('DELETE FROM links WHERE first = ? AND second = ?').run(first, second);
-      }
-      break;
-    }
-    case 'dismiss': {
-      const { agent, thread } = body;
-      if (typeof agent !== 'string' || !agent || (thread !== undefined && (typeof thread !== 'string' || !/^[a-f0-9-]{36}$/i.test(thread)))) {
-        return json(res, 400, { error: 'Expected an agent and optional thread' });
-      }
-      if (!allowed(current, agent)) return json(res, 403, { error: 'Agent access required' });
-      if (!lookupAgent(agent)) return json(res, 404, { error: 'Unknown agent' });
-      const through = Date.now();
-      pruneDismissals(db, through);
-      const dismissal: Dismissal = thread === undefined ? { agent, through } : { agent, thread, through };
-      const save = db.prepare(`INSERT INTO dismissals (device, source, agent, thread, through) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(device, agent, thread) DO UPDATE SET source = excluded.source, through = excluded.through`);
-      publishDismissal(current.id, dismissal);
-      for (const peer of linkedDevices(db, current.id, lookupDevice).values()) {
-        if (!allowed(peer, agent)) continue;
-        save.run(peer.id, current.id, agent, thread ?? '', through);
-        publishDismissal(peer.id, dismissal);
-      }
-      break;
-    }
     case 'enable': {
       const url = webPushURL(body.endpoint);
       if (!url) return json(res, 200, { unsupported: true });

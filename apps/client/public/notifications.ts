@@ -1,6 +1,4 @@
-export type Dismissal = { agent: string; thread?: string; through: number };
-type Preferences = { device: string; alerts: boolean; sound: boolean; publicKey: string; since: number; linked: string[]; dismissals: Dismissal[] };
-const pageNotices = new Set<Notification>();
+type Preferences = { device: string; alerts: boolean; sound: boolean; publicKey: string; since: number };
 
 const endpoint = '/api/notifications';
 const alertsSupported = isSecureContext && 'Notification' in window;
@@ -38,7 +36,6 @@ async function refresh() {
   const current = await request<Preferences>();
   if (current.device !== preferences?.device) since = current.since;
   preferences = current;
-  closeAlerts(current.device, current.dismissals);
   subscribed = Boolean(registration && await registration.pushManager.getSubscription());
   render?.();
 }
@@ -71,39 +68,13 @@ function pageAlerts() {
     localStorage.getItem(pageAlertKey()) === 'on';
 }
 
-export function closeAlerts(device: string, dismissals: Dismissal[]) {
-  if (!dismissals.length) return;
-  function close(notice: Notification) {
-    const { route, at } = notice.data ?? {};
-    if (route?.device === device && dismissals.some(item => item.agent === route.agent &&
-        item.thread === (route.thread ?? undefined) && (at ?? 0) <= item.through)) {
-      notice.close();
-      pageNotices.delete(notice);
-    }
-  }
-  pageNotices.forEach(close);
-  if (pushSupported && Notification.permission === 'granted') {
-    void navigator.serviceWorker.ready.then(async worker => {
-      if (worker.getNotifications) (await worker.getNotifications()).forEach(close);
-    }).catch(() => console.warn('Could not dismiss browser alerts'));
-  }
-}
-
-export function dismissChat(device: string, agent: string, thread?: string) {
-  closeAlerts(device, [{ agent, thread, through: Infinity }]);
-  void request({ action: 'dismiss', agent, thread }).catch(() => console.warn('Could not sync alert dismissals'));
-}
-
-export async function completionAlert(name: string, agent: string, at: number, message?: string, thread?: string, slug?: string) {
+export async function completionAlert(name: string, message?: string, thread?: string, slug?: string) {
   if (paired && pageAlerts()) {
     const custom = message?.trim();
     const notice = new Notification('Cloud Agents', {
       body: custom ? `${name}: ${custom}` : `${name} finished a turn`,
-      tag: custom || thread ? undefined : `cloud-agents-${agent}`,
-      data: { route: { device: preferences!.device, agent, thread }, at },
+      tag: custom || thread ? undefined : 'cloud-agents',
     });
-    pageNotices.add(notice);
-    notice.onclose = () => pageNotices.delete(notice);
     if (slug) {
       const path = `/c/${encodeURIComponent(slug)}` + (thread ? `?thread=${encodeURIComponent(thread)}` : '');
       const device = preferences!.device;
@@ -158,29 +129,12 @@ tabs.addEventListener('message', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (paired && registration && document.visibilityState === 'visible') {
-    void refresh().catch(() => render?.());
     void registration.update().catch(() => console.warn('Could not check for notification updates'));
   }
 });
 window.addEventListener('focus', () => {
   if (paired) void refresh().catch(() => render?.());
 });
-
-export function showDismissalLinks(devices: { id: string; name: string; admin: boolean }[], current: string) {
-  const links = document.querySelector<HTMLElement>('#notifications [data-links]')!;
-  const peers = devices.filter(device => device.admin && device.id !== current);
-  links.hidden = !peers.length;
-  links.querySelector('div')!.replaceChildren(...peers.map(({ id, name }) => {
-    const label = document.createElement('label');
-    label.className = 'choice';
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.value = id;
-    label.append(box, name);
-    return label;
-  }));
-  render!();
-}
 
 export function setupNotifications() {
   if (render) {
@@ -209,12 +163,7 @@ export function setupNotifications() {
         <li>Tap <strong>Enable browser alerts</strong>, then <strong>Allow</strong></li>
         <li>Tap <strong>Send test alert</strong> to check delivery</li>
       </ol>
-    </section>
-    <section class="settings-card" data-links hidden>
-      <h3>Sync dismissals with my other devices</h3>
-      <div></div>
     </section>`;
-  const links = panel.querySelector<HTMLElement>('[data-links]')!;
   const enable = panel.querySelector<HTMLButtonElement>('[data-enable]')!;
   const disable = panel.querySelector<HTMLButtonElement>('[data-disable]')!;
   const sound = panel.querySelector<HTMLButtonElement>('[data-sound]')!;
@@ -224,9 +173,6 @@ export function setupNotifications() {
   let busy = false;
 
   render = () => {
-    for (const box of links.querySelectorAll('input')) {
-      if (!box.disabled) box.checked = Boolean(preferences?.linked.includes(box.value));
-    }
     const denied = alertsSupported && Notification.permission === 'denied';
     const canPush = Boolean(preferences?.alerts && subscribed && registration && !denied);
     const local = Boolean(pageAlerts());
@@ -270,20 +216,6 @@ export function setupNotifications() {
     tabs.postMessage('changed');
     await refresh();
   }
-
-  links.addEventListener('change', async event => {
-    const box = event.target as HTMLInputElement;
-    box.disabled = true;
-    try {
-      await request({ action: 'link', device: box.value, enabled: box.checked });
-      await changed();
-    } catch (error) {
-      status.textContent = (error as Error).message;
-    } finally {
-      box.disabled = false;
-      render!();
-    }
-  });
 
   action(enable, async () => {
     const base64 = preferences!.publicKey.replace(/-/g, '+').replace(/_/g, '/');

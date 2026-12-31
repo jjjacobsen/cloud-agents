@@ -82,8 +82,6 @@ Select the microphone to record for up to an hour (64 MiB maximum). The browser 
 
 In **Settings → Notifications**, enable alerts on each paired browser. The optional sound needs an open page. On iOS 16.4 or later, use Safari → Share → Add to Home Screen, open the installed app and pair it if prompted. Use **Send test alert**. The push service receives no chat content. Alerts can show the agent name on the lock screen when the browser can reach the web host. It does not need public inbound access
 
-Opening a chat clears matching alerts where the browser supports it. Automation threads are separate. In **Settings → Notifications → Sync dismissals with my other devices**, select only your own paired administrator devices. Each link works both ways. Connected devices receive dismissals immediately. A sleeping device can catch up for 24 hours when you reopen the app. iOS may leave alerts in Notification Center. No silent pushes are sent
-
 Automation alerts default to **Off**, including for existing automations. Choose **When the agent decides** and describe the condition in the prompt, or **Every run** for a custom message or the usual completion alert. For example, ask in main chat: “Check for new themes nightly at 9 PM Eastern. Notify me only if there are new ones and include the count.” The message can appear on the lock screen of every subscribed device with access to that agent
 
 ## Turn controls and automations

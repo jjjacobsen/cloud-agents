@@ -21,14 +21,13 @@ self.addEventListener('push', event => {
   event.waitUntil((async () => {
     const pending = await details('pending=1');
     const name = pending?.name || 'An agent';
-    const tag = pending?.message || pending?.route?.thread ? pending.id : pending?.route?.agent;
     await self.registration.showNotification('Cloud Agents', {
       body: pending?.message ? `${name}: ${pending.message}`
         : pending?.name === null ? 'Test alert' : `${name} finished a turn`,
       icon: '/icon.png',
-      tag: tag ? `cloud-agents-${tag}` : 'cloud-agents',
+      tag: pending?.route ? `cloud-agents-${pending.id}` : 'cloud-agents',
       renotify: true,
-      data: { id: pending?.id, route: pending?.route, at: pending?.at },
+      data: { id: pending?.id, route: pending?.route },
     });
   })());
 });
