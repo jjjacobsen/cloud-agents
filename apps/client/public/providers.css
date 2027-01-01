@@ -90,7 +90,8 @@
 #provider-usage .broker-amount[data-tone="error"] { color: var(--error); }
 #provider-usage .broker-usage-agents { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 #provider-usage :is(.broker-usage-agents, .broker-usage-rows) > li { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; overflow-wrap: anywhere; }
-#provider-usage .broker-usage-rows > li { padding-block: 3px; border-top: 1px solid var(--line); font-size: 13px; }
+#provider-usage .broker-usage-rows > li { padding-block: 3px; border-top: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; }
+#provider-usage .broker-usage-breakdown { margin: 6px 0 2px; font-size: 13px; font-weight: 650; }
 #provider-usage .broker-agent {
   min-width: 0;
   max-width: 100%;

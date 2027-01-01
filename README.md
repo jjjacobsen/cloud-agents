@@ -21,7 +21,7 @@ mise trust
 mise run setup
 ```
 
-Setup installs the web dependencies with the pinned Node version, enables and restarts `cloud-agents-client.service`, and enables lingering so the service can start at boot without a login. If the host requires an administrator to enable lingering, follow the command that setup prints, then rerun setup. Reruns keep the service's stored data and device grants. Check status with `systemctl --user status cloud-agents-client`
+Setup installs dependencies with the pinned Node version and enables both `cloud-agents-client.service` and `cloud-agents-broker.service`. It enables lingering so both services start at boot without a login. If the host requires an administrator to enable lingering, follow the command that setup prints, then rerun setup. Reruns keep the service's stored data and device grants. Check status with `systemctl --user status cloud-agents-client cloud-agents-broker`
 
 ## Register a VM host
 

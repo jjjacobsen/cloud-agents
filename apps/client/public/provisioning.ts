@@ -160,11 +160,6 @@ function mountHosts() {
           stores.className = 'provisioning-resources';
           stores.textContent = host.storages.map(store => `${store.id}: ${diskResources(store)}`).join(' · ') || 'No active VM image storage';
           row.append(stores);
-        } else if (host.kind === 'kvm') {
-          const capability = document.createElement('span');
-          capability.className = 'provisioning-resources';
-          capability.textContent = 'New member access requires verified isolation for each VM';
-          row.append(capability);
         }
         return row;
       }));

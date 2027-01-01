@@ -13,6 +13,7 @@ import { managedMachines } from './settings.ts';
 import { maintenanceActive } from './system.ts';
 
 const exec = promisify(execFile);
+const backupHostLimit = 2;
 const state = join(homedir(), '.local/state/cloud-agents-client');
 const databases = ['settings.sqlite', 'auth.sqlite', 'automations.sqlite', 'handoffs.sqlite', 'notifications.sqlite', 'broker.sqlite'];
 const units = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd/user');
@@ -64,6 +65,29 @@ function owners() {
   return JSON.stringify(managedMachines().map(({ id, host }) => [id, host]));
 }
 
+async function captureVms(plan: Plan, stage: string) {
+  const vms = plan.map(vm => ({ ...vm, archive: `vms/${vm.id}.tar.gz` }));
+  const byHost = Map.groupBy(vms, vm => vm.host);
+  const hosts = byHost.values();
+  let failure: { error: unknown } | undefined;
+  // Each worker owns one host at a time. Host backup operations are exclusive.
+  await Promise.all(Array.from({ length: Math.min(backupHostLimit, byHost.size) }, async () => {
+    for (const guests of hosts) {
+      for (const vm of guests) {
+        if (failure) return;
+        try {
+          await captureInstallationVm(vm, join(stage, vm.archive));
+        } catch (error) {
+          failure ??= { error };
+          return;
+        }
+      }
+    }
+  }));
+  if (failure) throw failure.error;
+  return vms;
+}
+
 async function archive(plan: Plan, replace: boolean) {
   const inventory = owners();
   const stage = await mkdtemp(join(state, 'installation-backup-'));
@@ -71,12 +95,7 @@ async function archive(plan: Plan, replace: boolean) {
     const created = new Date().toISOString();
     await snapshotWeb(join(stage, 'web'));
     await mkdir(join(stage, 'vms'), { mode: 0o700 });
-    const vms = [];
-    for (const vm of plan) {
-      const archive = `vms/${vm.id}.tar.gz`;
-      await captureInstallationVm(vm, join(stage, archive));
-      vms.push({ ...vm, archive });
-    }
+    const vms = await captureVms(plan, stage);
     if (installationBackupBlock() || owners() !== inventory) {
       throw new Error('The managed VM inventory changed during the backup');
     }

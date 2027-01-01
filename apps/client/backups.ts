@@ -87,10 +87,10 @@ function entrySize(header: Buffer) {
   return size;
 }
 
-async function* fileChunks(file: FileHandle) {
+async function* fileChunks(file: FileHandle, chunkSize = 64 * 1024) {
   let offset = 0;
   while (true) {
-    const buffer = Buffer.allocUnsafe(64 * 1024);
+    const buffer = Buffer.allocUnsafe(chunkSize);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
     if (!bytesRead) return;
     offset += bytesRead;
@@ -100,7 +100,7 @@ async function* fileChunks(file: FileHandle) {
 
 async function inspect(file: FileHandle, expected?: Buffer, signal?: AbortSignal) {
   const gzip = createGunzip({ chunkSize: expected ? 1024 * 1024 : 16 * 1024 });
-  const pumping = pipeline(Readable.from(fileChunks(file), { objectMode: false }), gzip, { signal });
+  const pumping = pipeline(Readable.from(fileChunks(file, expected ? 256 * 1024 : undefined), { objectMode: false }), gzip, { signal });
   void pumping.catch(() => {});
   const header = Buffer.alloc(512);
   let headerBytes = 0, payloadBytes = 0;

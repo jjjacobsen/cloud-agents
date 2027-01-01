@@ -176,8 +176,21 @@ export async function publishBackup(source: string, filename: string, replace: b
     }
     for (const folder of folders) {
       const temporary = join(folder.path, `.${randomUUID()}.part`);
+      const item = { folder, temporary, target: join(folder.path, file) };
+      // The private installation tar is already complete and mode 0600. Avoid copying it on the same filesystem.
+      if (!key && folders.length === 1 && installationFilename.test(filename)) {
+        try {
+          linkSync(source, temporary);
+          staged.push(item);
+          await using archive = await open(temporary, 'r');
+          await archive.sync();
+          continue;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+        }
+      }
       await using handle = await open(temporary, 'wx', 0o600);
-      staged.push({ folder, temporary, target: join(folder.path, file) });
+      staged.push(item);
       const writer = handle.createWriteStream({ autoClose: false });
       const input = createReadStream(source);
       try {

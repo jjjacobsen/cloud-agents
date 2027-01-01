@@ -1,5 +1,5 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
-import type { BrokerAction, BrokerProvider, BrokerResult, Connection, ConnectionUsage, Grant, Limits, Meter } from '../../../packages/protocol/broker.ts';
+import type { BrokerAction, BrokerProvider, BrokerResult, Connection, ConnectionUsage, Grant, Limits } from '../../../packages/protocol/broker.ts';
 import type { ProviderEvent } from '../../../packages/protocol/index.ts';
 import type { Subscription, UsageWindow } from '../../../packages/protocol/usage.ts';
 
@@ -634,16 +634,22 @@ function usageCard(move: (direction: number) => void) {
   const metrics = element('ul', 'broker-metrics');
   const warnings = element('p', 'broker-warning');
   const agents = element('ul', 'broker-usage-agents');
-  const today = disclosure('Today by model');
+  const details = disclosure('Details');
+  const totals = element('ul', 'broker-metrics');
+  const agentTotals = element('ul', 'broker-usage-rows');
+  const breakdown = element('h4', 'broker-usage-breakdown');
   const rows = element('ul', 'broker-usage-rows');
-  today.node.append(rows);
-  node.append(heading, provider, metrics, warnings, agents, today.node);
+  details.node.append(totals, agentTotals, breakdown, rows);
+  node.append(heading, provider, metrics, warnings, agents, details.node);
 
   function update(connection: Connection, data: ConnectionUsage | undefined, agentNames: Map<string, string>) {
     const label = (id: string) => agentNames.get(id) ?? 'Unavailable agent';
+    const exa = connection.provider === 'exa';
     const cost = hasCostLimits(connection);
-    const spendUsd = (amount: number) => amount > 0 && amount < 0.01 ? '<$0.01' : usd.format(amount);
-    const totals = (meter: Meter) => `Today ${spendUsd(meter.daily)} · This month ${spendUsd(meter.monthly)}`;
+    const costAvailable = !exa || typeof data?.exaBalance === 'number';
+    const spendUsd = (amount: number) => !costAvailable ? 'Unavailable' : amount > 0 && amount < 0.01 ? '<$0.01' : usd.format(amount);
+    const activity = (calls: number, tokens: number, spend?: number) => element('span', 'broker-note',
+      `${number.format(calls)} calls · ${number.format(tokens)} tokens${spend === undefined ? '' : ` · ${spendUsd(spend)}`}`);
     title.textContent = connection.name;
     up.ariaLabel = `Move ${connection.name} up`;
     down.ariaLabel = `Move ${connection.name} down`;
@@ -670,33 +676,54 @@ function usageCard(move: (direction: number) => void) {
     } else if (value && value.status !== 'not_configured') {
       notes.push(value.status === 'denied' ? 'Usage unavailable with the saved credential' : 'Provider usage unavailable');
     }
-    if (connection.provider === 'exa' && connection.billing) {
+    if (exa && connection.billing) {
       if (data?.exaBalance == null) notes.push('Exa credit balance unavailable');
       else items.push(usageMetric('Team credit balance (USD)', usd.format(data.exaBalance)));
-    }
-    if (cost && data) items.push(usageMetric('Estimated spend today', spendUsd(data.meter.daily)), usageMetric('Estimated spend this month', spendUsd(data.meter.monthly)));
-    if (data && connection.limits.window) {
-      items.push(usageMetric('Points used today', number.format(data.meter.daily)), usageMetric('Points used this month', number.format(data.meter.monthly)));
     }
     if (data?.meter.blocked) notes.push(data.meter.blocked);
     metrics.replaceChildren(...items);
     warnings.textContent = notes.join(' · ');
-    agents.replaceChildren(...connection.grants.map(({ agent }) => {
+
+    const stats: HTMLElement[] = [];
+    if (cost && data) stats.push(usageMetric('Estimated spend today', spendUsd(data.meter.daily)), usageMetric('Estimated spend this month', spendUsd(data.meter.monthly)));
+    if (data && connection.limits.window) {
+      stats.push(usageMetric('Points used today', number.format(data.meter.daily)), usageMetric('Points used this month', number.format(data.meter.monthly)));
+    }
+    totals.replaceChildren(...stats);
+
+    const chips: HTMLElement[] = [];
+    const byAgent: HTMLElement[] = [];
+    for (const { agent } of connection.grants) {
+      const name = label(agent);
       const meter = data?.agents[agent];
       const row = element('li');
-      row.append(element('span', 'broker-agent', label(agent)));
-      if (cost && meter) row.append(element('span', 'broker-note', totals(meter)));
+      row.append(element('span', 'broker-agent', name));
       if (meter?.blocked) row.append(element('span', 'broker-warning', meter.blocked));
-      return row;
-    }));
-    rows.replaceChildren(...(data?.today ?? []).map(metric => {
+      chips.push(row);
+      if (cost && meter) {
+        const total = element('li');
+        total.append(element('span', 'broker-agent', name),
+          element('span', 'broker-note', `Today ${spendUsd(meter.daily)} · This month ${spendUsd(meter.monthly)}`));
+        byAgent.push(total);
+      }
+    }
+    agents.replaceChildren(...chips);
+    agentTotals.replaceChildren(...byAgent);
+
+    breakdown.textContent = exa ? 'Today by operation' : 'Today by model';
+    const showCost = cost && costAvailable;
+    const modelRows = (data?.today ?? []).map(metric => {
       const row = element('li');
-      const spend = cost || metric.cost > 0 ? ` · ${spendUsd(metric.cost)}` : '';
       row.append(element('span', 'broker-agent', label(metric.agent)), element('span', '', metric.model),
-        element('span', 'broker-note', `${number.format(metric.calls)} calls · ${number.format(metric.tokens)} tokens${spend}`));
+        activity(metric.calls, metric.tokens, showCost || metric.cost > 0 ? metric.cost : undefined));
       return row;
-    }));
-    today.node.hidden = !rows.childElementCount;
+    });
+    if (!modelRows.length) {
+      const row = element('li');
+      row.append(activity(0, 0, showCost ? 0 : undefined));
+      modelRows.push(row);
+    }
+    rows.replaceChildren(...modelRows);
   }
   return {
     node, update,
