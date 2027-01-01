@@ -17,7 +17,6 @@
     <link rel="stylesheet" href="/feedback.css">
     <link rel="stylesheet" href="/github.css">
     <link rel="stylesheet" href="/system.css">
-    <link rel="stylesheet" href="/usage.css">
     <link rel="stylesheet" href="/providers.css">
     <link rel="stylesheet" href="/people.css">
     <link rel="stylesheet" href="/resources.css">
@@ -305,17 +304,8 @@
         <p class="save-status" id="settings-status" role="status" hidden></p>
         <section data-section="providers" id="providers" hidden></section>
         <section data-section="usage" id="usage-panel" aria-labelledby="usage-title" hidden>
-          <header class="usage-header">
-            <h2 id="usage-title">Usage</h2>
-            <p class="save-status usage-progress" role="status"></p>
-            <button id="refresh-usage" type="button" class="secondary">Refresh</button>
-          </header>
-          <section id="provider-usage"></section>
-          <section id="usage" aria-labelledby="vm-usage-title" hidden>
-            <h3 id="vm-usage-title">VM-local and installation usage</h3>
-            <p class="save-status usage-status" role="status"></p>
-            <div class="settings-list usage-results"></div>
-          </section>
+          <h2 id="usage-title">Usage</h2>
+          <div id="provider-usage"></div>
         </section>
         <section data-section="resources" id="resources" aria-labelledby="resources-title" hidden>
           <header class="resources-heading">
@@ -502,10 +492,6 @@
                 </div>
               </form>
               <form class="settings-card" data-agent-tab="models" data-scope="models" method="post" hidden>
-                <div class="model-connections-note">
-                  <p>VM-local connections use credentials stored on this VM. Anyone with access to the agent can use them. Shared connections use credentials stored on the web host</p>
-                  <p>To add a shared connection, open <a href="/settings/providers">Settings → Providers</a> and grant this agent access. Then return here and refresh models</p>
-                </div>
                 <div class="model-settings"></div>
                 <p class="model-catalog-status" role="status">Connect the runner to load models</p>
                 <div class="save-actions" hidden><button type="submit">Save</button><p class="save-status" role="status"></p></div>

@@ -62,13 +62,14 @@ function permitted(agent: string, id: string) {
   catch { return false; }
 }
 
+function catalog(agent: string) {
+  return [...connections.values()].filter(item => authorized(item, agent)).map(item => {
+    const { id, provider, name } = item.connection;
+    return { id, provider, name, models: provider === 'exa' ? [] : engine(item).catalog() };
+  });
+}
+
 async function run(agent: string, call: BrokerCall, emit: (data: unknown) => void, signal: AbortSignal) {
-  if (call.op === 'catalog') {
-    return emit([...connections.values()].filter(item => authorized(item, agent)).map(item => {
-      const { id, provider, name } = item.connection;
-      return { id, provider, name, models: provider === 'exa' ? [] : engine(item).catalog() };
-    }));
-  }
   const item = connections.get(call.id);
   if (!item || !authorized(item, agent)) throw new Error('Connection unavailable');
   const { connection } = item;
@@ -273,7 +274,7 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify({ error: error instanceof SettingsError ? error.message : 'Could not complete provider request' }));
   }
 });
-const notify = listenStreams(server, run, permitted);
+const notify = listenStreams(server, run, permitted, catalog);
 if (existsSync(socket)) unlinkSync(socket);
 await Promise.all([...connections.values()].filter(item => item.connection.provider !== 'exa').map(item => engine(item).restore()));
 server.listen(socket, () => {

@@ -3,12 +3,29 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BackupMetadata } from './backups.ts';
-import type { AgentGroup, AgentLayout, Settings, ModelCatalog, ModelChoice } from '../../packages/protocol/index.ts';
+import { isBrokerProvider, type AgentGroup, type AgentLayout, type Settings, type ModelCatalog, type ModelChoice } from '../../packages/protocol/index.ts';
 import type { HostPlatform, VmSize } from '../../packages/protocol/provisioning.ts';
 
 const system = readFileSync(new URL('../../packages/protocol/system.md', import.meta.url), 'utf8').trim();
 let database: DatabaseSync | undefined;
-export const catalogs = new Map<string, ModelCatalog>();
+const catalogs = new Map<string, ModelCatalog>();
+
+export function setCatalog(id: string, catalog?: ModelCatalog) {
+  if (!catalog) {
+    catalogs.delete(id);
+    return;
+  }
+  const { provider, defaultModel, models, providers, imageModels, classifierModels } = catalog;
+  const shared = isBrokerProvider(provider);
+  catalogs.set(id, {
+    provider: shared ? provider : '', defaultModel: shared ? defaultModel : '',
+    models: models.filter(model => isBrokerProvider(model.provider)).map(({ provider, id, levels, contextWindow }) => ({ provider, id, levels, contextWindow })),
+    providers: providers.filter(provider => isBrokerProvider(provider.id)).map(({ id, name, connected }) => ({ id, name, connected })),
+    imageModels: imageModels?.filter(model => isBrokerProvider(model.provider)).map(({ provider, modelId }) => ({ provider, modelId })),
+    classifierModels: classifierModels?.filter(model => isBrokerProvider(model.provider)).map(({ provider, modelId }) => ({ provider, modelId })),
+  });
+  return catalogs.get(id);
+}
 
 export function slugFor(name: string) {
   return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
@@ -78,7 +95,7 @@ function choice(value: unknown, catalog: ModelCatalog, parent?: ModelChoice): Mo
   const { provider, modelId, thinking } = value as ModelChoice;
   const inherit = parent && modelId === '' && provider === '';
   const selected = inherit ? parent : { provider, modelId };
-  const model = catalog.models.find(entry => entry.id === selected.modelId && entry.provider === selected.provider);
+  const model = isBrokerProvider(selected.provider) && catalog.models.find(entry => entry.id === selected.modelId && entry.provider === selected.provider);
   if (!model || (thinking !== '' && !model.levels.includes(thinking))) throw new Error('Unsupported model or thinking level');
   return { provider, modelId, thinking };
 }
@@ -86,7 +103,7 @@ function choice(value: unknown, catalog: ModelCatalog, parent?: ModelChoice): Mo
 function optionalChoice(value: unknown, catalog: ModelCatalog, role: 'image' | 'classifier') {
   if (value === null) return;
   if (!value || typeof value !== 'object' || Object.keys(value).length !== 2 ||
-    !('provider' in value) || typeof value.provider !== 'string' || !value.provider ||
+    !('provider' in value) || !isBrokerProvider(value.provider) ||
     !('modelId' in value) || typeof value.modelId !== 'string' || !value.modelId ||
     !catalog[`${role}Models`]?.some(model => model.provider === value.provider && model.modelId === value.modelId)) {
     throw new Error(`Unsupported ${role} model`);
@@ -97,13 +114,43 @@ function optionalChoice(value: unknown, catalog: ModelCatalog, role: 'image' | '
 type ModelChoices = Pick<Settings['agents'][number], 'orchestrator' | 'worker' | 'image' | 'classifier'>;
 const modelRoles = ['orchestrator', 'worker', 'image', 'classifier'] as const;
 
+function sharedChoices(choices: string): ModelChoices {
+  const { orchestrator, worker, image, classifier }: ModelChoices = JSON.parse(choices);
+  const shared: ModelChoices = {};
+  for (const [role, selected] of [['orchestrator', orchestrator], ['worker', worker]] as const) {
+    if (!selected) continue;
+    const { provider = '', modelId, thinking } = selected;
+    if (isBrokerProvider(provider) || (role === 'worker' && provider === '' && modelId === '')) {
+      shared[role] = { provider, modelId, thinking };
+    }
+  }
+  for (const [role, selected] of [['image', image], ['classifier', classifier]] as const) {
+    if (selected && isBrokerProvider(selected.provider)) {
+      shared[role] = { provider: selected.provider, modelId: selected.modelId };
+    }
+  }
+  return shared;
+}
+
+export function sharedChoicesJson(choices: string) {
+  return JSON.stringify(sharedChoices(choices));
+}
+
+function filterStoredChoices(db: DatabaseSync) {
+  const update = db.prepare('UPDATE agents SET choices = ? WHERE id = ?');
+  for (const { id, choices } of db.prepare('SELECT id, choices FROM agents').all()) {
+    const shared = sharedChoicesJson(choices as string);
+    if (shared !== choices) update.run(shared, id);
+  }
+}
+
 function updateChoices(id: string, current: string, update: Record<string, unknown>): string | null {
   const updateText = 'orchestrator' in update && 'worker' in update;
   const optionalRoles = (['image', 'classifier'] as const).filter(role => role in update);
   if (!updateText && !optionalRoles.length) return null;
   const catalog = catalogs.get(id);
   if (!catalog && (updateText || optionalRoles.some(role => update[role] !== null))) throw new Error('Reconnect the runner before changing models');
-  const next: ModelChoices = JSON.parse(current);
+  const next = sharedChoices(current);
   if (updateText) {
     next.orchestrator = choice(update.orchestrator, catalog!);
     next.worker = choice(update.worker, catalog!, next.orchestrator);
@@ -113,8 +160,7 @@ function updateChoices(id: string, current: string, update: Record<string, unkno
 }
 
 function modelSettings({ id, name, choices }: NamedAgent & { choices: string }) {
-  const { orchestrator, worker, image, classifier }: ModelChoices = JSON.parse(choices);
-  return { id, name, orchestrator, worker, image, classifier, catalog: catalogs.get(id) };
+  return { id, name, ...sharedChoices(choices), catalog: catalogs.get(id) };
 }
 
 export function agentModels(visible: (id: string) => boolean) {
@@ -199,6 +245,7 @@ function store() {
         FROM legacy_agents a LEFT JOIN profiles p ON p.id = a.profile
       `);
     }
+    filterStoredChoices(db);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -327,7 +374,7 @@ export function backupMetadata(id: string, installation = false): BackupMetadata
     FROM machines m LEFT JOIN agents a ON a.id = m.id LEFT JOIN provisioning p ON p.id = m.id
     WHERE m.id = ? AND m.retired = 0 AND (? OR a.id IS NOT NULL)`).get(id, Number(installation));
   if (!row) throw new Error('Unknown agent VM');
-  return { version: 1, created: new Date().toISOString(), ...row } as BackupMetadata;
+  return { version: 1, created: new Date().toISOString(), ...row, choices: sharedChoicesJson(row.choices as string) } as BackupMetadata;
 }
 
 export function restoreAgent(data: BackupMetadata) {
@@ -340,7 +387,7 @@ export function restoreAgent(data: BackupMetadata) {
       .run(data.cpus, data.memory, data.disk, data.id, data.host, kind);
     db.prepare(`INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET instructions = excluded.instructions, choices = excluded.choices`)
-      .run(data.id, data.name, data.instructions, data.choices);
+      .run(data.id, data.name, data.instructions, sharedChoicesJson(data.choices));
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -403,7 +450,8 @@ export function registerAgent(id: string, job?: ProvisionJob): void {
   if (!config) throw new Error('Unknown source agent');
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare('INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?)').run(id, name, config.instructions, config.choices);
+    db.prepare('INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?)')
+      .run(id, name, config.instructions, sharedChoicesJson(config.choices as string));
     if (group && layout) {
       group.agents.push(id);
       writeLayout(layout);
@@ -420,8 +468,8 @@ export function settings(): Settings {
   return {
     system,
     global: db.prepare('SELECT instructions FROM global_settings WHERE id = 1').get()!.instructions as string,
-    agents: db.prepare('SELECT id, name, instructions, choices FROM agents ORDER BY id').all().map(({ choices, ...agent }) => ({
-      ...agent, ...JSON.parse(choices as string), catalog: catalogs.get(agent.id as string),
+    agents: (db.prepare('SELECT id, name, instructions, choices FROM agents ORDER BY id').all() as (AgentInstructions & { choices: string })[]).map(({ choices, ...agent }) => ({
+      ...agent, ...sharedChoices(choices), catalog: catalogs.get(agent.id),
     })),
   };
 }

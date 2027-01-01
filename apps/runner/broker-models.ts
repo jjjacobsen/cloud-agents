@@ -5,9 +5,10 @@ import { classifierErrorResult, imageErrorResult } from '@earendil-works/pi-ai/u
 import { ToolCallArgumentsStream } from '@earendil-works/pi-ai/utils/streaming-json';
 import { toToolDeclaration } from '@earendil-works/pi-ai/utils/transcript';
 import type { BrokerCall, BrokerCatalog } from '../../packages/protocol/broker.ts';
-import { brokerCall, brokerLinkGeneration, brokerOffline } from './broker-link.ts';
+import { brokerCall, brokerOffline } from './broker-link.ts';
 
-export const isBrokerProvider = (id: string) => /^broker-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+export { isBrokerProvider } from '../../packages/protocol/index.ts';
+
 const limitPrefix = 'Credential broker limit: ';
 const requestFailed = 'Credential broker request failed. Check the connection in settings';
 export const brokerModelUnavailable = 'Credential broker model is unavailable. Check the connection in settings';
@@ -25,14 +26,15 @@ function brokerFailure(error: unknown) {
 }
 
 let granted: BrokerCatalog[] = [];
-let catalogGeneration = 0;
-let pending = Promise.resolve();
-const firstCatalog = Promise.withResolvers<void>();
-export const brokerCatalogReady = firstCatalog.promise;
+let online = false;
+
+export function setBrokerCatalog(entries?: BrokerCatalog[]) {
+  online = entries !== undefined;
+  if (entries) granted = entries;
+}
 
 export function brokerCatalogAvailable() {
-  const current = brokerLinkGeneration();
-  return current !== 0 && catalogGeneration === current;
+  return online;
 }
 
 export async function brokerResult<T>(call: BrokerCall, signal?: AbortSignal) {
@@ -46,21 +48,6 @@ export async function brokerResult<T>(call: BrokerCall, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (result === undefined) throw new Error(requestFailed);
   return result;
-}
-
-export function refreshBrokerCatalog(signal: AbortSignal) {
-  const refresh = pending.then(async () => {
-    signal.throwIfAborted();
-    const generation = brokerLinkGeneration();
-    const entries = await brokerResult<BrokerCatalog[]>({ op: 'catalog' }, signal);
-    if (generation !== brokerLinkGeneration()) throw new Error(brokerOffline);
-    if (!Array.isArray(entries)) throw new Error('Invalid credential broker catalog');
-    granted = entries;
-    catalogGeneration = generation;
-    firstCatalog.resolve();
-  });
-  pending = refresh.catch(() => {});
-  return refresh;
 }
 
 export function brokerExa() {
@@ -94,9 +81,9 @@ function streamChat(id: string, rawProvider: string, model: Model<Api>, { messag
     if (message.role === 'assistant') {
       if (message.stopReason === 'error' || message.stopReason === 'aborted') return [];
       const { diagnostics: _diagnostics, errorMessage: _errorMessage, ...rest } = message;
-      // Replay signatures only for this connection, not for the same model with a VM-local key.
+      // Replay signatures only for this connection, not for older unscoped history.
       const provider = rest.provider === model.provider ? rawProvider
-        : rest.provider === rawProvider ? `vm-local-${rawProvider}` : rest.provider;
+        : rest.provider === rawProvider ? `previous-${rawProvider}` : rest.provider;
       return [{ ...rest, provider }];
     }
     if (message.role === 'toolResult') {
@@ -202,8 +189,7 @@ export function syncBrokerModels(models: MutableModels) {
   const providers = granted.filter(item => item.provider !== 'exa').map(brokerProvider);
   const ids = new Set(providers.map(provider => provider.id));
   for (const { id } of models.getProviders()) {
-    if (isBrokerProvider(id) && !ids.has(id)) models.deleteProvider(id);
+    if (!ids.has(id)) models.deleteProvider(id);
   }
   for (const provider of providers) models.setProvider(provider);
-  return providers;
 }

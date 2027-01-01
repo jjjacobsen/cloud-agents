@@ -11,7 +11,7 @@ import { vercelAIGatewayProvider } from '@earendil-works/pi-ai/providers/vercel-
 import type { BrokerCall, BrokerProvider } from '../../packages/protocol/broker.ts';
 import type { ProviderRequest } from '../../packages/protocol/index.ts';
 import { modelsStore, withLiveCatalog } from './catalog.ts';
-import { loginProvider, providerMethods, type ProviderInteraction } from './providers.ts';
+import { loginProvider, type ProviderInteraction } from './broker-login.ts';
 
 const factories = {
   'openai-codex': openaiCodexProvider,
@@ -117,14 +117,13 @@ function inferenceError(reason: string) {
 export function makeBrokerPi(provider: BrokerProvider, credentials: CredentialStore) {
   if (!Object.hasOwn(factories, provider) || provider === 'exa') throw new Error('Unsupported Pi provider');
   const native = withLiveCatalog(factories[provider]());
-  const methods = providerMethods(native);
   const models = createModels({ credentials, modelsStore, authContext: { env: async () => undefined, fileExists: async () => false } });
   models.setProvider(native);
   const available = (model: AnyModel) => !model.id.endsWith(':batch');
 
   return {
     async login(request: ProviderRequest, interaction: ProviderInteraction) {
-      const allowed = request.method === 'oauth' ? methods.oauth : request.method === 'api_key' && methods.apiKey;
+      const allowed = request.method === 'oauth' ? native.auth.oauth?.login : native.auth.apiKey?.login;
       if (request.provider !== provider || !allowed) throw new Error('Unsupported provider sign-in');
       await loginProvider(models, request, interaction);
     },
@@ -153,7 +152,7 @@ export function makeBrokerPi(provider: BrokerProvider, credentials: CredentialSt
       const model = models.getModelOfType(op === 'classify' ? 'classifier' : op, provider, id);
       return Boolean(model && available(model));
     },
-    async invoke(call: Exclude<BrokerCall, { op: 'catalog' }>, emit: (value: unknown) => void, signal: AbortSignal) {
+    async invoke(call: BrokerCall, emit: (value: unknown) => void, signal: AbortSignal) {
       if (call.op !== 'chat' && call.op !== 'image' && call.op !== 'classify') throw new Error('Unsupported Pi operation');
       if (signal.aborted) throw new Error('Inference canceled');
       const model = models.getModelOfType(call.op === 'classify' ? 'classifier' : call.op, provider, call.model);

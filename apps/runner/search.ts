@@ -1,9 +1,8 @@
 import { isIP } from 'node:net';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
-import { brokerExa, brokerMessage, brokerResult } from './broker-models.ts';
-import { getVariable } from './environment.ts';
+import { brokerOffline } from './broker-link.ts';
+import { brokerCatalogAvailable, brokerExa, brokerMessage, brokerResult } from './broker-models.ts';
 
-const keySettings = 'Settings → Agents → Environment variables';
 const recencyDays = { day: 1, week: 7, month: 30, year: 365 };
 const maxFetchCharacters = 12_000;
 
@@ -23,46 +22,24 @@ function oneLine(text: string, limit: number) {
 }
 
 async function exa(endpoint: 'search' | 'contents', body: object, callerSignal: AbortSignal | undefined, format: (results: ExaResult[]) => string) {
+  const online = brokerCatalogAvailable();
+  const connection = brokerExa();
+  if (!online || !connection) {
+    const text = online ? 'Grant this agent an Exa connection in settings' : brokerOffline;
+    return { isError: true, output: [{ type: 'text' as const, text }] };
+  }
   const timeout = AbortSignal.timeout(30_000);
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
-  // Use a VM-local key only when no shared Exa grant is known. Never retry a broker denial or failure with another key.
-  const connection = brokerExa();
-  if (connection) {
-    let data: { results: ExaResult[] };
-    try {
-      data = await brokerResult({ op: endpoint, id: connection, model: endpoint, input: body }, signal);
-    } catch (error) {
-      callerSignal?.throwIfAborted();
-      const message = error instanceof Error && brokerMessage(error.message);
-      return { isError: true, output: [{ type: 'text' as const, text: timeout.aborted ? 'Exa request timed out' : message || 'Exa request failed' }] };
-    }
-    if (!Array.isArray(data.results)) throw new Error('Exa API response is missing results');
-    return { output: [{ type: 'text' as const, text: format(data.results) }] };
-  }
-  const key = getVariable('EXA_API_KEY')?.trim();
-  if (!key) throw new Error(`Add EXA_API_KEY in ${keySettings}`);
-  let response: Response;
-  let data: { results: ExaResult[] } | undefined;
+  let data: { results: ExaResult[] };
   try {
-    response = await fetch(`https://api.exa.ai/${endpoint}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': key },
-      body: JSON.stringify(body),
-      redirect: 'error',
-      signal,
-    });
-    if (response.ok) data = await response.json();
-    else await response.body?.cancel();
-  } catch {
-    if (callerSignal?.aborted) throw new Error('Exa request cancelled');
-    if (timeout.aborted) throw new Error('Exa request timed out');
-    throw new Error('Could not read the Exa API response');
+    data = await brokerResult({ op: endpoint, id: connection, model: endpoint, input: body }, signal);
+  } catch (error) {
+    callerSignal?.throwIfAborted();
+    const message = error instanceof Error && brokerMessage(error.message);
+    return { isError: true, output: [{ type: 'text' as const, text: timeout.aborted ? 'Exa request timed out' : message || 'Exa request failed' }] };
   }
-  if (response.status === 401 || response.status === 403) throw new Error(`Exa denied access. Check EXA_API_KEY in ${keySettings}`);
-  if (!response.ok) throw new Error(`Exa API request failed (HTTP ${response.status})`);
-  if (!Array.isArray(data?.results)) throw new Error('Exa API response is missing results');
-  const text = format(data.results).replaceAll(encodeURIComponent(key), '[REDACTED]').replaceAll(key, '[REDACTED]');
-  return { output: [{ type: 'text' as const, text }] };
+  if (!Array.isArray(data.results)) throw new Error('Exa API response is missing results');
+  return { output: [{ type: 'text' as const, text: format(data.results) }] };
 }
 
 export const search = defineExtension({

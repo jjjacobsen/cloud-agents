@@ -27,6 +27,14 @@ Setup installs the web dependencies with the pinned Node version, enables and re
 
 Use [Linux KVM](docs/linux-kvm.md) on Debian or Ubuntu ARM64 or x86-64. [Lima on Apple silicon](docs/arm64.md) and [Proxmox VE](docs/proxmox.md) are also supported. New member grants require a running Linux KVM VM with verified network isolation. Existing agents and grants do not migrate automatically
 
+### Trust the worker relay
+
+The web host must trust the worker relay before its agents can use shared providers. Verify the `cloud-agents-relay-key HOST_ID PUBLIC_KEY` line from the worker installer. As the web service user, run this from the trusted checkout with the reported host ID and public key:
+
+```sh
+mise exec -- node ~/.local/share/cloud-agents-client/current/ops/relay-key.ts trust HOST_ID PUBLIC_KEY
+```
+
 ## Maintain an installation
 
 Run from a trusted Linux checkout. For development, deploy the current commit:
@@ -49,6 +57,8 @@ Upgrade includes deployment. It also patches Ubuntu, enables unattended security
 
 Deployment pauses scheduled backups. If a forced shutdown leaves a `deploying` directory, first confirm that no deployment is running. Then run `rmdir ~/.local/state/cloud-agents-client/deploying` on the web host as the service user
 
+**Settings → Resources** shows administrators CPU, RAM and disk use for the client server, hosts and agent VMs. Readings refresh every 10 seconds. Disk shows the Linux root filesystem or the Mac volume that stores Lima VMs, not separate backup drives or Proxmox storage pools
+
 In **Settings → Backups**, make or schedule a [full backup](docs/installation-backups.md) of the client and all managed Lima and Linux KVM VMs. Full backups are unavailable if the installation manages Proxmox VMs. Use [native backups](docs/proxmox.md#maintain-and-back-up) for them. Use this page to configure [destinations and encryption](docs/backup-storage.md). To schedule a whole-VM backup for Lima or KVM, select the agent in **Settings → Agents**, then open **Backups**. Backups wait for idle time. A running VM stops during its backup and restarts afterward
 
 ## Connect a runner
@@ -59,6 +69,8 @@ Use the [ARM64 VM guide](docs/arm64.md) for an agent with shell and file tools. 
 mise exec -- npm ci --prefix apps/runner
 mise run runner
 ```
+
+The standalone demo uses a simulated model and needs no provider connection. Its default runner ID is `atlas`. To use a different ID, run `mise exec -- node apps/runner/server.ts --agent nova` and open `/c/nova`
 
 ## Pair a browser
 
@@ -112,7 +124,7 @@ Use **Edit** in the sidebar to organize agents. Administrators save groups, orde
 
 Use **+ → Agent settings** to open the current agent’s settings. To request a change in chat, send the request from a paired device with access to the agent in the main chat. The agent can list, create, change or delete its own automations and append or replace its own instructions during that turn, with or without a time or token target. Use only trusted input in main chats. Handoffs in either direction, thread turns, automations and workers do not get this permission. The permission ends with the turn, when the runner disconnects or after 24 hours
 
-Under **Models**, connect a provider with classifier support to show **Classifier**. Select a model and save to let the agent and its workers use structured judgments through Code Mode. Use provider credentials here, not shell environment variables. Classifier calls use the selected provider’s account
+Connect and grant a provider with classifier support to show **Classifier** under **Models**. Select a model and save to let the agent and its workers use structured judgments through Code Mode. Classifier calls use the selected connection
 
 In **Settings → Agents**, create an agent or select one to open its settings. New VMs default to 2 CPUs, 3 GiB RAM and 24 GiB disk. Choose a display name under **General**. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Members can edit their assigned agents’ instructions in **Settings → Agent instructions**. Only administrators can edit global instructions. Changes apply on the next turn or after an offline runner reconnects
 
@@ -126,7 +138,7 @@ In **Settings → Agents → Skills** or through an explicit request to the agen
 
 In **Settings → Agents → Skills**, upload a trusted folder or a single `SKILL.md`, or paste a public GitHub repository, folder or `SKILL.md` link. The skill folder must contain a `SKILL.md` with `name` and `description` in its YAML header. Use lowercase letters, numbers and single hyphens for the name. Limit: 200 files, 4 MiB total. Review scripts and instructions before installing. Agents and subagents can use them with the agent's permissions
 
-In **Settings → Agents → Environment**, add `EXA_API_KEY` to enable Exa search and page retrieval. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
+In **Settings → Agents → Environment**, save variables for shell commands and CLI tools. No Git repository is required. Each new shell command receives the saved variables. Settings shows only names, but anyone who can prompt the agent can read the values. VM backups include them
 
 Use **+ → Attach files**, drop files on the composer or paste them. Attach up to 20 files (48 MiB total). Vision images require a vision model and can total 24 MiB after preparation. Provider limits can be lower. The browser resizes large JPEG, PNG and WebP images to at most 2,048 pixels on the longest side and compresses large photos before upload. Browsers that can decode HEIC or HEIF convert them to JPEG. For Live Photos, select the still. A matching same-name MOV in the same batch is skipped
 
@@ -179,13 +191,11 @@ Follow **Install on GitHub**, choose **Only select repositories** and grant only
 
 The runner renews credentials for HTTPS Git and `gh`. VM administrators can access the App key. For existing SSH checkouts, switch the remote to HTTPS and verify access before retiring the deploy key. Remove personal CLI credentials separately
 
-**Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub only if no other agent needs it. A duplicate VM inherits the same app, SSH keys, CLI sessions, environment variables and provider credentials. For older guests, run `sudo bash images/base/install-gh.sh` from the installed application inside the VM
+**Disconnect** removes local app credentials and attempts to revoke the token. Uninstall the app on GitHub only if no other agent needs it. A duplicate VM inherits the same app, SSH keys, CLI sessions and environment variables. For older guests, run `sudo bash images/base/install-gh.sh` from the installed application inside the VM
 
 ## Connect a model
 
-Each runner registers with a unique lowercase ID. The standalone default is `atlas`. Use `node server.ts --agent nova` in `apps/runner` to name a runner on another host. Open `/c/nova` to select it by display name
-
-For shared connections, use **Settings → Providers** on a trusted HTTPS connection. Add a named connection, select agents, set optional limits and save. In the agent's **Models** tab, refresh and save the **Shared** models. Exa uses the search key for native search and fetch. Add a separate **Billing: Read** key for the team balance and USD limits. The broker does not set shell environment variables
+For VM agents, use **Settings → Providers** on a trusted HTTPS connection. Add a named connection, select agents, set optional limits and save. In the agent's **Models** tab, select the shared connection and save your model choices. Exa uses the search key for native search and fetch. Add a separate **Billing: Read** key to the Exa connection for the team balance and USD limits. The broker does not set shell environment variables
 
 Each paired device starts with a separate identity. Before adding credentials on another device, use **Settings → Devices → Link a paired device**. Create the code on the device with your connections. Enter it on the second device within five minutes. Both must have the same role and sign-in email, or both use private pairing. Links share provider management and personal **Usage**, not device grants. Keep a paired device with access to all agents on the connection. Losing the last device can require new connections
 
@@ -193,40 +203,8 @@ Anyone with VM access can use granted connections. The VM does not receive the u
 
 Limits default to unlimited and reset on UTC day and month boundaries. OpenRouter, Vercel AI Gateway and Exa use reported or estimated USD per connection and optionally per agent. Limited requests run one at a time per connection. One request can exceed the remaining amount. Unknown costs block subsequent limited requests for that period. Codex and OpenCode Go use sampled percentage-point increases in one account-wide window, including outside activity. Sampling can miss usage across resets and can lag. TypeSafe has no spend limits. Keep provider-side caps. After a limit stops work, raise it or wait for reset, then send a follow-up to continue
 
-To migrate, connect again on the web host. Switch all model roles and verify the new connection. When idle, an administrator can **Disconnect VM-local credential** for supported providers. Remove old Exa environment keys separately. Revoke old credentials with the provider if anyone could have copied them. VM backups and duplicates can retain old credentials
+Members can use **Settings → Models** for their assigned agents. Select the orchestrator and subagent models and Thinking levels, then save. Subagents can inherit the model and Thinking independently. **Provider default** sends no explicit Thinking level. VM agents need a saved model before you can send a message. Changes apply on the next turn. Changing the model keeps the conversation and can send its history to the new provider
 
-In **Settings → Agents → Models → VM-local provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Members can use **Settings → Models** for their assigned agents. Connections and model selections are shared, not per member. A new sign-in to the same provider replaces its credentials. Anyone with VM access can use sudo to read API keys and OAuth tokens from the runner's `auth.json`. Saving a key does not verify access to every model
-
-**Settings → Resources** shows administrators CPU, RAM and disk use for the client server, hosts and agent VMs. Readings refresh every 10 seconds. Disk shows the Linux root filesystem or the Mac volume that stores Lima VMs, not separate backup drives or Proxmox storage pools
-
-For VM-local credentials, administrators can open **Settings → Usage** for Codex and OpenCode Go limits and for OpenRouter account and Vercel AI Gateway team balances. Runners query providers on demand. Matching Codex accounts or identical keys for the same provider share one row. Different keys can draw from the same balance. If the key cannot read credits, the balance is unavailable
-
-For VM-local Exa credits, put an [Exa admin key](https://exa.ai/docs/reference/admin/billing) with only **Billing: Read** in `~/.config/cloud-agents/exa-billing-key` (mode `0600`) as the web service user. Refresh Usage. This shows one team balance, not per-agent spending. Keep this key out of agent VMs. The search key cannot read billing
-
-For vLLM or another [OpenAI-compatible endpoint](docs/local-models.md), configure the connection in the agent’s **Models** settings
-
-**Refresh models** checks connected hosted providers on this agent without signing in again. The runner also checks on startup and after sign-in. It supplements built-in models with compatible entries from OpenCode Go, OpenRouter and Pi’s online catalogs. Native provider discovery takes precedence. The last successful additions stay available offline
-
-Select the orchestrator and subagent providers, models and Thinking levels, then save. Subagents can inherit the model and Thinking independently. **Provider default** sends no explicit Thinking level. VM agents need a saved model before you can send a message. Subsequent changes apply on the next turn
-
-For manual setup instead, run this in `apps/runner` on the agent host:
-
-```sh
-node login.ts openai-codex gpt-6.3-astra
-```
-
-Choose device code for a remote host. Login saves credentials and selects the initial model. Restart the runner
-
-For API keys, create a private directory `~/.config/cloud-agents` (mode `0700`). Add one entry per provider to `auth.json` (mode `0600`), preserving existing entries:
-
-```json
-{
-  "openai": { "type": "api_key", "key": "<api-key>" }
-}
-```
-
-Set `model.json` in the same directory to `{"provider":"openai","modelId":"gpt-4.1"}` and restart the runner. Do not paste credentials into chat
-
-The runner stores demo and real conversations separately in `~/.local/state/cloud-agents/`. Switching real providers keeps the same history and can send it to the new provider
+If an existing agent has no available model, grant it a shared connection and save new model choices before you send a message. Updates do not remove old credentials from VM disks or backups. Revoke old credentials with the provider if you no longer use them
 
 Copyright © 2026 Jonah Jacobsen. Released under the [MIT License](LICENSE)

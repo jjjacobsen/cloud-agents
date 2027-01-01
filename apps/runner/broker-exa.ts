@@ -8,7 +8,7 @@ function domains(values: unknown) {
   return values;
 }
 
-export async function brokerExa(credential: Credential, call: Exclude<BrokerCall, { op: 'catalog' }>, emit: (data: unknown) => void, signal: AbortSignal) {
+export async function brokerExa(credential: Credential, call: BrokerCall, emit: (data: unknown) => void, signal: AbortSignal) {
   if (credential.type !== 'api_key' || !credential.key || call.model !== call.op) throw new Error('Invalid Exa request');
   let body;
   if (call.op === 'search') {

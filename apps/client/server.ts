@@ -17,10 +17,9 @@ import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { activeViewer, openViewer, revokeViewers, viewerResponse } from './viewers.ts';
 import { androidHost, hostInventory, installationVmPlan, onProvisioningChange, pendingProvisioning, registerHost, runnerProvisioned, machine, managing, memberGrantAvailable, scheduleBackup, vmBackupBlock } from './provisioning.ts';
-import { agentLayout, machineRecord, managedMachines, registerAgent, settings, catalogs, slugFor, provisionJobs, updateAgentInstructions } from './settings.ts';
-import type { UsageRequest, UsageResult } from '../../packages/protocol/usage.ts';
+import { agentLayout, machineRecord, managedMachines, registerAgent, settings, setCatalog, slugFor, provisionJobs, updateAgentInstructions } from './settings.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
-import type { ResourceMachine, Resources, WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, AuthorizationRequest, HistoryPage, ModelCatalog, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { ResourceMachine, Resources, WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
@@ -75,8 +74,6 @@ const files = new Map([
   ['/providers.css', ['text/css', asset('providers.css')]],
   ['/people.ts', ['text/javascript', stripTypeScriptTypes(asset('people.ts'))]],
   ['/people.css', ['text/css', asset('people.css')]],
-  ['/usage.css', ['text/css', asset('usage.css')]],
-  ['/usage.ts', ['text/javascript', stripTypeScriptTypes(asset('usage.ts'))]],
   ['/system.css', ['text/css', asset('system.css')]],
   ['/system.ts', ['text/javascript', stripTypeScriptTypes(asset('system.ts'))]],
   ['/sidebar.ts', ['text/javascript', stripTypeScriptTypes(asset('sidebar.ts'))]],
@@ -166,98 +163,6 @@ function setTyping(peer: WebSocket, agent: string, active: boolean) {
   for (const [socket, client] of clients) {
     if (client.agent === agent && socket.readyState === WebSocket.OPEN) showTyping(socket, agent, client.device);
   }
-}
-
-function publicCatalog({ provider, defaultModel, models, providers, local, imageModels, classifierModels }: ModelCatalog): ModelCatalog {
-  return {
-    provider, defaultModel,
-    models: models.map(({ provider, id, levels, contextWindow }) => ({ provider, id, levels, contextWindow })),
-    providers: providers.map(({ id, name, apiKey, oauth, connected }) => ({ id, name, apiKey, oauth, connected })),
-    local: local && { baseUrl: local.baseUrl, hasKey: local.hasKey, modelId: local.modelId, contextWindow: local.contextWindow },
-    imageModels: imageModels?.map(({ provider, modelId }) => ({ provider, modelId })),
-    classifierModels: classifierModels?.map(({ provider, modelId }) => ({ provider, modelId })),
-  };
-}
-
-const authorizations = new Map<string, { peer: WebSocket; runner: WebSocket; agent: string; device: string; check: () => boolean }>();
-
-function closeAuthorization(id: string, code?: number, error?: string) {
-  const pending = authorizations.get(id);
-  if (!pending) return;
-  authorizations.delete(id);
-  if (pending.runner.readyState === WebSocket.OPEN) pending.runner.send(JSON.stringify({ type: 'cancelAuth', id }));
-  if (error && pending.peer.readyState === WebSocket.OPEN) pending.peer.send(JSON.stringify({ status: 'error', error }));
-  if (code !== undefined) pending.peer.close(code);
-}
-
-function authorize(peer: WebSocket, agent: string, device: Device, req: IncomingMessage) {
-  const deny = (error: string) => {
-    peer.send(JSON.stringify({ status: 'error', error }));
-    peer.close(4003);
-  };
-  if (!allowed(device, agent)) return deny('Agent access required');
-  if (managing(agent)) return deny('VM operation in progress');
-  const runner = agents.get(agent)?.runner;
-  if (runner?.readyState !== WebSocket.OPEN) return peer.close(4004);
-  const id = randomUUID();
-  let adminOnly = false;
-  function check() {
-    if (!authorizations.has(id) || peer.readyState !== WebSocket.OPEN) return false;
-    const current = identify(req);
-    if (!current || !allowed(current, agent)) closeAuthorization(id, 4003, 'Agent access required');
-    else if (adminOnly && !current.admin) closeAuthorization(id, 4003, 'Admin access required');
-    else if (managing(agent)) closeAuthorization(id, 4003, 'VM operation in progress');
-    else if (agents.get(agent)?.runner !== runner || runner?.readyState !== WebSocket.OPEN) closeAuthorization(id, 4004);
-    else return true;
-    return false;
-  }
-  authorizations.set(id, { peer, runner, agent, device: device.id, check });
-  let started = false;
-  peer.on('message', data => {
-    if (!check()) return;
-    if (data.toString().length > 16_384) return closeAuthorization(id, 1008);
-    let input;
-    try {
-      input = JSON.parse(data.toString());
-    } catch {
-      return closeAuthorization(id, 1007);
-    }
-    if (started) {
-      if (typeof input?.promptId !== 'string' || typeof input.answer !== 'string') return closeAuthorization(id, 1008);
-      runner.send(JSON.stringify({ type: 'authReply', id, promptId: input.promptId, answer: input.answer }));
-      return;
-    }
-    let request: AuthorizationRequest;
-    switch (input?.method) {
-      case 'disconnect':
-        adminOnly = true;
-        if (!check()) return;
-        if (typeof input.provider !== 'string' || input.confirmed !== true) return closeAuthorization(id, 1008);
-        request = { method: 'disconnect', provider: input.provider, confirmed: true };
-        break;
-      case 'refresh':
-      case 'local-remove':
-        request = { method: input.method };
-        break;
-      case 'local-save': {
-        const { baseUrl, modelId, key, contextWindow } = input;
-        if (typeof baseUrl !== 'string' || (modelId !== undefined && typeof modelId !== 'string') ||
-            (key != null && typeof key !== 'string') || (contextWindow !== undefined && typeof contextWindow !== 'number')) return closeAuthorization(id, 1008);
-        request = { method: 'local-save', baseUrl, modelId, key, contextWindow };
-        break;
-      }
-      case 'oauth':
-      case 'api_key':
-        if (typeof input.provider !== 'string' || (input.method === 'api_key' && typeof input.key !== 'string')) return closeAuthorization(id, 1008);
-        request = { method: input.method, provider: input.provider, key: input.method === 'api_key' ? input.key : undefined };
-        break;
-      default:
-        return closeAuthorization(id, 1008);
-    }
-    started = true;
-    runner.send(JSON.stringify({ type: 'authorize', id, request }));
-  });
-  peer.on('close', () => closeAuthorization(id));
 }
 
 const terminals = new Map<string, { peer: WebSocket; runner: WebSocket; agent: string; device: string; closing?: boolean }>();
@@ -372,11 +277,6 @@ function revoke(id: string, grants?: string[]) {
   for (const { feedback } of requests.values()) {
     if (feedback?.device === id && !grants?.includes(feedback.agent)) feedback.cancel('Agent access required');
   }
-  for (const [key, pending] of authorizations) {
-    if (pending.device === id && !grants?.includes(pending.agent)) {
-      closeAuthorization(key, grants === undefined ? 4001 : 4003, 'Agent access required');
-    }
-  }
   revokeViewers(id, grants);
   for (const [key, terminal] of terminals) {
     if (terminal.device === id && !grants?.includes(terminal.agent)) {
@@ -405,9 +305,9 @@ function sameOrigin(req: IncomingMessage) {
 }
 
 type WorkspaceResult = WorkspaceInfo | { error: string };
-type Request = FeedbackRequest | { type: 'webApp'; request: WebAppRequest } | UsageRequest | { type: 'history'; before: number; tools?: number; thread?: string }
+type Request = FeedbackRequest | { type: 'webApp'; request: WebAppRequest } | { type: 'history'; before: number; tools?: number; thread?: string }
   | { type: 'threads'; automation: string } | { type: 'mcp'; request: McpRequest } | { type: 'skills'; request: SkillRequest } | { type: 'workspace'; request: WorkspaceRequest } | { type: 'environment'; request: EnvironmentRequest } | { type: 'image'; imageId: string };
-type Result = FeedbackResult | WebAppResult | UsageResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
+type Result = FeedbackResult | WebAppResult | HistoryPage | McpResult | { threads: AutomationThread[] } | SkillResult | WorkspaceResult | EnvironmentResult | { picture?: Picture };
 type PendingFeedback = {
   agent: string; device: string; check: () => boolean; cancel: (error: string) => void; progress: (stage: string) => void;
 };
@@ -420,7 +320,6 @@ function checkFeedback(agent: string) {
 function machineWorking(entry: Registration) {
   return entry.queued || entry.compacting || entry.submitting.size > 0 || (entry.runner !== undefined && (
     [...requests.values()].some(item => item.write && item.runner === entry.runner) ||
-    [...authorizations.values()].some(item => item.runner === entry.runner) ||
     [...terminals.values()].some(item => item.runner === entry.runner)
   ));
 }
@@ -434,9 +333,6 @@ function removeMachine(id: string) {
   recheckBroker();
   agents.delete(id);
   removeAgentAccess(id);
-  for (const [key, pending] of authorizations) {
-    if (pending.agent === id) closeAuthorization(key, 4003, 'Agent access required');
-  }
   checkFeedback(id);
   for (const [key, terminal] of terminals) {
     if (terminal.agent === id) closeTerminal(key, 4003);
@@ -450,7 +346,6 @@ function removeMachine(id: string) {
 
 function requestRunner(agent: string, payload: Extract<Request, { type: 'webApp' }>): Promise<WebAppResult>;
 function requestRunner(agent: string, payload: FeedbackRequest, session: FeedbackSession): Promise<FeedbackResult>;
-function requestRunner(agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'threads' }>): Promise<{ threads: AutomationThread[] } | { error: string }>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'mcp' }>): Promise<McpResult>;
 function requestRunner(agent: string, payload: Extract<Request, { type: 'history' }>): Promise<HistoryPage | { error: string }>;
@@ -505,7 +400,7 @@ function requestRunner(agent: string, payload: Request, session?: FeedbackSessio
       if (session) cancel(error);
       else if (write) resolve({ error });
       else finish({ error });
-    }, payload.type === 'usage' ? 13_000 : 80_000);
+    }, 80_000);
     const feedback = session && { agent, device: session.device, check, cancel, progress: session.progress };
     requests.set(id, { runner, write, finish, feedback });
     viewer?.once('close', viewClosed);
@@ -670,14 +565,14 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
     const list = req.url === '/agents';
     const liveThread = req.url?.match(/^\/live\/([a-z0-9-]{1,32})\?thread=([a-f0-9-]{36})$/);
     const thread = liveThread?.[2];
-    const [, route, id] = (liveThread ? '/live/' + liveThread[1] : req.url)?.match(/^\/(runner|host|live|authorize|terminal|viewer\/browser|viewer\/device)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
+    const [, route, id] = (liveThread ? '/live/' + liveThread[1] : req.url)?.match(/^\/(runner|host|live|terminal|viewer\/browser|viewer\/device)\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/) ?? [];
     const viewer = route === 'viewer/browser' || route === 'viewer/device';
-    const browser = (list || route === 'live' || route === 'authorize' || route === 'terminal' || viewer) && sameOrigin(req);
+    const browser = (list || route === 'live' || route === 'terminal' || viewer) && sameOrigin(req);
     const runner = port === 4310 && route === 'runner' && !req.headers.origin && !agents.get(id)?.runner;
     const host = port === 4310 && route === 'host' && !req.headers.origin;
     if (!browser && !runner && !host) return socket.destroy();
 
-    const upgrades = route === 'terminal' || route === 'authorize' || viewer ? interactiveSockets : sockets;
+    const upgrades = route === 'terminal' || viewer ? interactiveSockets : sockets;
     upgrades.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
       if (host || runner) {
@@ -689,7 +584,6 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
       if (!device) return peer.close(4001);
       const identity = accessIdentity(req);
       if (identity) expireAccess(peer, identity.expires);
-      if (route === 'authorize') return authorize(peer, id, device, req);
       if (!list && !allowed(device, id)) return peer.close(4003);
       if (viewer) {
         const record = machineRecord(id);
@@ -861,18 +755,9 @@ function register(peer: WebSocket, id: string) {
       if (pending?.runner === peer && pending.feedback?.check()) pending.feedback.progress(parsed.progress);
       return;
     }
-    if (parsed.type === 'webApp' || parsed.type === 'feedback' || parsed.type === 'usage' || parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
+    if (parsed.type === 'webApp' || parsed.type === 'feedback' || parsed.type === 'threads' || parsed.type === 'mcp' || parsed.type === 'history' || parsed.type === 'skills' || parsed.type === 'workspace' || parsed.type === 'environment' || parsed.type === 'image') {
       const pending = requests.get(parsed.id);
       if (pending?.runner === peer) pending.finish(parsed.type === 'image' ? { picture: parsed.picture } : parsed.result);
-      return;
-    }
-    if (parsed.type === 'authorization') {
-      const pending = authorizations.get(parsed.id);
-      if (pending?.runner !== peer || !pending.check()) return;
-      const { event } = parsed;
-      if (event.status === 'done' || event.status === 'error') authorizations.delete(parsed.id);
-      pending.peer.send(JSON.stringify(event.status === 'done'
-        ? { status: 'done', catalog: event.catalog && publicCatalog(event.catalog), message: event.message } : event));
       return;
     }
     if (parsed.type === 'terminalReady' || parsed.type === 'terminalOutput' || parsed.type === 'terminalExit') {
@@ -897,7 +782,11 @@ function register(peer: WebSocket, id: string) {
       return;
     }
     if (parsed.type === 'catalog') {
-      catalogs.set(id, publicCatalog(parsed.catalog));
+      const catalog = setCatalog(id, parsed.catalog);
+      const message = JSON.stringify({ type: 'catalog', agent: id, catalog });
+      for (const [peer, client] of clients) {
+        if (!client.agent && peer.readyState === WebSocket.OPEN && allowed(client.device, id)) peer.send(message);
+      }
       return;
     }
     if (parsed.type === 'ack' || parsed.type === 'error') {
@@ -933,20 +822,18 @@ function register(peer: WebSocket, id: string) {
       const finished = parsed.view.finishedRunId === undefined
         ? receipt?.status === 'finished' ? receipt.id : undefined : parsed.view.finishedRunId;
       setStatus(parsed.view.status, parsed.view.status === 'finished' && finished ? finished : undefined);
+      return broadcast(message, null);
     }
-    broadcast(message, parsed.type === 'view' ? null : undefined);
+    if (parsed.type === 'ack' || parsed.type === 'error' || parsed.type === 'controlError' || parsed.type === 'offline') broadcast(message);
   }
   peer.on('close', () => {
     for (const pending of requests.values()) {
       if (pending.runner === peer) pending.finish({ error: 'Agent disconnected' });
     }
-    for (const [key, pending] of authorizations) {
-      if (pending.runner === peer) closeAuthorization(key, 4004);
-    }
     for (const [key, terminal] of terminals) {
       if (terminal.runner === peer) closeTerminal(key, 4004);
     }
-    catalogs.delete(id);
+    setCatalog(id);
     entry.queued = false;
     entry.compacting = false;
     entry.submitting.clear();

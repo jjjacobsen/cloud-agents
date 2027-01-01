@@ -19,4 +19,4 @@ export type ConnectionUsage = { id: string; usage?: ProviderUsage; exaBalance?: 
 export type BrokerResult = { connections?: Connection[]; usage?: ConnectionUsage[]; login?: string; events?: ProviderEvent[]; error?: string };
 export type BrokerIdentity = { person: string; device: string; agents: string[] };
 export type BrokerCatalog = { id: string; name: string; provider: BrokerProvider; models: unknown[] };
-export type BrokerCall = { op: 'catalog' } | { op: 'chat' | 'image' | 'classify' | 'search' | 'contents'; id: string; model: string; input: unknown };
+export type BrokerCall = { op: 'chat' | 'image' | 'classify' | 'search' | 'contents'; id: string; model: string; input: unknown };

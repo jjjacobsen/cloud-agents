@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
-import type { BrokerCall } from '../../packages/protocol/broker.ts';
+import type { BrokerCall, BrokerCatalog } from '../../packages/protocol/broker.ts';
 
 const failed = 'Credential broker request failed';
 export const brokerOffline = 'Credential broker is offline. Check the connection in settings';
@@ -8,31 +8,20 @@ const grace = 60_000;
 const callLimit = 32;
 type Pending = { seq: number; emit: (value: unknown) => void; finish: (error?: unknown) => void };
 const pending = new Map<string, Pending>();
-const listeners = new Set<(online: boolean) => void>();
 let started = false;
 let connected: WebSocket | undefined;
 let ready: WebSocket | undefined;
-let generation = 0;
 let expiry: NodeJS.Timeout | undefined;
-
-export function brokerLinkGeneration() {
-  return ready?.readyState === WebSocket.OPEN ? generation : 0;
-}
 
 function cancel(id: string) {
   if (connected?.readyState === WebSocket.OPEN) connected.send(JSON.stringify({ type: 'cancel', id }));
-}
-
-export function onBrokerChange(listener: (online: boolean) => void): void {
-  listeners.add(listener);
 }
 
 export async function brokerCall(call: BrokerCall, emit: (value: unknown) => void, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   const peer = ready;
   if (peer?.readyState !== WebSocket.OPEN) throw new Error(brokerOffline);
-  // Reserve a slot so a grant change can refresh the catalog even during parallel calls.
-  if (pending.size >= (call.op === 'catalog' ? callLimit : callLimit - 1)) throw new Error(failed);
+  if (pending.size >= callLimit) throw new Error(failed);
   const id = randomUUID();
   const text = JSON.stringify({ type: 'call', id, call });
   signal?.throwIfAborted();
@@ -54,13 +43,10 @@ export async function brokerCall(call: BrokerCall, emit: (value: unknown) => voi
   return promise;
 }
 
-export function startBrokerLink(id: string): void {
+export function startBrokerLink(id: string, catalog: (entries?: BrokerCatalog[]) => void): void {
   if (started) return;
   if (!/^(?=[a-z0-9-]{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) throw new Error('Invalid broker agent ID');
   started = true;
-  function changed(online: boolean) {
-    for (const listener of listeners) listener(online);
-  }
   function connect() {
     const peer = new WebSocket(`ws+unix:///var/lib/cloud-link/client.sock:/broker/${id}`, { handshakeTimeout: 10_000 });
     let alive = true;
@@ -84,7 +70,7 @@ export function startBrokerLink(id: string): void {
       if (connected === peer) connected = undefined;
       if (ready === peer) {
         ready = undefined;
-        changed(false);
+        catalog();
       }
       if (pending.size && !expiry) {
         expiry = setTimeout(() => {
@@ -109,11 +95,13 @@ export function startBrokerLink(id: string): void {
         clearTimeout(expiry);
         expiry = undefined;
         ready = peer;
-        generation++;
         return;
       }
       if (ready !== peer) return peer.terminate();
-      if (message?.type === 'change') return changed(true);
+      if (message?.type === 'catalog') {
+        if (!Array.isArray(message.entries)) return peer.terminate();
+        return catalog(message.entries);
+      }
       const request = pending.get(message?.id);
       if (!request) return;
       if (message.type === 'lost') return request.finish(new Error(failed));

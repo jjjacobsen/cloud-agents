@@ -1,6 +1,6 @@
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { BrokerCall } from '../../packages/protocol/broker.ts';
+import type { BrokerCall, BrokerCatalog } from '../../packages/protocol/broker.ts';
 import { LimitError } from './broker-usage.ts';
 
 const failed = 'Credential broker request failed';
@@ -8,7 +8,7 @@ const grace = 60_000;
 const replayLimit = 64 * 1024 * 1024;
 const callLimit = 32;
 type Stream = {
-  connection?: string;
+  connection: string;
   controller: AbortController;
   seq: number;
   ack: number;
@@ -20,17 +20,27 @@ type Link = { peer?: WebSocket; expiry?: NodeJS.Timeout; streams: Map<string, St
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id);
 const validSeq = (seq: number) => Number.isSafeInteger(seq) && seq >= 0;
 function validCall(call: BrokerCall | undefined): call is BrokerCall {
-  return call?.op === 'catalog' || Boolean(call && ['chat', 'image', 'classify', 'search', 'contents'].includes(call.op)
-    && 'id' in call && validId(call.id) && typeof call.model === 'string' && call.model.length <= 512 && 'input' in call);
+  return Boolean(call && ['chat', 'image', 'classify', 'search', 'contents'].includes(call.op)
+    && validId(call.id) && typeof call.model === 'string' && call.model.length <= 512 && 'input' in call);
 }
 
 export function listenStreams(server: Server, run: (agent: string, call: BrokerCall, emit: (value: unknown) => void, signal: AbortSignal) => Promise<void>,
-    allowed: (agent: string, id: string) => boolean) {
+    allowed: (agent: string, id: string) => boolean, catalog: (agent: string) => BrokerCatalog[]) {
   const sockets = new WebSocketServer({ noServer: true });
   const links = new Map<string, Link>();
 
   function send(peer: WebSocket | undefined, text: string) {
     if (peer?.readyState === WebSocket.OPEN) peer.send(text);
+  }
+
+  function publishCatalog(agent: string, peer: WebSocket | undefined) {
+    if (peer?.readyState !== WebSocket.OPEN) return;
+    try {
+      peer.send(JSON.stringify({ type: 'catalog', entries: catalog(agent) }));
+    } catch {
+      // Reconnect to retry if the broker cannot read the current grants.
+      peer.terminate();
+    }
   }
 
   function discard(link: Link, id: string, stream: Stream) {
@@ -51,7 +61,7 @@ export function listenStreams(server: Server, run: (agent: string, call: BrokerC
 
   function start(agent: string, link: Link, id: string, call: BrokerCall) {
     const controller = new AbortController();
-    const stream: Stream = { connection: call.op === 'catalog' ? undefined : call.id, controller, seq: 0, ack: 0, done: false, frames: new Map() };
+    const stream: Stream = { connection: call.id, controller, seq: 0, ack: 0, done: false, frames: new Map() };
     link.streams.set(id, stream);
     function push(text: string, bytes: number) {
       stream.frames.set(++stream.seq, { text, bytes });
@@ -137,7 +147,7 @@ export function listenStreams(server: Server, run: (agent: string, call: BrokerC
           }
           for (const [id, seq] of cursors) {
             const stream = link.streams.get(id);
-            if (!stream || stream.connection && !allowed(agent, stream.connection) || seq < stream.ack || seq > stream.seq) {
+            if (!stream || !allowed(agent, stream.connection) || seq < stream.ack || seq > stream.seq) {
               if (stream) discard(link, id, stream);
               send(peer, JSON.stringify({ type: 'lost', id }));
               continue;
@@ -145,8 +155,7 @@ export function listenStreams(server: Server, run: (agent: string, call: BrokerC
             ack(link, id, stream, seq);
             for (const { text } of stream.frames.values()) send(peer, text);
           }
-          // A reconnect may have missed notices while offline.
-          return send(peer, '{"type":"change"}');
+          return publishCatalog(agent, peer);
         }
         const id = message?.id;
         if (!validId(id)) return peer.terminate();
@@ -172,12 +181,12 @@ export function listenStreams(server: Server, run: (agent: string, call: BrokerC
   return (replaced?: string) => {
     for (const [agent, link] of links) {
       for (const [id, stream] of link.streams) {
-        if (stream.connection && (replaced === stream.connection || !allowed(agent, stream.connection))) {
+        if (replaced === stream.connection || !allowed(agent, stream.connection)) {
           discard(link, id, stream);
           send(link.peer, JSON.stringify({ type: 'lost', id }));
         }
       }
-      send(link.peer, '{"type":"change"}');
+      publishCatalog(agent, link.peer);
     }
   };
 }

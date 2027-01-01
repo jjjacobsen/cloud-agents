@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { AnyModel, Model, ModelsStore } from '@earendil-works/pi-ai';
 import { getModelType, isModelType, type Provider } from '@earendil-works/pi-ai/models';
 import { openRouterCost, openRouterImageCost, type OpenRouterModel } from '@earendil-works/pi-ai/providers/openrouter-api';
 import { openCodeGoModels } from './opencode-go.ts';
-import { configDir } from './providers.ts';
 
-// A saved model must survive a runner restart while its catalog is offline.
-const directory = join(configDir, 'catalogs');
+// Restore provider metadata when the broker restarts and a live catalog is not available yet.
+const directory = join(homedir(), '.config/cloud-agents/catalogs');
 const file = (id: string) => join(directory, `${id}.json`);
 export const modelsStore: ModelsStore = {
   async read(id) {
@@ -100,7 +100,7 @@ export function withLiveCatalog(provider: Provider): Provider {
       const next = new Map(additions);
       for (const model of source) {
         if (model.provider !== provider.id || builtinIds.has(key(model)) || model.headers) continue;
-        // Catalogs supply metadata, never new destinations for the agent's credentials.
+        // Catalogs supply metadata, never new destinations for credentials.
         if (!builtins.some(item => item.api === model.api && item.baseUrl === model.baseUrl && getModelType(item) === getModelType(model))) continue;
         if (!model.id || !model.cost || !model.input?.includes('text')) continue;
         if (isModelType(model, 'chat') && (!model.contextWindow || !model.maxTokens)) continue;

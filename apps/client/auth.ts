@@ -1,13 +1,12 @@
 import { brokerRequest, recheckBroker } from './broker.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
-import { validUsageChallenge, type UsageRequest, type UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
 import type { WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import { isSkillAction, type SkillRequest, type SkillResult } from '../../packages/protocol/skills.ts';
@@ -22,23 +21,6 @@ import { accessIdentity, cloudflare } from './cloudflare.ts';
 import { systemStatus } from './system.ts';
 import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, memberGrantAvailable, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
 import { agentInstructions, agentModels, managedMachines, saveAgentLayout, settings, updateAgentInstructions, updateAgentModels, updateSettings } from './settings.ts';
-
-async function exaBalance() {
-  const path = join(homedir(), '.config', 'cloud-agents', 'exa-billing-key');
-  if (!existsSync(path)) return undefined;
-  try {
-    const key = readFileSync(path, 'utf8').trim();
-    const response = await fetch('https://api.exa.ai/admin/billing/balance', {
-      headers: { Authorization: `Bearer ${key}`, 'Exa-Beta': 'admin-api-2026-12-09' },
-      redirect: 'error', signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) return null;
-    const { balanceDollars } = await response.json();
-    return Number.isFinite(balanceDollars) ? balanceDollars : null;
-  } catch {
-    return null;
-  }
-}
 
 const publicOrigin = cloudflare && `https://${cloudflare.hostname}`;
 
@@ -365,7 +347,6 @@ export async function api(
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
     (agent: string, payload: FeedbackRequest, session: FeedbackSession): Promise<FeedbackResult>;
-    (agent: string, payload: UsageRequest): Promise<UsageResult | { error: string }>;
     (agent: string, payload: { type: 'threads'; automation: string }): Promise<{ threads: AutomationThread[] } | { error: string }>;
     (agent: string, payload: { type: 'mcp'; request: McpRequest }): Promise<McpResult>;
     (agent: string, payload: { type: 'history'; before: number; tools?: number; thread?: string }): Promise<HistoryPage | { error: string }>;
@@ -436,7 +417,6 @@ export async function api(
   const history = path?.match(/^\/api\/history\/([a-z0-9-]{1,32})\/([1-9]\d{0,15})$/);
   const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
   const feedback = path?.match(/^\/api\/feedback\/([a-z0-9-]{1,32})$/)?.[1];
-  const usage = path?.match(/^\/api\/usage\/([a-z0-9-]{1,32})$/)?.[1];
   const mcp = path?.match(/^\/api\/mcp\/([a-z0-9-]{1,32})$/)?.[1];
   const threads = path?.match(/^\/api\/threads\/([a-z0-9-]{1,32})$/)?.[1];
   const skills = path?.match(/^\/api\/skills\/([a-z0-9-]{1,32})$/)?.[1];
@@ -449,8 +429,8 @@ export async function api(
   const instructions = path === '/api/instructions';
   const renameDevice = path === '/api/devices/rename';
   const method = vm || schedule || installation || automations || instructions || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : image || history || threads || path === '/api/resources' || path === '/api/usage' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
-    : feedback || usage || mcp || skills || env || target || renameDevice || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
+    : image || history || threads || path === '/api/resources' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
+    : feedback || mcp || skills || env || target || renameDevice || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
     res.setHeader('Allow', schedule || installation || automations || instructions ? 'GET, POST' : method);
@@ -571,20 +551,6 @@ export async function api(
     return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
   }
   if (path === '/api/resources') return json(res, 200, resources());
-  if (path === '/api/usage') {
-    const exa = await exaBalance();
-    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
-    return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })), exa });
-  }
-  if (usage) {
-    const body = await readBody(req, res);
-    if (!body) return;
-    if (!validUsageChallenge(body.challenge)) return fail(res, 400, 'Invalid usage challenge');
-    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
-    const result = await requestRunner(usage, { type: 'usage', challenge: body.challenge });
-    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
-    return json(res, 'error' in result ? 503 : 200, result);
-  }
   if (path === '/api/system') return json(res, 200, systemStatus());
   if (path === '/api/backups' && method === 'GET') {
     const result = await backupStatus(machine);

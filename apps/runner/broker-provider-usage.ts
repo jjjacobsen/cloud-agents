@@ -1,7 +1,5 @@
-import { createHash, createHmac } from 'node:crypto';
 import type { Credential } from '@earendil-works/pi-ai';
-import type { CreditProvider, ProviderUsage, UsageProvider, UsageResult, UsageWindow } from '../../packages/protocol/usage.ts';
-import { AgentCredentials } from './providers.ts';
+import type { CreditProvider, ProviderUsage, UsageProvider, UsageWindow } from '../../packages/protocol/usage.ts';
 
 const endpoints = {
   'openai-codex': 'https://chatgpt.com/backend-api/wham/usage',
@@ -9,7 +7,6 @@ const endpoints = {
   openrouter: 'https://openrouter.ai/api/v1/credits',
   'vercel-ai-gateway': 'https://ai-gateway.vercel.sh/v1/credits',
 };
-const credentials = new AgentCredentials();
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const bearer = /^[\w.~+/-]+=*$/;
 const responseLimit = 256 * 1024;
@@ -61,7 +58,7 @@ function codexWindows(value: unknown, now: number, feature?: UsageWindow['featur
   });
 }
 
-async function codexUsage(token: string, now: number, accountId?: string, includeAccountKey?: boolean): Promise<ProviderUsage> {
+async function codexUsage(token: string, now: number, accountId?: string): Promise<ProviderUsage> {
   const payload = await fetchUsage(endpoints['openai-codex'], token, accountId ? { 'ChatGPT-Account-Id': accountId } : undefined);
   const windows = codexWindows(payload?.rate_limit, now);
   if (Array.isArray(payload?.additional_rate_limits)) {
@@ -74,14 +71,7 @@ async function codexUsage(token: string, now: number, accountId?: string, includ
   const resetCredits = count(object(payload?.rate_limit_reset_credits)?.available_count);
   const spendBlocked = object(payload?.spend_control)?.reached === true;
   if (!windows.length && resetCredits === undefined && !spendBlocked) return { provider: 'openai-codex', status: 'unavailable' };
-
-  // Business allowances are per member, not per workspace. Require both IDs from the usage response.
-  const userId = payload?.user_id;
-  const accountKey = includeAccountKey && accountId && accountId === payload?.account_id && typeof userId === 'string'
-    && (/^user-[a-z0-9]{16,64}$/i.test(userId) || uuid.test(userId))
-    ? createHash('sha256').update(`cloud-agents:usage:openai-codex:v1\0${accountId.toLowerCase()}\0${userId}`).digest('hex')
-    : undefined;
-  return { provider: 'openai-codex', status: 'ok', windows, ...(accountKey && { accountKey }), resetCredits, spendBlocked };
+  return { provider: 'openai-codex', status: 'ok', windows, resetCredits, spendBlocked };
 }
 
 async function openCodeUsage(token: string, now: number): Promise<ProviderUsage> {
@@ -114,8 +104,7 @@ async function creditUsage(provider: CreditProvider, token: string): Promise<Pro
   return balanceUsd === undefined ? { provider, status: 'unavailable' } : { provider, status: 'ok', balanceUsd };
 }
 
-export async function credentialUsage(provider: UsageProvider, auth?: Credential, now = Date.now(), challenge?: Buffer): Promise<ProviderUsage> {
-  let keyGroup: string | undefined;
+export async function credentialUsage(provider: UsageProvider, auth?: Credential, now = Date.now()): Promise<ProviderUsage> {
   try {
     if (provider === 'openai-codex') {
       if (auth?.type !== 'oauth') return { provider, status: 'not_configured' };
@@ -126,16 +115,14 @@ export async function credentialUsage(provider: UsageProvider, auth?: Credential
         return { provider, status: 'expired' };
       }
       const accountId = typeof auth.accountId === 'string' && uuid.test(auth.accountId) ? auth.accountId : undefined;
-      return await codexUsage(auth.access, now, accountId, Boolean(challenge));
+      return await codexUsage(auth.access, now, accountId);
     }
     const key = auth?.type === 'api_key' ? auth.key : provider === 'openrouter' && auth?.type === 'oauth' ? auth.access : undefined;
     if (!key) return { provider, status: 'not_configured' };
     if (typeof key !== 'string' || !bearer.test(key)) return { provider, status: 'unavailable' };
-    if (challenge) keyGroup = createHmac('sha256', key).update(`cloud-agents:usage:${provider}:v1\0`).update(challenge).digest('hex');
-    const result = await (provider === 'opencode-go' ? openCodeUsage(key, now) : creditUsage(provider, key));
-    return keyGroup ? { ...result, keyGroup } : result;
+    return await (provider === 'opencode-go' ? openCodeUsage(key, now) : creditUsage(provider, key));
   } catch (error) {
-    return { provider, status: error instanceof Denied ? 'denied' : 'unavailable', ...(keyGroup && { keyGroup }) };
+    return { provider, status: error instanceof Denied ? 'denied' : 'unavailable' };
   }
 }
 
@@ -148,19 +135,4 @@ export async function exaBillingBalance(billingKey?: string): Promise<number | n
   } catch {
     return null;
   }
-}
-
-async function query(provider: UsageProvider, now: number, challenge: Buffer): Promise<ProviderUsage> {
-  try {
-    return await credentialUsage(provider, await credentials.read(provider), now, challenge);
-  } catch {
-    return { provider, status: 'unavailable' };
-  }
-}
-
-export async function providerUsage(challenge: string): Promise<UsageResult> {
-  const fetchedAt = Date.now();
-  const nonce = Buffer.from(challenge, 'hex');
-  const providers = Object.keys(endpoints) as UsageProvider[];
-  return { fetchedAt, providers: await Promise.all(providers.map(provider => query(provider, fetchedAt, nonce))) };
 }

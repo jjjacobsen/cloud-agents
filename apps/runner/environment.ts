@@ -21,11 +21,6 @@ export function getVariables(): Record<string, string> {
   }
 }
 
-export function getVariable(name: string): string | undefined {
-  const variables = getVariables();
-  return Object.hasOwn(variables, name) ? variables[name] : undefined;
-}
-
 function save(text: string) {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}`;

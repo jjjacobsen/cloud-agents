@@ -20,7 +20,7 @@ bash ops/enable-mac.sh ops@web.example.test --host build-mac
 
 The Mac opens SSH to the web host and forwards Mac loopback port 4311 to web loopback port 4310. The Mac also opens SSH to each Lima guest to connect the guest's private socket to a local relay. The relay only upgrades WebSockets for that VM's runner ID. It does not forward host registration or web requests. The web host does not SSH to the Mac or guests. For browser access, use a [separate SSH tunnel or private HTTPS proxy](../README.md#pair-a-browser)
 
-The script stages the runner and VM template on the Mac and starts the provisioning worker. Use [the operator commands](../README.md#maintain-an-installation) to refresh the template and maintain guests. Rerun registration to change the saved Node path. Append existing VM names if they also need supervised tunnels
+The script stages the runner and VM template on the Mac and starts the provisioning worker. Use [the operator commands](../README.md#maintain-an-installation) to refresh the template and maintain guests. Rerun registration to change the saved Node path. Append existing VM names if they also need supervised tunnels. [Trust the worker relay](../README.md#trust-the-worker-relay) on the web host before you select models
 
 From an admin browser, open **Settings → Agents → New agent**, enter a name, and select the online host (`build-mac` in the example). Each request creates a new VM with its own persistent disk. Configure the model and optional Git workspace after it connects. Failed instances remain on the Mac for inspection with `limactl list`
 
@@ -42,7 +42,7 @@ In **Settings → Agents → New agent → Advanced**, set CPUs, memory and disk
 
 Under **Virtual machine**, stop an idle VM before selecting **Resize**. You can increase or decrease CPUs and RAM. Disk size can only increase. Start the VM to apply the changes. Stopping disables automatic startup until you start it again. If the runner is offline it can still be working. Check the VM before interrupting it
 
-To copy an agent on the same host, stop it, select **Duplicate** and enter a new name. The original stays stopped. The copy starts with a new chat and no member grants. Its disk still contains the source's inactive conversation files, workspace, browser sessions, skills and credentials. Use it only within the same trust boundary. Some providers rotate sign-in tokens and can require a new sign-in on either VM
+To copy an agent on the same host, stop it, select **Duplicate** and enter a new name. The original stays stopped. The copy starts with a new chat and no member grants. Its disk still contains the source's inactive conversation files, workspace, browser sessions, skills and credentials. Use it only within the same trust boundary. Some signed-in CLI tools can require a new sign-in on either VM
 
 To delete a stopped VM, type the agent name. This removes the VM disk, conversation, workspace and local credentials without a backup. Revoke any external credentials separately
 
@@ -70,21 +70,13 @@ tar --exclude=node_modules -cf - apps/runner packages/protocol images/base | vm 
 vm sudo bash /opt/cloud-agents/images/base/provision.sh
 ```
 
-The VM name sets the agent ID. Use lowercase letters, digits and single hyphens, up to 32 characters. To add a second agent, repeat these steps with a new name in place of `atlas`. Use the same web tunnel and a separate socket forward per VM. Do not clone a configured VM or share credentials
+The VM name sets the agent ID. Use lowercase letters, digits and single hyphens, up to 32 characters. Append the VM name to the [Mac host registration command](#register-a-mac-host) to register its supervised tunnel. To add a second agent, repeat these steps with a new name in place of `atlas`. Do not clone a configured VM or share credentials
 
-Provisioning enables the runner at boot. Select a model before sending messages. [Connect a model](../README.md#connect-a-model) in the browser. For manual setup instead, log in as the runner, not the Lima administrator or the tool user:
-
-```sh
-ssh -t -F ~/.lima/atlas/ssh.config lima-atlas 'cd /opt/cloud-agents/apps/runner && sudo -Hu cloud-runner node login.ts openai-codex gpt-6.3-astra'
-```
-
-If the runner is already active, run `vm sudo systemctl restart cloud-runner` after login.
-
-For API keys use the [same configuration files](../README.md#connect-a-model) under `/home/cloud-runner`. Keep the runner home private. Tool commands run as `agent` in `/home/agent/workspace`, not as the runner
+Provisioning enables the runner at boot. After the runner connects, [connect a model](../README.md#connect-a-model) in the browser before you send a message. Tool commands run as `agent` in `/home/agent/workspace`, not as the runner
 
 ## Startup and recovery
 
-For existing VMs, use Node 24 and run `bash ops/enable-mac.sh WEB_HOST VM [VM ...]` on the Mac to enable Lima autostart and the tunnels without registering a host. The provisioning worker enables the same autostart and tunnel for each VM it creates
+For existing VMs, append their names to the [Mac host registration command](#register-a-mac-host) to enable Lima autostart and the tunnels. The worker enables autostart and the tunnel for each VM it creates
 
 - **Linux web host:** With lingering enabled by web setup, systemd starts the web client at boot without login and restarts it if it exits
 - **Mac:** At graphical login, Lima starts registered VMs. LaunchAgents start the provisioning worker and SSH tunnels and restart those processes when they exit. FileVault still requires an unlock after a cold boot

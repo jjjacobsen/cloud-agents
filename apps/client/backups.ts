@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 import { checkedTar, metadataLimit } from '../../packages/protocol/archive.ts';
 import { validKvmId, validVmArch, type VmArch } from '../../packages/protocol/provisioning.ts';
+import { sharedChoicesJson } from './settings.ts';
 import {
   backupDirectory, backupStorageStatus, backupVersion, encryptedFilename, encryptedLabel, installationFilename,
   missingBackup, openDestination, publishBackup, storageError, validFilename, vmFilename,
@@ -69,7 +70,7 @@ function parseMetadata(bytes: Buffer): BackupMetadata {
       ('provider' in choice && typeof choice.provider !== 'string') ||
       Object.keys(choice).some(key => key !== 'provider' && key !== 'modelId' && key !== 'thinking')) throw new InvalidArchive();
   }
-  return data;
+  return { ...data, choices: sharedChoicesJson(data.choices) };
 }
 
 function entrySize(header: Buffer) {

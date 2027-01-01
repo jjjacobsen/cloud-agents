@@ -2,7 +2,6 @@ import type { ViewerRequest, ViewerResponse } from './viewer.ts';
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
 import type { AutomationNotification, RunOptions, RunStats } from './runs.ts';
-import type { UsageRequest, UsageResult } from './usage.ts';
 import type { McpRequest, McpResult } from './mcp.ts';
 import type { SkillRequest, SkillResult } from './skills.ts';
 import type { AdminToolRequest, AdminToolResult } from './admin-tools.ts';
@@ -38,25 +37,21 @@ export type WorkerActivity = {
   tools?: string;
   model?: { provider: string; modelId: string; thinking: string };
 };
-export type ModelChoice = { provider?: string; modelId: string; thinking: string };
+export function isBrokerProvider(id: unknown): id is string {
+  return typeof id === 'string' && /^broker-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+}
+
+export type ModelChoice = { provider: string; modelId: string; thinking: string };
 export type ClassifierChoice = { provider: string; modelId: string };
 export type ModelCatalog = {
-  local?: { baseUrl: string; hasKey: boolean; modelId?: string; contextWindow?: number };
   imageModels?: ImageModel[];
   classifierModels?: ClassifierChoice[];
   provider: string;
   defaultModel: string;
   models: { provider: string; id: string; levels: string[]; contextWindow: number }[];
-  providers: { id: string; name: string; apiKey: boolean; oauth: boolean; connected: boolean }[];
+  providers: { id: string; name: string; connected: boolean }[];
 };
 export type ProviderRequest = { provider: string; method: 'api_key' | 'oauth'; key?: string };
-export const localProviderId = 'local-openai';
-export type LocalProviderRequest =
-  | { method: 'local-save'; baseUrl: string; modelId?: string; key?: string | null; contextWindow?: number }
-  | { method: 'local-remove' };
-export const legacyBrokerProviders: readonly string[] = ['openrouter', 'vercel-ai-gateway', 'openai-codex', 'opencode-go', 'typesafe'];
-export type CredentialDisconnectRequest = { method: 'disconnect'; provider: string; confirmed: true };
-export type AuthorizationRequest = ProviderRequest | LocalProviderRequest | CredentialDisconnectRequest | { method: 'refresh' };
 export type ProviderPrompt =
   | { type: 'text' | 'secret' | 'manual_code'; message: string; placeholder?: string }
   | { type: 'select'; message: string; options: readonly { id: string; label: string; description?: string }[] };
@@ -66,7 +61,7 @@ export type ProviderEvent =
   | { status: 'progress'; message: string }
   | { status: 'prompt'; promptId: string; prompt: ProviderPrompt }
   | { status: 'dismiss'; promptId: string }
-  | { status: 'done'; catalog?: ModelCatalog; message?: string }
+  | { status: 'done'; message?: string }
   | { status: 'error'; error: string };
 type Choices = { image?: ImageModel; classifier?: ClassifierChoice; orchestrator?: ModelChoice; worker?: ModelChoice };
 export type GitHubPreset = 'git' | 'development';
@@ -133,16 +128,12 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: strin
   | { type: 'history'; id: string; before: number; tools?: number; thread?: string }
   | (FeedbackRequest & { id: string })
   | { type: 'cancelFeedback'; id: string }
-  | (UsageRequest & { id: string })
   | { type: 'mcp'; id: string; request: McpRequest }
   | { type: 'webApp'; id: string; request: WebAppRequest }
   | { type: 'skills'; id: string; request: SkillRequest }
   | { type: 'image'; id: string; imageId: string }
   | { type: 'environment'; id: string; request: EnvironmentRequest }
   | { type: 'workspace'; id: string; request: WorkspaceRequest }
-  | { type: 'authorize'; id: string; request: AuthorizationRequest }
-  | { type: 'authReply'; id: string; promptId: string; answer: string }
-  | { type: 'cancelAuth'; id: string }
   | { type: 'configure'; config: RunnerConfig };
 
 export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
@@ -158,14 +149,12 @@ export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'history'; id: string; result: HistoryPage | { error: string } }
   | { type: 'feedbackProgress'; id: string; progress: string }
   | { type: 'feedback'; id: string; result: FeedbackResult }
-  | { type: 'usage'; id: string; result: UsageResult | { error: string } }
   | { type: 'mcp'; id: string; result: McpResult }
   | { type: 'webApp'; id: string; result: WebAppResult }
   | { type: 'skills'; id: string; result: SkillResult }
   | { type: 'image'; id: string; picture?: Picture }
   | { type: 'environment'; id: string; result: EnvironmentResult }
   | { type: 'workspace'; id: string; result: WorkspaceInfo | { error: string } }
-  | { type: 'authorization'; id: string; event: ProviderEvent }
   | { type: 'catalog'; catalog: ModelCatalog }
   | { type: 'view'; view: View; thread?: string; supportsThreads?: boolean }
   | { type: 'threadError'; thread: string; message: string }

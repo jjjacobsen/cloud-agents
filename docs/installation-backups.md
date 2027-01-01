@@ -71,7 +71,7 @@ install -m 600 -- "$BROKER_KEY" "$HOME/.config/cloud-agents/broker.key"
 install -m 600 -- "$recovery/web/broker.sqlite" "$state/broker.sqlite"
 ```
 
-If the original key is lost, do not restore `broker.sqlite`. Reconnect the providers and set the grants and limits again. After the runners connect, select the new connections before submitting work. VM-local credentials do not need to move
+If the original key is lost, do not restore `broker.sqlite`. Reconnect the providers and set the grants and limits again. After the runners connect, select the new connections before submitting work
 
 For new device pairing, use the [bootstrap command](../README.md#pair-a-browser) after you start the service. If you restore the old access database, browser cookies generally work only at the same origin. Devices or invitations revoked after the snapshot can have access again. Inspect grants and revoke old access before you expose the replacement. If no restored administrator has a usable cookie, stop the service and move the restored `auth.sqlite` and any `auth.sqlite-wal` and `auth.sqlite-shm` files aside before you use new device pairing. Re-enable notifications on devices as needed
 
@@ -165,6 +165,6 @@ Repeat for the remaining Lima VMs. Do not enable autostart or start them manuall
 
 ### 5. Verify and reconnect
 
-Register each replacement worker’s relay public key on the web host. Use the worker installer’s `cloud-agents-relay-key` output with `mise exec -- node ~/.local/share/cloud-agents-client/current/ops/relay-key.ts trust HOST_ID PUBLIC_KEY` as the web service user. Start the replacement broker and web services if they are not already running. Check the host IDs and guests in **Settings → System** over a private browser tunnel. From **Settings → Agents → Virtual machine**, start each Lima VM that was running in the manifest. Leave the other Lima VMs stopped. Managed start refreshes the runner and scoped tunnel
+[Trust each replacement worker relay](../README.md#trust-the-worker-relay) on the web host. Start the replacement broker and web services if they are not already running. Check the host IDs and guests in **Settings → System** over a private browser tunnel. From **Settings → Agents → Virtual machine**, start each Lima VM that was running in the manifest. Leave the other Lima VMs stopped. Managed start refreshes the runner and scoped tunnel
 
 Check conversation history, workspaces, grants, guest authentication, and KVM network policy before sharing. In **Settings → Backups**, mount and re-add external destinations to record their new directory identity. Verify the selection and keep the old recovery secrets. Back up the replacement before you enable recurring backups. Rotate secrets if the source or archive was exposed. Only then reconnect proxy access and senders, and enable the schedules and automations you want

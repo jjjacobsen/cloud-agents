@@ -1,8 +1,7 @@
-import { changedModelChoices, enhanceSelect, modelFields, refreshSelect, saveModelChoices } from './controls.ts';
+import { changedModelChoices, enhanceSelect, modelFields, refreshSelect } from './controls.ts';
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { openChatTerminal, syncChatTerminals } from './terminal.ts';
-import { clearUsage, setupUsage } from './usage.ts';
-import { clearProviders, setupProviders } from './providers.ts';
+import { clearProviders, setupProviders, setupProviderUsage } from './providers.ts';
 import { clearPeople, setupPeople } from './people.ts';
 import { setupResources } from './resources.ts';
 import { appendFeedback, openFeedback } from './feedback.ts';
@@ -149,6 +148,10 @@ let settingsSection: string | undefined;
 let agentSettingsRoute = '';
 type AgentModels = Omit<Settings['agents'][number], 'instructions'>;
 type SettingsData = Settings | { agents: AgentModels[] };
+type DirectoryMessage =
+  | { type: 'catalog'; agent: string; catalog?: AgentModels['catalog'] }
+  | { type: 'agents'; agents: Agent[]; pending?: PendingProvisioning[]; grantable?: string[]; completed?: string; message?: string; thread?: string; slug?: string; layout?: AgentLayout };
+const catalogUpdates = new Map<string, AgentModels['catalog']>();
 let settings: SettingsData | undefined;
 let loadingSettings = false;
 let savingSettings = false;
@@ -1347,7 +1350,7 @@ function syncRoute() {
     if (changed) {
       agentSettingsRoute = route;
       settingsContent.scrollTop = 0;
-      if (previous !== settingsSection || !settings || id && !settings.agents.some(agent => agent.id === id)) void loadSettings(currentDevice!);
+      if (previous !== settingsSection || !settings || id && (tab === 'models' || !settings.agents.some(agent => agent.id === id))) void loadSettings(currentDevice!);
     }
     renderAgentSettings(changed);
     setupProvisioning(syncRoute, getAgentLayout, currentDevice!.admin);
@@ -1368,7 +1371,7 @@ function syncRoute() {
   else if (settingsSection === 'backups') setupBackups();
   else if (settingsSection === 'system') setupSystem();
   else if (settingsSection === 'providers') void setupProviders();
-  else if (settingsSection === 'usage') setupUsage(currentDevice!.admin);
+  else if (settingsSection === 'usage') void setupProviderUsage();
   else if (settingsSection === 'hosts') setupHosts();
   else if (settingsSection === 'notifications') setupNotifications();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
@@ -1419,7 +1422,6 @@ function showPairing(error = '') {
   closeBackups();
   clearPeople();
   clearProviders();
-  clearUsage();
   resources.reset();
   voice.cancel();
   voice.showAgent();
@@ -1490,7 +1492,13 @@ function startSession(profile: Device) {
   agentSettingsButton.querySelector('span')!.textContent = profile.admin ? 'Agent settings' : 'Models';
   syncRoute();
   stopDirectory = connect('/agents', data => {
-    const message: { type: 'agents'; agents: Agent[]; pending?: PendingProvisioning[]; grantable?: string[]; completed?: string; message?: string; thread?: string; slug?: string; layout?: AgentLayout } = JSON.parse(data);
+    const message: DirectoryMessage = JSON.parse(data);
+    const active = settingsSection === 'agents' ? new URLSearchParams(location.search).get('agent') : null;
+    if (message.type === 'catalog') {
+      updateAgentCatalog(message.agent, message.catalog);
+      if (active === message.agent) renderAgentSettings();
+      return;
+    }
     if (message.completed) void completionAlert(message.completed, message.message, message.thread, message.slug);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
@@ -1499,9 +1507,13 @@ function startSession(profile: Device) {
     grantable = nextGrants;
     const wasLoading = Boolean(listState);
     if (wasLoading) accessSignIn.hidden = true;
-    const active = settingsSection === 'agents' ? new URLSearchParams(location.search).get('agent') : null;
     const reconnected = active && !agents.some(agent => agent.id === active && agent.status !== 'offline') &&
       message.agents.some(agent => agent.id === active && agent.status !== 'offline');
+    const disconnected = active && agents.some(agent => agent.id === active && agent.status !== 'offline') &&
+      message.agents.some(agent => agent.id === active && agent.status === 'offline');
+    for (const agent of message.agents) {
+      if (agent.status === 'offline') updateAgentCatalog(agent.id, undefined);
+    }
     agents = message.agents;
     agentLayout = message.layout;
     pendingJobs = message.pending ?? [];
@@ -1515,7 +1527,8 @@ function startSession(profile: Device) {
       void loadSettings(profile);
     }
     if (active && agents.some(agent => agent.id === active && agent.status !== 'offline') &&
-        !settings?.agents.find(entry => entry.id === active)?.catalog) void loadSettings(profile);
+        (wasLoading || !settings?.agents.find(entry => entry.id === active)?.catalog)) void loadSettings(profile);
+    if (disconnected) renderAgentSettings();
     if (reconnected) retryWorkspace();
   }, code => {
     listState = 'reconnecting';
@@ -1533,6 +1546,7 @@ function startSession(profile: Device) {
 
 function clearSettings() {
   settings = undefined;
+  catalogUpdates.clear();
   settingsStatus.textContent = '';
   globalForm.hidden = noSettingsAgents.hidden = true;
   globalForm.querySelector('textarea')!.defaultValue = '';
@@ -1691,13 +1705,12 @@ function renderAgentSettings(routeChanged = false) {
     if (panel.hidden) continue;
     if (tab === 'models') {
       const form = panel as HTMLFormElement;
-      if (agent.catalog && !initializedAgentTabs.has(panel)) {
-        initializedAgentTabs.add(panel);
-        form.querySelector<HTMLElement>('.model-catalog-status')!.hidden = true;
-        form.querySelector<HTMLElement>('.save-actions')!.hidden = false;
-        modelFields(form, { instructions: '', ...agent }, updateSettingsSave);
-        updateSettingsSave(form);
-      }
+      const ready = Boolean(agent.catalog);
+      form.querySelector<HTMLElement>('.model-settings')!.hidden = !ready;
+      form.querySelector<HTMLElement>('.model-catalog-status')!.hidden = ready;
+      form.querySelector<HTMLElement>('.save-actions')!.hidden = !ready;
+      modelFields(form, agent);
+      updateSettingsSave(form);
     } else if (tab === 'backups' || tab === 'automations') {
       if (routeChanged || !initializedAgentTabs.has(panel)) {
         initializedAgentTabs.add(panel);
@@ -1958,6 +1971,16 @@ function showPreview(form: HTMLFormElement) {
   preview.querySelector('ol')!.scrollTop = 0;
 }
 
+function updateAgentCatalog(id: string, catalog: AgentModels['catalog']) {
+  if (loadingSettings || savingSettings) catalogUpdates.set(id, catalog);
+  const agent = settings?.agents.find(entry => entry.id === id);
+  if (agent) agent.catalog = catalog;
+}
+
+function applyAgentCatalogUpdate(agent: AgentModels) {
+  if (catalogUpdates.has(agent.id)) agent.catalog = catalogUpdates.get(agent.id);
+}
+
 function applySettings(next: SettingsData) {
   if ('global' in next) {
     setSettingsField(globalForm.querySelector('textarea')!, next.global);
@@ -1966,6 +1989,7 @@ function applySettings(next: SettingsData) {
   } else if (memberAgentIds) {
     next.agents = next.agents.filter(({ id }) => memberAgentIds!.has(id));
   }
+  next.agents.forEach(applyAgentCatalogUpdate);
   settings = next;
   renderAgentList(next.agents);
 }
@@ -1989,6 +2013,7 @@ async function loadSettings(device: Device) {
   } finally {
     if (currentDevice === device) {
       loadingSettings = false;
+      if (!savingSettings) catalogUpdates.clear();
       if (!device.admin && grants !== memberAgentIds && settingsSection === 'agents' && !savingSettings) {
         void loadSettings(device);
         return;
@@ -2384,15 +2409,14 @@ settingsPage.addEventListener('submit', async event => {
       const saved = await api<AgentModels>(`/api/models/${encodeURIComponent(id!)}`, choices);
       if (currentDevice !== device || !form.isConnected) return;
       const agent = settings?.agents.find(entry => entry.id === id);
-      if (agent) Object.assign(agent, saved);
-      saveModelChoices(form, choices);
+      applyAgentCatalogUpdate(saved);
+      if (agent) Object.assign(agent, saved, { image: saved.image, classifier: saved.classifier });
     } else {
       const next = await api<Settings>('/api/settings', body);
       if (currentDevice !== device) return;
       const agent = next.agents.find(entry => entry.id === id);
       if (name) setSettingsField(name, agent!.name, submittedName);
       if (instructions) setSettingsField(instructions, agent?.instructions ?? next.global, submittedInstructions);
-      saveModelChoices(form, choices);
       applySettings(next);
     }
     if (settingsSection === 'agents') renderAgentSettings();
@@ -2404,6 +2428,7 @@ settingsPage.addEventListener('submit', async event => {
   } finally {
     if (currentDevice === device) {
       savingSettings = false;
+      if (!loadingSettings) catalogUpdates.clear();
       if (!device.admin && grants !== memberAgentIds && settingsSection === 'agents') void loadSettings(device);
       settingsPage.querySelectorAll<HTMLFormElement>('form[data-scope]').forEach(updateSettingsSave);
     }

@@ -21,8 +21,8 @@ Proxmox node A
 
 | Path | Target default |
 | --- | --- |
-| Agent → internet | Allow public egress for updates, model APIs and tools. Use approved DNS resolvers. Allow only the network services needed for addressing and routing |
-| Agent → own localhost and relay | Allow guest-local services and its own `/runner/<id>` WebSocket on the Unix socket forwarded by the worker. No direct access to the relay's host or client listener |
+| Agent → internet | Allow public egress for updates and tools. Use approved DNS resolvers. Allow only the network services needed for addressing and routing |
+| Agent → own localhost and relay | Allow guest-local services and its own runner and broker WebSockets on the Unix socket forwarded by the worker. No direct access to the relay's host or client listener |
 | Worker → agent | Allow SSH from the node for provisioning and the relay. Deny other unsolicited inbound connections, with no public forwarding |
 | Agent → private destinations | Deny direct access to the host, management networks, client VM, peers, LAN, Tailscale and backup systems. Do not join agents to the management tailnet. Limit operator exceptions to the agent, destination and ports that need access |
 
@@ -63,7 +63,7 @@ bash ops/enable-proxmox.sh web-private --host compute-1 --template 9000 --subnet
 systemctl status cloud-agents-proxmox.service
 ```
 
-Use the private subnet that DHCP assigns to `net0`. Port `4311` must be free on the node. Verify the host in **Settings → System** before creating an agent. The worker keeps source, VM ownership records, and unique guest SSH identities in `/var/lib/cloud-agents-proxmox`. It pins each guest host key through the guest agent and forwards only that guest's `/runner/<id>` WebSocket. Guest SSH does not grant access to the worker's keys or the Proxmox management listener
+Use the private subnet that DHCP assigns to `net0`. Port `4311` must be free on the node. [Trust the worker relay](../README.md#trust-the-worker-relay) on the web host. Verify the host in **Settings → System** before creating an agent. The worker keeps source, VM ownership records, and unique guest SSH identities in `/var/lib/cloud-agents-proxmox`. It pins each guest host key through the guest agent and forwards only that guest's runner and broker WebSockets. Guest SSH does not grant access to the worker's keys or the Proxmox management listener
 
 ## Maintain and back up
 
@@ -111,5 +111,5 @@ For a future manual move that keeps the agent identity:
 - Build a fresh AMD64 guest at the same runner revision. Reinstall tools and rebuild native dependencies. Do not copy the ARM64 OS, VM or worker configuration, SSH host keys or tunnel state. Keep the new Proxmox management identity separate. Lima mounts and the Mac Android emulator do not move with the agent
 - Block new submissions and webhook traffic, let active turns finish, and stop the source VM and its tunnel. Take consistent, private copies of runner and web state with writes stopped. Keep the source offline for rollback. Do not disable automations to pause delivery: that can discard pending jobs
 - Keep the stable agent ID. A future cutover must update the web host's VM ownership and the new worker's registration together. Keep web settings, device grants, automation jobs and handoff deliveries. Preserve `/home/cloud-runner/.local/state/cloud-agents/` as a unit: the ID-named SQLite stores hold history, threads and accepted work. Use consistent SQLite backups or include any journal and WAL files with an offline copy. Do not retire the old ID or edit live registrations to force a match
-- Preserve `/home/cloud-runner/.config/cloud-agents/` and the required `/home/agent` data, including workspaces, skills and attachments. Review model, GitHub, MCP, SSH and other tool credentials before transfer. Keep ownership and private modes, and reauthorize credentials that cannot move. Copy credentials only within the same trust boundary, never into a template
+- Preserve required `/home/agent` data, including workspaces, skills and attachments. Review GitHub, MCP, SSH and other tool credentials before transfer. Keep ownership and private modes, and reauthorize credentials that cannot move. Copy credentials only within the same trust boundary, never into a template
 - Verify history, queue state and file permissions on an isolated copy with no production access. Check that guests cannot reach management networks or other agents. Do not connect both copies or allow both to run jobs for the same agent. Check side effects before replaying work or rolling back after the destination has accepted work

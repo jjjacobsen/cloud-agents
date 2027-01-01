@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Credential } from '@earendil-works/pi-ai';
 import type { BrokerMetric, Connection, ConnectionUsage, Limits, Meter } from '../../packages/protocol/broker.ts';
 import type { ProviderUsage, UsageProvider, UsageWindow } from '../../packages/protocol/usage.ts';
-import { credentialUsage, exaBillingBalance } from './usage.ts';
+import { credentialUsage, exaBillingBalance } from './broker-provider-usage.ts';
 
 export class LimitError extends Error {}
 

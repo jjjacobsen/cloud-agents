@@ -509,15 +509,13 @@ function mountProviders(section: HTMLElement): Mount {
   const heading = element('h2', '', 'Providers');
   heading.id = 'providers-title';
   section.setAttribute('aria-labelledby', heading.id);
-  const trust = element('p', 'broker-note', 'Connect only credentials you trust this web host to store and use. Anyone with access to a granted agent can use the connection');
-  const limits = element('p', 'broker-note', 'Limits are approximate and reset by UTC day or month. Subscription limits include all use of the selected account window. Leave room for requests in progress or set a hard cap with the provider');
   const list = element('div', 'settings-list');
   const notice = status();
   const add = disclosure('Add connection');
   add.node.classList.add('settings-card', 'broker-card');
   const auth = signIn(signal, reload);
   add.node.append(auth.form);
-  section.append(heading, trust, limits, add.node, notice, list);
+  section.append(heading, add.node, notice, list);
   const cards = new Map<string, ReturnType<typeof connectionCard>>();
   let loading: Promise<void> | undefined;
 
@@ -619,7 +617,7 @@ function usageCard() {
         if (value.provider === 'openai-codex' && value.spendBlocked) notes.push('Workspace spend limit reached');
       }
     } else if (value?.status === 'expired') {
-      notes.push(value.reauthRequired ? 'Sign in to Codex again in Settings → Providers' : 'Refresh usage after the next successful Codex request');
+      notes.push(value.reauthRequired ? 'Sign in to Codex again in Settings → Providers' : 'Usage is available after the next successful Codex request');
     } else if (value && value.status !== 'not_configured') {
       notes.push(value.status === 'denied' ? 'Usage unavailable with the saved credential' : 'Provider usage unavailable');
     }
@@ -657,18 +655,21 @@ function usageCard() {
 function mountUsage(section: HTMLElement): Mount {
   const controller = new AbortController();
   const { signal } = controller;
-  const title = element('h3', '', 'Your provider connections');
+  const header = element('header', 'broker-usage-heading');
+  const refresh = button('Refresh', () => void setupProviderUsage());
+  header.append(element('h3', '', 'Your provider connections'), refresh);
   const results = element('div', 'settings-list');
   const notice = status();
-  section.append(title, notice, results);
+  section.append(header, notice, results);
   const cards = new Map<string, ReturnType<typeof usageCard>>();
   let loading: Promise<void> | undefined;
 
   async function load() {
+    refresh.disabled = true;
     results.setAttribute('aria-busy', 'true');
     try {
       const result = await request({ action: 'usage' }, signal);
-      const connections = result.connections ?? (await request({ action: 'list' }, signal)).connections!;
+      const connections = result.connections!;
       if (signal.aborted) return;
       const scroller = section.closest<HTMLElement>('.settings-content');
       const scrollTop = scroller?.scrollTop ?? 0;
@@ -694,6 +695,7 @@ function mountUsage(section: HTMLElement): Mount {
       if (signal.aborted) return;
       report(notice, wrapError(error, cards.size ? 'Could not refresh usage. Showing previous results' : 'Could not load usage'), true);
     } finally {
+      refresh.disabled = false;
       results.removeAttribute('aria-busy');
     }
   }

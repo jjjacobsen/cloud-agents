@@ -6,13 +6,11 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
-import { guestBackupSocket, handoffLimit, type ProviderEvent, type RunnerConfig, type RunnerMessage, type ServerMessage, type View } from '../../packages/protocol/index.ts';
+import { guestBackupSocket, handoffLimit, type RunnerConfig, type RunnerMessage, type ServerMessage, type View } from '../../packages/protocol/index.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
 import { sampleResources } from '../../packages/protocol/resources.ts';
-import { validUsageChallenge } from '../../packages/protocol/usage.ts';
-import { onBrokerChange, startBrokerLink } from './broker-link.ts';
-import { refreshBrokerCatalog } from './broker-models.ts';
-import { providerUsage } from './usage.ts';
+import { startBrokerLink } from './broker-link.ts';
+import { setBrokerCatalog } from './broker-models.ts';
 import { environment } from './environment.ts';
 import { readPicture } from './images.ts';
 import { startGitHub } from './github.ts';
@@ -20,9 +18,7 @@ import { guestBrowser } from './browser.ts';
 import { guestTerminals } from './terminal.ts';
 import { webApp } from './web-apps.ts';
 import { workspace } from './workspace.ts';
-import { loadModelConfig, openSession } from './session.ts';
-import { LocalModelsError } from './local-models.ts';
-import { CredentialDisconnectError } from './models.ts';
+import { openSession } from './session.ts';
 import type { AdminToolResult } from '../../packages/protocol/admin-tools.ts';
 import type { AdminSend } from './admin-tools.ts';
 
@@ -104,47 +100,32 @@ const sendAdmin: AdminSend = async ({ id: runId, grant }, request, signal) => {
   }
 };
 
-let model = await loadModelConfig();
 const configPath = join(state, `${id}-profile.json`);
 const initialConfig: RunnerConfig = existsSync(configPath)
   ? JSON.parse(readFileSync(configPath, 'utf8'))
   : { name: id, instructions: '' };
-async function start(config: RunnerConfig) {
-  const selected = model ?? (config.orchestrator?.provider
-    ? { provider: config.orchestrator.provider, modelId: config.orchestrator.modelId } : undefined);
-  const database = join(state, guest || selected ? `${id}-real.sqlite` : `${id}.sqlite`);
-  const started = await openSession(database, (next, thread) => {
-    if (!thread) view = next;
-    if (socket) send(socket, { type: 'view', view: next, thread, supportsThreads: true });
-  }, selected, guest, config, runId => {
-    // Bind the alert to the connection that saw the settlement, not a later reconnect.
-    const connection = socket;
-    if (connection?.readyState === WebSocket.OPEN) return (message, thread) => send(connection, { type: 'completion', id: runId, message, thread });
-  }, sendAdmin, sendHandoff, (thread, message) => send(socket, { type: 'threadError', thread, message }));
-  model = selected;
-  return started;
-}
 let session: Awaited<ReturnType<typeof openSession>>;
-let startingReal: Promise<void> | undefined;
 if (guest) {
-  onBrokerChange(online => {
-    function sync() {
-      if (!session) return;
-      session.syncBroker();
-      if (socket) send(socket, { type: 'catalog', catalog: session.catalog });
-    }
-    if (online) void refreshBrokerCatalog(AbortSignal.timeout(15_000)).then(sync, () => {});
-    else sync();
+  startBrokerLink(id, entries => {
+    setBrokerCatalog(entries);
+    if (!session) return;
+    void session.syncBroker().catch(() => console.error('Could not resume the run queue'));
+    if (socket) send(socket, { type: 'catalog', catalog: session.catalog });
   });
-  startBrokerLink(id);
   startGitHub();
 }
-session = await start(initialConfig);
-if (guest) session.syncBroker();
+const database = join(state, guest ? `${id}-real.sqlite` : `${id}.sqlite`);
+session = await openSession(database, (next, thread) => {
+  if (!thread) view = next;
+  if (socket) send(socket, { type: 'view', view: next, thread, supportsThreads: true });
+}, guest, initialConfig, runId => {
+  // Bind the alert to the connection that saw the settlement, not a later reconnect.
+  const connection = socket;
+  if (connection?.readyState === WebSocket.OPEN) return (message, thread) => send(connection, { type: 'completion', id: runId, message, thread });
+}, sendAdmin, sendHandoff, (thread, message) => send(socket, { type: 'threadError', thread, message }));
+if (guest) await session.syncBroker();
 let managingWorkspace = false;
 let cloning = false;
-let localChange: Promise<string | undefined> | undefined;
-let disconnecting = false;
 let submitting = 0;
 let reviewing: { id: string; controller: AbortController } | undefined;
 
@@ -186,7 +167,6 @@ function connect() {
     const timer = setInterval(reportResources, 10_000);
     connection.once('close', () => clearInterval(timer));
   };
-  const logins = new Map<string, { controller: AbortController; replies: Map<string, (answer: string) => void> }>();
   const viewers = new Set<string>();
   const browser = guestBrowser(message => {
     if (message.type === 'viewerExit' && viewers.delete(message.id)) interactive--;
@@ -220,7 +200,6 @@ function connect() {
   connection.onclose = () => {
     reviewing?.controller.abort();
     void session.watchThreads([]);
-    for (const { controller } of logins.values()) controller.abort();
     setTimeout(connect, 1500);
   };
   connection.onmessage = async event => {
@@ -287,7 +266,7 @@ function connect() {
     }
     if (message.type === 'feedback') {
       const { id } = message;
-      if (!guest || reviewing || submitting || localChange || cloning || view.modelRequired || view.compacting || view.queue.length || view.status === 'running') {
+      if (!guest || reviewing || submitting || cloning || view.modelRequired || view.compacting || view.queue.length || view.status === 'running') {
         return send(connection, { type: 'feedback', id, result: { error: 'Feedback requires an idle VM with a model selected' } });
       }
       const controller = new AbortController();
@@ -300,11 +279,6 @@ function connect() {
         reviewing = undefined;
       }
       return;
-    }
-    if (message.type === 'usage') {
-      const { id, challenge } = message;
-      const result = validUsageChallenge(challenge) ? await providerUsage(challenge) : { error: 'Invalid usage challenge' };
-      return send(connection, { type: 'usage', id, result });
     }
     if (message.type === 'mcp') {
       const result = session.mcp ? await session.mcp.manage(message.request) : { error: 'MCP requires an agent VM' };
@@ -364,91 +338,11 @@ function connect() {
       }
       return;
     }
-    if (message.type === 'cancelAuth') {
-      logins.get(message.id)?.controller.abort();
-      return;
-    }
-    if (message.type === 'authReply') {
-      if (typeof message.answer === 'string') logins.get(message.id)?.replies.get(message.promptId)?.(message.answer);
-      return;
-    }
-    if (message.type === 'authorize') {
-      const { id, request } = message;
-      if (logins.has(id)) return;
-      const disconnect = request.method === 'disconnect';
-      if (disconnect && (!guest || logins.size || startingReal || localChange || submitting || reviewing || managingWorkspace || interactive ||
-          view.queue.length || view.compacting || (view.status !== 'idle' && view.status !== 'finished'))) {
-        return send(connection, { type: 'authorization', id, event: { status: 'error', error: 'Wait for the VM to be idle before disconnecting' } });
-      }
-      const controller = new AbortController();
-      const replies = new Map<string, (answer: string) => void>();
-      logins.set(id, { controller, replies });
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(960_000)]);
-      const notify = (event: ProviderEvent) => send(connection, { type: 'authorization', id, event });
-      const local = request.method === 'local-save' || request.method === 'local-remove';
-      let changes: Promise<string | undefined> | undefined;
-      try {
-        if (disconnecting || local && (startingReal || localChange || submitting || reviewing)) {
-          throw new LocalModelsError('The agent is busy. Try again shortly');
-        }
-        const operation = session.authorize(request, {
-          signal,
-          notify,
-          async prompt(prompt, promptSignal) {
-            const waiting = promptSignal ? AbortSignal.any([signal, promptSignal]) : signal;
-            waiting.throwIfAborted();
-            const promptId = randomUUID();
-            const { promise, resolve, reject } = Promise.withResolvers<string>();
-            const abort = () => reject(waiting.reason);
-            waiting.addEventListener('abort', abort, { once: true });
-            replies.set(promptId, resolve);
-            try {
-              notify({ status: 'prompt', promptId, prompt });
-              return await promise;
-            } finally {
-              waiting.removeEventListener('abort', abort);
-              replies.delete(promptId);
-              notify({ status: 'dismiss', promptId });
-            }
-          },
-        });
-        if (local || disconnect) localChange = changes = operation;
-        if (disconnect) disconnecting = true;
-        const detail = await operation;
-        send(connection, { type: 'catalog', catalog: session.catalog });
-        signal.throwIfAborted();
-        notify({ status: 'done', catalog: session.catalog, message: detail });
-      } catch (error) {
-        notify({ status: 'error', error: disconnect
-          ? error instanceof CredentialDisconnectError ? error.message : 'Could not delete the saved VM-local credential'
-          : error instanceof LocalModelsError ? error.message : local
-          ? 'Could not change the local endpoint'
-          : request.method === 'refresh' ? 'Could not refresh models' : 'Provider sign-in failed. Check your credentials and try again' });
-      } finally {
-        if (changes) localChange = undefined;
-        if (disconnect) disconnecting = false;
-        controller.abort();
-        logins.delete(id);
-      }
-      return;
-    }
     if (message.type === 'configure') {
       try {
-        const config = message.config;
-        if (!guest && !model && config.orchestrator?.provider) {
-          startingReal ??= (async () => {
-            await localChange?.catch(() => {});
-            const demo = session;
-            session = await start(config);
-            send(connection, { type: 'catalog', catalog: session.catalog });
-            await demo.close();
-          })().finally(() => { startingReal = undefined; });
-        }
-        if (startingReal) await startingReal;
-        const refreshed = session.configure(message.config);
+        session.configure(message.config);
         writeFileSync(configPath + '.tmp', JSON.stringify(message.config), { mode: 0o600 });
         renameSync(configPath + '.tmp', configPath);
-        await refreshed;
       } catch (error) {
         console.error(error);
       }
@@ -471,7 +365,6 @@ function connect() {
     if (!text.trim() && !images?.length) return;
     reviewing?.controller.abort();
     if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select available models in agent settings first' });
-    if (localChange) return send(connection, { type: 'error', id, message: 'Wait for the VM-local connection change to finish' });
     if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the workspace change to finish' });
     if (handoff !== undefined && (!handoff || typeof handoff.name !== 'string' || !handoff.name.trim()
         || !Number.isInteger(handoff.step) || handoff.step < 0 || handoff.step > 2 * handoffLimit)) {

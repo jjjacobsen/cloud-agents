@@ -16,7 +16,7 @@ maintain_chromium provision
 install_shared_tools "$base"
 chmod 700 /home/cloud-runner
 install -d -o agent -g agent /home/agent/workspace
-install -d -o cloud-runner -g cloud-runner -m 700 /home/cloud-runner/.config/cloud-agents /home/cloud-runner/.local/state/cloud-agents
+install -d -o cloud-runner -g cloud-runner -m 700 /home/cloud-runner/.local/state/cloud-agents
 install -d -o "$SUDO_USER" -g cloud-runner -m 2750 /var/lib/cloud-link
 
 cd /opt/cloud-agents/apps/runner

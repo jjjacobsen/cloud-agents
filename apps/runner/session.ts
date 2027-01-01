@@ -27,17 +27,16 @@ import {
   type EntryRecord,
   type InboxState,
   type LiveState,
-  type ModelRef,
   type TaskId,
 } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { guideFeedback } from './feedback.ts';
-import { localProviderId, type FeedbackRequest, type AuthorizationRequest, type Handoff, type HistoryPage, type RunnerConfig, type ThreadSpec, type View } from '../../packages/protocol/index.ts';
+import type { FeedbackRequest, Handoff, HistoryPage, RunnerConfig, ThreadSpec, View } from '../../packages/protocol/index.ts';
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import type { AutomationNotification, RunOptions, RunStats } from '../../packages/protocol/runs.ts';
 import { attachmentNames, saveAttachments } from './attachments.ts';
-import { brokerCatalogReady, brokerExa, brokerMessage, brokerModelUnavailable, isBrokerProvider, refreshBrokerCatalog } from './broker-models.ts';
+import { brokerCatalogAvailable, brokerMessage, brokerModelUnavailable, isBrokerProvider } from './broker-models.ts';
 import { makeClassifier } from './classifier.ts';
 import type { HandoffSend } from './handoffs.ts';
 import type { AdminSend } from './admin-tools.ts';
@@ -46,17 +45,13 @@ import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.t
 import { makeSkillInstaller, manageSkills } from './skills.ts';
 import { search } from './search.ts';
 import { makeCodemodeSandbox } from './codemode.ts';
-import { authorize, CredentialDisconnectError, disconnectCredential, makeModelSelection, makeRealModels, updateBrokerCatalog, updateLocalCatalog } from './models.ts';
-import { LocalModelsError } from './local-models.ts';
-import type { ProviderInteraction } from './providers.ts';
+import { makeModelSelection } from './models.ts';
 import { makeMcp } from './mcp.ts';
 import { makeRunConfig } from './run-config.ts';
 import { budgetPrefix, earlyEnd, finishPrefix, makeRuns, Prompt, runText, type CompletionFor, type FinishedRun } from './runs.ts';
 import { ThreadCard, threadIdPattern, type ThreadRecord } from './threads.ts';
 import { bashLabel } from './tool-label.ts';
 import { makeSubagents, subagentName, workerActivity } from './subagents.ts';
-
-export { loadModelConfig } from './models.ts';
 
 const demoModel = { provider: 'faux', modelId: 'faux-1' };
 const historyPageSize = 50;
@@ -113,14 +108,6 @@ function realCompactionSettings(models: Models): CompactionSettings {
   const stock = DEFAULT_COMPACTION_POLICY;
   const modelOverrides: Record<string, Partial<typeof stock>> = {};
   for (const { provider, id, contextWindow } of models.getModels()) {
-    if (provider === localProviderId) {
-      modelOverrides[`${provider}/${id}`] = {
-        reserveTokens: Math.min(stock.reserveTokens, Math.floor(contextWindow / 8)),
-        keepRecentTokens: Math.min(stock.keepRecentTokens, Math.floor(contextWindow / 4)),
-        backgroundTokens: Math.min(stock.backgroundTokens, Math.floor(contextWindow / 4)),
-      };
-      continue;
-    }
     // Change only the background trigger. The reserve also sets the summary output limit.
     const backgroundTokens = contextWindow - stock.reserveTokens - 200_000;
     if (backgroundTokens > stock.backgroundTokens) modelOverrides[`${provider}/${id}`] = { backgroundTokens };
@@ -239,7 +226,7 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
     return [`${author}: ${attachmentNames(contentText(item.content))}`];
   });
   const failure = live.runFailure;
-  if (failure?.reason === 'no_model' && failure.detail?.startsWith('Model broker-')) {
+  if (failure?.reason === 'no_model') {
     messages.push({ id: `assistant:${failure.taskId}`, role: 'assistant', text: brokerModelUnavailable });
   }
   const stopped = failure?.reason === 'aborted';
@@ -249,24 +236,14 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
   return { ...committed, status, messages, queue, compacting: Boolean(live.compactions?.length) };
 }
 
-export async function openSession(path: string, publish: (view: View, thread?: string) => void, modelConfig: ModelRef | undefined, guest: boolean, initialConfig: RunnerConfig, completionFor: CompletionFor, sendAdmin: AdminSend, sendHandoff?: HandoffSend, threadError?: (thread: string, message: string) => void) {
-  const noModel = { provider: '', modelId: '' };
-  const model = modelConfig ?? (guest ? noModel : demoModel);
-  const real = guest || Boolean(modelConfig);
-  const { models: providerModels, local, credentials } = await makeRealModels(guest ? undefined : modelConfig);
-  const models = real ? providerModels : makeDemoModels();
-  let compaction = real ? realCompactionSettings(models) : { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 };
-  const { catalog, select } = await makeModelSelection(models, model);
-  const providerCatalog = real ? catalog : (await makeModelSelection(providerModels, noModel)).catalog;
-  providerCatalog.local = local.info;
+export async function openSession(path: string, publish: (view: View, thread?: string) => void, guest: boolean, initialConfig: RunnerConfig, completionFor: CompletionFor, sendAdmin: AdminSend, sendHandoff?: HandoffSend, threadError?: (thread: string, message: string) => void) {
+  const models = guest ? createModels({ authContext: { env: async () => undefined, fileExists: async () => false } }) : makeDemoModels();
+  const { catalog, select, update } = makeModelSelection(models, guest ? undefined : demoModel);
+  if (guest) update();
+  let compaction = guest ? realCompactionSettings(models) : { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 };
   let configured = initialConfig;
   const runConfig = makeRunConfig(configured, select);
   const runs = makeRuns(completionFor, runConfig, sendAdmin, sendHandoff);
-  function usesBroker() {
-    return [runConfig.orchestrator.model, runConfig.worker?.model, runConfig.image, runConfig.classifier,
-      configured.orchestrator, configured.worker, configured.image, configured.classifier]
-      .some(model => model?.provider && isBrokerProvider(model.provider));
-  }
   let repositories: string[] = [];
   let skillCatalog: { turn: string; text: string } | undefined;
   const library = defineExtension({
@@ -292,7 +269,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
   const mcp = guest ? makeMcp(registry) : undefined;
   const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
   const installSkill = workspace && makeSkillInstaller(workspace.cwd);
-  const sandbox = real ? makeCodemodeSandbox(workspace?.connection) : undefined;
+  const sandbox = workspace && makeCodemodeSandbox(workspace.connection);
   let harness: Harness | undefined;
 
   async function closeHarness() {
@@ -304,7 +281,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
   }
 
   try {
-    const primary = real ? makeSubagents(() => harness!, () => runConfig.worker) : defineExtension({
+    const primary = guest ? makeSubagents(() => harness!, () => runConfig.worker) : defineExtension({
       name: 'sample',
       tools: [count],
       hooks: [hook(CompactionTask, {
@@ -344,7 +321,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
     }, context);
 
     const cwd = workspace?.cwd ?? null;
-    const root = await harness.root(context, { agent: { model: model.provider ? model : undefined, cwd } });
+    const root = await harness.root(context, { agent: { model: guest ? undefined : demoModel, cwd } });
     await root.configure({ cwd }, context);
     await runs.attach(harness, root, cwd, updateRuns);
 
@@ -595,28 +572,31 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       if (changed || publishUnchanged) emitViews();
     }
     await refreshGit(await workspace?.repositoryNames(), true);
-    if (guest) {
-      // Resuming without the provider can permanently settle accepted work as no_model.
-      if (usesBroker() && (runs.busy || runs.queue.length)) await brokerCatalogReady;
-      syncBroker();
+    let resuming: Promise<void> | undefined;
+    function resume() {
+      return resuming ??= (async () => {
+        await runs.resume();
+        if (!closing) harness!.resume();
+      })();
     }
-    await runs.resume();
-    harness.resume();
-
-    function syncBroker() {
+    async function syncBroker() {
       if (closing) return;
-      updateBrokerCatalog(providerModels, providerCatalog);
+      update();
       runConfig.configure(configured);
-      if (real) compaction = realCompactionSettings(models);
+      compaction = realCompactionSettings(models);
       emitViews();
+      // Publish history and accept configuration while recovery waits for a catalog.
+      if (brokerCatalogAvailable()) await resume();
     }
+    if (guest) await syncBroker();
+    else await resume();
 
     async function lookupThread(id: string) {
       if (typeof id === 'string' && threadIdPattern.test(id)) return runs.thread(id);
     }
 
     return {
-      catalog: providerCatalog, mcp, syncBroker,
+      catalog, mcp, syncBroker,
       watchThreads(ids: string[]) {
         const requested = wanted = new Set(ids);
         const updated = watchUpdate.then(async () => {
@@ -668,44 +648,6 @@ export async function openSession(path: string, publish: (view: View, thread?: s
         const { provider, modelId } = runConfig.orchestrator.model!;
         return guideFeedback(models, { orchestrator: { provider, modelId, thinking: '' }, classifier: runConfig.classifier },
           request, signal, feedbackContext(messages, runConfig.instructions), progress);
-      },
-      async authorize(request: AuthorizationRequest, interaction: ProviderInteraction) {
-        if (request.method === 'local-save' || request.method === 'local-remove') {
-          if (runs.busy || runs.queue.length) throw new LocalModelsError('Wait for the agent to be idle before changing the local endpoint');
-          const detail = await local.manage(request, interaction.signal);
-          await updateLocalCatalog(providerModels, providerCatalog, local.info);
-          runConfig.configure(configured);
-          if (real) compaction = realCompactionSettings(models);
-          emitViews();
-          return detail;
-        }
-        if (request.method === 'disconnect') {
-          const detail = await disconnectCredential(providerModels, credentials, providerCatalog, request, interaction.signal, () => {
-            if (!guest || runs.busy || runs.queue.length) throw new CredentialDisconnectError('Wait for the VM to be idle before disconnecting');
-            const orchestrator = runConfig.orchestrator.model!;
-            if ([orchestrator, runConfig.worker?.model, runConfig.image, runConfig.classifier].some(model => model?.provider === request.provider)) {
-              throw new CredentialDisconnectError('Change and save every model that uses this provider before disconnecting');
-            }
-            if (!isBrokerProvider(orchestrator.provider) || !catalog.models.some(model => model.provider === orchestrator.provider && model.id === orchestrator.modelId)) {
-              throw new CredentialDisconnectError('Select and save an available shared orchestrator model before disconnecting');
-            }
-          });
-          if (real) compaction = realCompactionSettings(models);
-          emitViews();
-          return detail;
-        }
-        const broker = guest && request.method === 'refresh' ? refreshBrokerCatalog(AbortSignal.any([
-          interaction.signal, AbortSignal.timeout(15_000),
-        ])).then(() => { syncBroker(); return undefined; }, error => {
-          if (usesBroker() || brokerExa() || providerCatalog.providers.some(item => isBrokerProvider(item.id))) {
-            return (error instanceof Error && brokerMessage(error.message)) || 'Could not refresh shared models';
-          }
-        }) : undefined;
-        const [detail, brokerDetail] = await Promise.all([authorize(providerModels, providerCatalog, request, interaction), broker]);
-        runConfig.configure(configured);
-        if (real) compaction = realCompactionSettings(models);
-        emitViews();
-        return detail && brokerDetail ? `${detail}\n${brokerDetail}` : detail ?? brokerDetail;
       },
       async skills(request: SkillRequest): Promise<SkillResult> {
         if (!guest) return { error: 'Skills require an agent VM' };

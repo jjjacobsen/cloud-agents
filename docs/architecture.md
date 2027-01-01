@@ -20,7 +20,7 @@ VM host
         ├── cloud-runner.service (cloud-runner user)
         │   └── Node.js runner
         │       ├── Pi Durable and SQLite conversation
-        │       ├── Model authentication
+        │       ├── Inference through the credential broker
         │       └── WebSocket connection to the web client
         └── Pi execution daemon (agent user)
             └── Workspace, shell, Git and file tools
@@ -79,7 +79,7 @@ Each installation has its own trust records. No central login, organization dire
 
 1. Bootstrap the owner from the web server console with a short-lived, single-use code. Managed runners connect through their own scoped links. No public VM port is required
 2. Pair a browser by QR code or link. Exchange the invitation for a revocable device credential. Grant access to specific agents, not the whole installation. New member grants require fresh inventory showing a running Linux KVM VM with verified isolation. The client checks at invitation, pairing and access additions. Existing member grants and administrator access do not change. Revocation closes active subscriptions too
-3. Check grants on every history request, subscription, and command. Keep brokered provider keys outside the VM. VM-local providers and tool credentials remain in the VM. Members can change providers and model choices for granted agents. Do not return stored secrets through the settings API. VM root can read them. The optional Exa billing key stays on the web host. Treat prompts, replies, tool output, and audio as sensitive. Keep them out of application logs
+3. Check grants on every history request, subscription, and command. Keep model provider and Exa credentials on the web host. Members can change model choices for granted agents. Do not return stored secrets through the settings API. Shell environment variables and other tool credentials stay in the VM, where VM root can read them. Treat prompts, replies, tool output, and audio as sensitive. Keep them out of application logs
 
 For GitHub CLI, the admin browser returns a one-time app registration code through the web client. The runner exchanges it with GitHub and keeps the app key private. GitHub CLI and HTTPS Git use a short-lived installation token for the repositories selected on GitHub. Use a separate private app per agent, even without a primary repository. SSH clones use the default agent key or a dedicated deploy key. VM administrators can also read the app key. The VM does not need an inbound webhook or a public callback address
 

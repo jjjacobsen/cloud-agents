@@ -7,7 +7,7 @@ export function setupEnvironment(section: HTMLElement, id: string) {
   editors.set(section, id);
   section.innerHTML = `
     <h3>Environment variables</h3>
-    <p class="environment-warning">Anyone with access to this agent can expose these values. Use <code>EXA_API_KEY</code> to enable web search</p>
+    <p class="environment-warning">Anyone with access to this agent can expose these values</p>
     <fieldset class="environment-fields" hidden>
       <ul class="environment-list" aria-label="Saved variable names" hidden></ul>
       <form class="environment-form" method="post" autocomplete="off">
