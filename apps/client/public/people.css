@@ -9,6 +9,7 @@
 .users-heading h2 { margin: 0; }
 #users-error { display: block; max-block-size: 3em; overflow: auto; font-size: 13px; }
 #people-tools { display: grid; gap: 2px; margin-bottom: 10px; }
+#invite-own-access { display: flex; align-items: center; min-height: 32px; color: var(--muted); font-size: 13px; }
 #people { gap: 8px; }
 .user-card { display: grid; gap: 6px; padding: 10px 12px; }
 .user-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }

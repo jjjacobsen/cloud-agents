@@ -84,6 +84,9 @@ const inviteOptions = document.querySelector<HTMLElement>('#invite-options')!;
 const inviteType = document.querySelector<HTMLSelectElement>('#invite-type')!;
 enhanceSelect(inviteType);
 const inviteEmail = document.querySelector<HTMLInputElement>('#invite-email')!;
+const inviteOwnEmail = document.querySelector<HTMLInputElement>('#invite-own-email')!;
+const inviteOwn = document.querySelector<HTMLInputElement>('#invite-own')!;
+const inviteOwnAccess = document.querySelector<HTMLElement>('#invite-own-access')!;
 const inviteAdmin = document.querySelector<HTMLInputElement>('#invite-admin')!;
 const inviteAgents = document.querySelector<HTMLFieldSetElement>('#invite-agents')!;
 const inviteAgentList = document.querySelector('#invite-agent-list')!;
@@ -91,6 +94,7 @@ const noInviteAgents = document.querySelector<HTMLElement>('#no-invite-agents')!
 const inviteSubmit = document.querySelector<HTMLButtonElement>('#invite-submit')!;
 const inviteError = document.querySelector('#invite-error')!;
 const inviteResult = document.querySelector<HTMLElement>('#invite-result')!;
+const inviteOwnResult = document.querySelector<HTMLElement>('#invite-own-result')!;
 const inviteUrl = document.querySelector<HTMLInputElement>('#invite-url')!;
 const copyInvite = document.querySelector<HTMLButtonElement>('#copy-invite')!;
 const inviteCodeField = document.querySelector<HTMLElement>('#invite-code-field')!;
@@ -155,6 +159,7 @@ let settings: SettingsData | undefined;
 let loadingSettings = false;
 let savingSettings = false;
 let creatingInvite = false;
+let inviteRevision = 0;
 let stopDirectory: (() => void) | undefined;
 let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
@@ -1450,7 +1455,11 @@ function readPairLink() {
   if (!currentDevice) pairCode.value = params.get('pair')!;
 }
 
-settingsPage.addEventListener('peoplechange', clearProviders);
+settingsPage.addEventListener('peoplechange', () => {
+  clearProviders();
+  resetOwnInvite();
+  clearInvite();
+});
 
 function showPairing(error = '') {
   closeBackups();
@@ -1493,12 +1502,10 @@ function showPairing(error = '') {
   inviteDevice.hidden = true;
   inviteDevice.open = false;
   inviteAgentList.replaceChildren();
-  inviteError.textContent = '';
   inviteForm.reset();
   refreshSelect(inviteType);
-  inviteOptions.hidden = inviteResult.hidden = inviteCodeField.hidden = true;
-  inviteUrl.value = inviteCode.value = '';
-  inviteQr.width = 0;
+  inviteOptions.hidden = true;
+  clearInvite();
   home.hidden = sidebar.hidden = conversation.hidden = openSettings.hidden = settingsPage.hidden = true;
   document.body.classList.remove('loading');
   document.body.classList.add('pairing');
@@ -1514,6 +1521,8 @@ function startSession(profile: Device) {
   inviteOptions.hidden = !profile.admin || !profile.publicOrigin?.startsWith('https://');
   inviteType.disabled = Boolean(profile.email);
   inviteType.value = profile.email ? 'public' : 'private';
+  inviteOwn.checked = false;
+  inviteOwnEmail.value = profile.email ?? '';
   refreshSelect(inviteType);
   updateInvite();
   initNotifications();
@@ -2163,7 +2172,7 @@ function createDeviceRow(entry: UserDevice, profile: Device, unlink: (button: HT
 
   function update(next: UserDevice, canUnlink: boolean) {
     entry = next;
-    unlinkButton.hidden = !canUnlink;
+    unlinkButton.hidden = !canUnlink || Boolean(profile.admin && profile.email && !entry.email);
     refresh();
   }
 
@@ -2238,11 +2247,39 @@ function publicInvite() {
 }
 
 function updateInvite() {
-  inviteEmail.required = publicInvite();
+  const own = inviteOwn.checked;
+  const admin = own || inviteAdmin.checked;
+  const fixedEmail = own && Boolean(currentDevice?.email);
+  inviteEmail.parentElement!.hidden = fixedEmail;
+  inviteOwnEmail.parentElement!.hidden = !fixedEmail;
+  inviteEmail.required = publicInvite() && !fixedEmail;
   inviteEmail.disabled = !inviteEmail.required;
-  inviteAgents.hidden = inviteAdmin.checked;
-  inviteSubmit.disabled = !inviteAdmin.checked && !selectedGrants().length;
+  inviteOwnAccess.hidden = !own;
+  inviteAdmin.parentElement!.hidden = own;
+  inviteAgents.hidden = admin;
+  inviteSubmit.disabled = !admin && !selectedGrants().length;
   inviteSubmit.ariaDisabled = String(creatingInvite || inviteSubmit.disabled);
+}
+
+function resetOwnInvite() {
+  if (!inviteOwn.checked) return;
+  const focused = document.activeElement;
+  inviteOwn.checked = false;
+  updateInvite();
+  if (focused === inviteOwnEmail || (focused === inviteSubmit && inviteSubmit.disabled)) {
+    inviteOwn.focus({ preventScroll: true });
+  }
+}
+
+function clearInvite() {
+  if (inviteResult.contains(document.activeElement)) inviteOwn.focus({ preventScroll: true });
+  inviteResult.hidden = inviteCodeField.hidden = inviteQr.hidden = true;
+  inviteUrl.value = inviteCode.value = '';
+  inviteExpires.textContent = inviteError.textContent = '';
+  inviteQr.width = 0;
+  resetCopyInvite();
+  resetCopyInviteCode();
+  return ++inviteRevision;
 }
 
 function renderGrantChoices(list: Element, existing: string[] = [], checked = selectedGrants(list)) {
@@ -2463,36 +2500,42 @@ settingsPage.addEventListener('submit', async event => {
   }
 });
 
-inviteForm.addEventListener('change', renderInviteAgents);
+inviteEmail.addEventListener('input', clearInvite);
+inviteForm.addEventListener('change', event => {
+  if (event.target === inviteEmail) return;
+  if (event.target === inviteType) resetOwnInvite();
+  clearInvite();
+  renderInviteAgents();
+});
 inviteForm.addEventListener('submit', async event => {
   event.preventDefault();
   const profile = currentDevice;
   if (!profile?.admin || inviteSubmit.ariaDisabled === 'true') return;
-  const admin = inviteAdmin.checked;
-  const grants = admin ? [] : selectedGrants();
-  const email = publicInvite() ? inviteEmail.value.trim() : undefined;
-  inviteResult.hidden = inviteQr.hidden = true;
-  inviteUrl.value = inviteCode.value = '';
+  const own = inviteOwn.checked;
+  const admin = own || inviteAdmin.checked;
+  const email = own && profile.email ? profile.email : publicInvite() ? inviteEmail.value.trim() : undefined;
+  const body = { ...(own ? { own: true } : {}), admin, agents: admin ? [] : selectedGrants(), email };
+  const revision = clearInvite();
   creatingInvite = true;
   updateInvite();
-  inviteError.textContent = '';
   try {
-    const { code, expires, origin } = await api<{ code: string; expires: number; origin?: string }>('/api/invite', { admin, agents: grants, email });
-    if (currentDevice !== profile) return;
+    const { code, expires, origin } = await api<{ code: string; expires: number; origin?: string }>('/api/invite', body);
+    if (currentDevice !== profile || revision !== inviteRevision) return;
+    if (own) resetOwnInvite();
     const url = new URL('/', origin ?? location.origin);
     url.hash = `pair=${encodeURIComponent(code)}`;
     inviteUrl.value = url.href;
+    inviteOwnResult.hidden = !own;
     inviteCode.value = email ? code : '';
     inviteCodeField.hidden = !email;
     inviteExpires.textContent = `Expires: ${new Date(expires).toLocaleString()}`;
-    inviteQr.hidden = true;
     inviteResult.hidden = false;
 
     const response = await apiResponse('/api/qr', { url: url.href });
     if (response.status === 503) return;
     if (!response.ok) throw new Error((await response.json()).error);
     const image = await createImageBitmap(await response.blob());
-    if (currentDevice === profile) {
+    if (currentDevice === profile && revision === inviteRevision) {
       inviteQr.width = image.width;
       inviteQr.height = image.height;
       inviteQr.getContext('2d')!.drawImage(image, 0, 0);
@@ -2500,18 +2543,18 @@ inviteForm.addEventListener('submit', async event => {
     }
     image.close();
   } catch (error) {
-    if (currentDevice === profile) inviteError.textContent = (error as Error).message;
+    if (currentDevice === profile && revision === inviteRevision) inviteError.textContent = (error as Error).message;
   } finally {
     creatingInvite = false;
     updateInvite();
   }
 });
 
-setupCopy(copyInvite, () => {
+const resetCopyInvite = setupCopy(copyInvite, () => {
   inviteUrl.select();
   return inviteUrl.value;
 });
-setupCopy(copyInviteCode, () => {
+const resetCopyInviteCode = setupCopy(copyInviteCode, () => {
   inviteCode.select();
   return inviteCode.value;
 });

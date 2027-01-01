@@ -165,9 +165,12 @@ const typing = new Map<WebSocket, NodeJS.Timeout>();
 
 function showTyping(peer: WebSocket, agent: string, device: Device) {
   const others = new Map<string, string>();
+  const self = lookupDevice(device.id);
   for (const socket of typing.keys()) {
     const client = clients.get(socket);
-    if (client?.agent === agent && client.thread === clients.get(peer)?.thread && client.device.id !== device.id) others.set(client.device.id, client.device.name);
+    if (client?.agent !== agent || client.thread !== clients.get(peer)?.thread) continue;
+    const author = lookupDevice(client.device.id);
+    if (author && author.person !== self?.person && !others.has(author.person)) others.set(author.person, chatAuthor(author));
   }
   peer.send(JSON.stringify({ type: 'typing', names: [...others.values()] }));
 }
@@ -271,20 +274,6 @@ function syncSettings() {
 }
 
 syncSettings();
-
-function renameDevice(id: string, name: string) {
-  let typingChanged = false;
-  for (const [peer, client] of clients) {
-    if (client.device.id !== id) continue;
-    client.device.name = name;
-    if (typing.has(peer)) typingChanged = true;
-  }
-  if (typingChanged) {
-    for (const [peer, client] of clients) {
-      if (client.agent && peer.readyState === WebSocket.OPEN) showTyping(peer, client.agent, client.device);
-    }
-  }
-}
 
 function revoke(id: string, grants?: string[]) {
   recheckBroker();
@@ -453,7 +442,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
       void notifications(req, res, device, id => agents.get(id)?.info).catch(() => res.writeHead(500).end());
       return;
     }
-    api(req, res, identify(req), revoke, syncSettings, renameDevice, resourceStatus, machineRequest, requestRunner).catch(error => {
+    api(req, res, identify(req), revoke, syncSettings, resourceStatus, machineRequest, requestRunner).catch(error => {
       console.error(error);
       if (res.headersSent) return res.end();
       if (backupApi) return fail(res, 500, 'Could not access backups');

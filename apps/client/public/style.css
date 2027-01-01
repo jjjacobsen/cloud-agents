@@ -619,7 +619,7 @@ body.pairing { display: block; height: auto; }
 }
 .pair-card form, #invite-form { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
 .pair-card label { width: 100%; }
-:where(.pair-card input, #invite-email, .invite-link input, .people-fields input, .settings-card :is(input:not([type="checkbox"]), select, textarea), #agent-search, #sidebar-group-form input, #sidebar-editor input.sidebar-row-name) {
+:where(.pair-card input, .invite-email, .invite-link input, .people-fields input, .settings-card :is(input:not([type="checkbox"]), select, textarea), #agent-search, #sidebar-group-form input, #sidebar-editor input.sidebar-row-name) {
   display: block;
   width: 100%;
   min-width: 0;
@@ -829,7 +829,7 @@ form.settings-card { display: grid; gap: 12px; }
 #invite-expires, #no-invite-agents { color: var(--muted); font-size: 13px; }
 #invite-form { margin-top: 6px; }
 #invite-options { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 10px; align-items: end; width: min(100%, 400px); }
-#invite-email { margin-top: 4px; }
+.invite-email { margin-top: 4px; }
 #invite-email-field:has(input:disabled) { visibility: hidden; }
 #invite-agents { width: 100%; min-width: 0; margin: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .choice { display: flex; align-items: center; gap: 6px; min-height: 32px; overflow-wrap: anywhere; }

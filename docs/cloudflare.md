@@ -5,7 +5,7 @@ Optional. First [bootstrap and pair an administrator](../README.md#pair-a-browse
 ## Set up
 
 1. In Cloudflare Zero Trust, enable [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/). Create a [self-hosted Access application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for one unused hostname, such as `agents.example.com`, with no path restriction. Select only One-time PIN. Add one Allow policy for exact email addresses, starting with your own. No bypass rules
-2. Choose the application session duration. For infrequent sign-in, use one month. Review the [global session duration](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/) separately. It affects other applications too
+2. Set the minimum TLS version for the public hostname to 1.2 or later. Choose the application session duration. For infrequent sign-in, use one month. Review the [global session duration](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/) separately. It affects other applications too
 3. As the client service user, create `~/.config/cloud-agents/cloudflare.json` outside the checkout. Use the Zero Trust team domain and the application AUD tag, not the application ID. No API key or tunnel token belongs in this file
 
    ```json
@@ -18,7 +18,7 @@ Optional. First [bootstrap and pair an administrator](../README.md#pair-a-browse
 
 4. While idle, restart `systemctl --user restart cloud-agents-client`. Request `http://127.0.0.1:4313/health` without an Access token and set the `Host` header to the configured public hostname. Expect 403. Repeat with the loopback hostname and expect 403 again
 5. Run a dedicated [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) on the client server. Route only the application hostname to `http://127.0.0.1:4313`, preserve the original Host, enable **Protect with Access** with the matching team and AUD, and return 404 for other hosts. Keep the connector token private. Never route to 4310 or 4312. Do not open firewall ports
-6. In a separate browser profile, verify that the public URL requires sign-in and that your approved email gets only to the pairing screen. If you want a public administrator, use the private administrator to [create a public invitation](#invite-or-remove-a-browser) for that email with **Admin access**. Pair at the public URL. Check chat and terminal connections after pairing. The private URL stays unchanged
+6. In a separate browser profile, verify that the public URL requires sign-in and that your approved email gets only to the pairing screen. To pair your own public admin browser, open **Settings → Users → Invite a device** in the private browser. Choose **Public**, enter that email and select **Invite my own device**. Pair at the public URL and check chat and terminal connections. The private URL stays unchanged
 
 ## Optional sign-in branding
 
@@ -89,10 +89,10 @@ Normal web updates do not update the broker. To update it, repeat the Node and s
 
 ## Invite or remove a browser
 
-- Without automatic invitations, allow the exact email in the Access policy first. In the private browser, open **Settings → Users → Invite a device → Public**. Enter the same email and select the shared agents. Send the one-time link privately. The recipient has ten minutes to pair. If the link loses its code during sign-in, use the separate pairing code
+- Without automatic invitations, allow the exact email in the Access policy first. For another person, open **Settings → Users → Invite a device** and choose **Public**. Enter the same email and select the shared agents. This creates a separate user when the recipient pairs. Send the one-time link privately. The recipient has ten minutes to pair. If the link loses its code during sign-in, use the separate pairing code
 - New member grants require a running [Linux KVM VM with verified isolation](linux-kvm.md#network-policy-and-sharing). The client checks at invitation, pairing and when adding an agent to a member device. Existing grants are unchanged. **Admin access** gives access to the whole installation, not just the selected agents
-- Public administrators can issue public invitations. Only private administrators can issue private invitations. Keep a private administrator paired for recovery. A public administrator cannot revoke the last private administrator
-- A public pairing creates a separate user. Private and public devices cannot link. Keep the original devices paired to retain provider management and personal Usage. Enable notifications separately at the public URL
+- Only administrators can use **Invite my own device**. A private administrator can choose either scope. A public administrator can choose only **Public**, with their own verified sign-in email. Pairing binds the new browser to the original user, so it shares provider management and personal **Usage**. **Link a paired device** cannot merge separately paired private and public users
+- Private and public origins have separate browser credentials. Enable notifications separately at each origin. Keep a private administrator paired for recovery. A public administrator cannot issue private invitations or revoke a user’s last private administrator. If no admin browser is usable, see [installation recovery](installation-backups.md#recover-onto-a-clean-installation)
 - To remove access immediately, revoke all paired devices for that email in **Settings → Users** and remove the email from Access. Revoke active Access sessions too. A Cloudflare policy edit alone does not close existing WebSockets. Revoking a device does not invalidate unused invitations for that email. Keep it out of Access until those invitations expire. Closing access does not undo work already submitted
 - Check Cloudflare Access logs for sign-ins. `journalctl --user -u cloud-agents-client` records invitation, pairing, grant changes and revocation by device ID, not the code or email
 

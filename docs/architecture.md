@@ -56,7 +56,7 @@ Keep Pi types and storage formats inside the runner. The protocol needs agent st
 ## One agent, one main conversation
 
 - One runner owns one writable SQLite store on a persistent volume. All authorized devices share the main conversation and its manual and automation threads. Manual threads start on the first accepted prompt. No reset or private session controls. For a different audience or task history, create another agent
-- The runner orders submissions and acknowledges them after durable acceptance. Reuse the same request ID on retry. Queue prompts received during a turn as follow-ups. Keep the sending device label with each prompt
+- The runner orders submissions and acknowledges them after durable acceptance. Reuse the same request ID on retry. Queue prompts received during a turn as follow-ups. Keep the sender’s display name with each prompt
 - Use [Pi Durable](https://github.com/earendil-works/pi/blob/v1.11.0/packages/durable/README.md) on the server only. Subscribe with `watch()`, send an initial view, then changes. On reconnect, refresh the view and fetch missing transcript pages. Do not assume every transient progress event can be replayed
 - Use automatic background compaction. It summarizes older context without deleting history. Keep durable instructions and domain knowledge outside summaries. Show compaction failures rather than leaving a stalled agent marked as running
 - Reopen the store and call `resume()` after restart. Only mark tools safe to replay if repeating them is safe. If an external action such as sending mail was interrupted, check its outcome before trying again. A durable prompt does not guarantee exactly one external action
@@ -90,7 +90,7 @@ The web server can see content and, if compromised, could impersonate a device u
 
 ### Optional public access
 
-[Cloudflare Access](cloudflare.md) adds a separate loopback browser listener on port 4313. It checks the configured hostname and verifies the signed application token before serving HTTP or upgrading WebSockets. Public invitations and device credentials require the same verified email. Private pairings have no email and cannot cross to the public listener. Both paths support administrators and members. Public sockets disconnect at token expiry
+[Cloudflare Access](cloudflare.md) adds a separate loopback browser listener on port 4313. It checks the configured hostname and verifies the signed application token before serving HTTP or upgrading WebSockets. Public invitations and device credentials require the same verified email. Private credentials have no email and cannot cross to the public listener. An administrator can explicitly invite a browser under the same user. The invitation binds the issuing device, user, and target sign-in scope. Each browser keeps a separate credential. Both paths support administrators and members. Public sockets disconnect at token expiry
 
 Private proxies and webhooks continue to work. The public hostname requires Access on all paths, including webhooks. Do not bypass Access for automated senders
 

@@ -14,6 +14,8 @@ A self-hosted web app for working with Pi agents from a phone or computer. Each 
 
 Use Linux with systemd and logind, mise, and a non-root login account with a systemd user session. The host needs access to Node and npm downloads. FFmpeg for voice and `qrencode` for pairing QR codes are optional
 
+Tailscale is not required on the web host or VM hosts. A separate VM host needs private SSH access to the web host. A KVM worker on the web host can use loopback
+
 Stop any manually started web client. On the web host, review the checkout, then run these commands from its root as the account that will own the service:
 
 ```sh
@@ -74,17 +76,19 @@ The standalone demo uses a simulated model and needs no provider connection. Its
 
 ## Pair a browser
 
-On the browser device, keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` open and visit <http://127.0.0.1:4310>. For direct browser access, use a private HTTPS reverse proxy to **`http://127.0.0.1:4312`**. Preserve the Host header and support WebSocket upgrades. Pair at the URL you will use. Browser credentials do not transfer between hosts
+For direct browser access, run a private HTTPS reverse proxy on the web host. Restrict access to your private network and use a certificate that your browsers trust. Set the minimum TLS version to 1.2 or later. Forward to **`http://127.0.0.1:4312`**, preserve the original `Host` header and support WebSocket upgrades. Never expose port 4310 through a reverse proxy or public route. It accepts trusted runner connections without authentication
 
-If no admin device is paired, run `mise exec -- node ~/.local/share/cloud-agents-client/current/apps/client/auth.ts bootstrap` from the checkout on the web host as the service user. Keep the code private. Enter it with a device name in the browser within 10 minutes. This first device is an administrator
+Alternatively, on the browser device, keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` open and visit <http://127.0.0.1:4310>. Pair at the URL you will use. Each origin needs its own browser credentials
+
+If no admin device is paired, run `mise exec -- node ~/.local/share/cloud-agents-client/current/apps/client/auth.ts bootstrap` from the checkout on the web host as the service user. Keep the code private. Enter it with a device name in the browser within 10 minutes. This first device is an administrator. Keep a private admin browser paired for recovery. If no admin browser is usable, see [installation recovery](docs/installation-backups.md#recover-onto-a-clean-installation)
 
 **Grant access only to people you trust with the entire VM.** Managed agents have passwordless sudo and can read all credentials in their VM
 
-Use the pencil button in **Settings → Users** to rename your browser. Administrators can rename any browser, invite other browsers, select agents, or revoke access. A new member grant requires a running [Linux KVM VM](docs/linux-kvm.md#network-policy-and-sharing) with verified isolation. This check applies at invitation, pairing and when you add an agent with **Edit access**. Existing grants are not revoked by this rule. Clearing every agent keeps the device paired. Administrators always have access to all agents. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
+In **Settings → Users → Invite a device**, choose **Private** or, if [Cloudflare Access](docs/cloudflare.md) is configured, **Public**. Select **Invite my own device** to pair another browser under your existing administrator profile. From a public admin browser, this option issues only a public invitation for your own verified sign-in email. Keep the invitation private and open it in your new browser at the target URL. Leave **Invite my own device** unchecked to create a separate user instead
+
+Use the pencil button in **Settings → Users** to rename your browser. Administrators can rename any browser, select agents, or revoke access. A new member grant requires a running [Linux KVM VM](docs/linux-kvm.md#network-policy-and-sharing) with verified isolation. This check applies at invitation, pairing and when you add an agent with **Edit access**. Existing grants are not revoked by this rule. Clearing every agent keeps the device paired. Administrators always have access to all agents. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
 
 For optional email sign-in on a public subdomain, see [Share through Cloudflare Access](docs/cloudflare.md). Private installations need no Cloudflare account or configuration
-
-Never expose port 4310. It accepts trusted runner connections without authentication. Keep the web host and runner tunnels private
 
 ## Voice
 
@@ -96,7 +100,7 @@ Select the microphone to record for up to an hour (64 MiB maximum). The browser 
 
 ## Notifications
 
-In **Settings → Notifications**, enable alerts on each paired browser. The optional sound needs an open page. On iOS 16.4 or later, use Safari → Share → Add to Home Screen, open the installed app and pair it if prompted. Use **Send test alert**. The push service receives no chat content. Alerts can show the agent name on the lock screen when the browser can reach the web host. It does not need public inbound access
+In **Settings → Notifications**, enable alerts separately on each paired browser and origin. The optional sound needs an open page. On iOS 16.4 or later, use Safari → Share → Add to Home Screen, open the installed app and pair it if prompted. Use **Send test alert**. The push service receives no chat content. Alerts can show the agent name on the lock screen when the browser can reach the web host. It does not need public inbound access
 
 Automation alerts default to **Off**, including for existing automations. Choose **When the agent decides** and describe the condition in the prompt, or **Every run** for a custom message or the usual completion alert. For example, ask in main chat: “Check for new themes nightly at 9 PM Eastern. Notify me only if there are new ones and include the count.” The message can appear on the lock screen of every subscribed device with access to that agent
 
@@ -199,7 +203,7 @@ The runner renews credentials for HTTPS Git and `gh`. VM administrators can acce
 
 For VM agents, use **Settings → Providers** on a trusted HTTPS connection. Add a named connection, select agents, set optional limits and save. In the agent's **Models** tab, select the shared connection and save your model choices. Exa uses the search key for native search and fetch. Add a separate **Billing: Read** key to the Exa connection for the team balance and USD limits. The broker does not set shell environment variables
 
-Each paired device starts with a separate user. Set your display name under **Settings → Users → Edit name**. New chat messages show the user and device. Use **Usage → Edit** to reorder your cards across linked devices. Before adding credentials on another device, use **Settings → Users → Link a paired device**. Create the code on the device with your connections. Enter it on the second device within five minutes. Both must have the same role and sign-in email, or both use private pairing. Links share provider management and personal **Usage**, not device grants. Keep a paired device with access to all agents on the connection. Losing the last device can require new connections
+Devices under the same user share provider management and personal **Usage**, not device grants. Set your display name under **Settings → Users → Edit name**. New chat messages show the user’s display name. Use **Usage → Edit** to reorder your cards across linked devices. To join devices that are already paired as separate users, use **Settings → Users → Link a paired device**. Create the code on the device with your connections. Enter it on the second device within five minutes. Both must have the same role and either use the same sign-in email or both use private pairing. Keep a paired device with access to all agents on the connection. Losing the last device can require new connections
 
 Anyone with VM access can use granted connections. The VM does not receive the upstream keys. The web service, broker and host operators are trusted. Use subscriptions only as their terms permit. See [backup recovery](docs/installation-backups.md) for the separate broker key
 

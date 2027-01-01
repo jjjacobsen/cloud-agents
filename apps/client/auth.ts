@@ -27,6 +27,7 @@ const publicOrigin = cloudflare && `https://${cloudflare.hostname}`;
 
 export type Device = { email?: string; id: string; person: string; name: string; admin: boolean; agents: string[]; lastActive: number };
 export type FeedbackSession = { signal: AbortSignal; device: string; authorized: () => boolean; progress: (stage: string) => void };
+type InviteIssuer = Pick<Device, 'id' | 'person' | 'email'>;
 
 const authDir = join(homedir(), '.local', 'state', 'cloud-agents-client');
 const authPath = join(authDir, 'auth.sqlite');
@@ -47,7 +48,7 @@ function store() {
       );
       CREATE TABLE IF NOT EXISTS invites (
         code_hash TEXT PRIMARY KEY, admin INTEGER NOT NULL, agents TEXT NOT NULL, expires INTEGER NOT NULL,
-        email TEXT
+        email TEXT, issuer TEXT REFERENCES devices(id) ON DELETE CASCADE, issuer_person TEXT, issuer_email TEXT
       );
       CREATE TABLE IF NOT EXISTS people (person TEXT PRIMARY KEY, name TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS person_links (
@@ -63,6 +64,13 @@ function store() {
       if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'email')) {
         db.exec(`ALTER TABLE ${table} ADD COLUMN email TEXT`);
       }
+    }
+    if (!db.prepare('PRAGMA table_info(invites)').all().some(column => column.name === 'issuer')) {
+      db.exec(`
+        ALTER TABLE invites ADD COLUMN issuer TEXT REFERENCES devices(id) ON DELETE CASCADE;
+        ALTER TABLE invites ADD COLUMN issuer_person TEXT;
+        ALTER TABLE invites ADD COLUMN issuer_email TEXT;
+      `);
     }
     if (!db.prepare('PRAGMA table_info(devices)').all().some(column => column.name === 'person')) {
       db.exec('ALTER TABLE devices ADD COLUMN person TEXT; UPDATE devices SET person = id');
@@ -105,8 +113,7 @@ function toDevice(row: Record<string, SQLOutputValue>): Device {
 }
 
 export function chatAuthor(device: Device) {
-  const name = store().prepare('SELECT name FROM people WHERE person = ?').get(device.person)!.name;
-  return name === device.name ? device.name : `${name} · ${device.name}`;
+  return store().prepare('SELECT name FROM people WHERE person = ?').get(device.person)!.name as string;
 }
 
 function profile(device: Device) {
@@ -155,13 +162,24 @@ function memberGrantError(agents: string[], existing: string[] = []) {
   }
 }
 
-function invite(db: DatabaseSync, admin: boolean, agents: string[], email: string | null = null) {
+function canInviteOwn(db: DatabaseSync, issuer: InviteIssuer, email: string | null) {
+  return (!issuer.email || issuer.email === email)
+    && db.prepare('SELECT 1 FROM devices WHERE id = ? AND person = ? AND email IS ? AND admin = 1')
+      .get(issuer.id, issuer.person, issuer.email ?? null)
+    && (!email || !db.prepare(`
+      SELECT 1 FROM devices WHERE person = ? AND email <> ?
+      UNION ALL SELECT 1 FROM invites WHERE issuer_person = ? AND email <> ? AND expires > ?
+    `).get(issuer.person, email, issuer.person, email, Date.now()));
+}
+
+function invite(db: DatabaseSync, admin: boolean, agents: string[], email: string | null = null, issuer?: InviteIssuer) {
   const code = randomBytes(18).toString('base64url');
   const now = Date.now();
   const expires = now + 600_000;
   db.prepare('DELETE FROM invites WHERE expires <= ?').run(now);
-  db.prepare('INSERT INTO invites (code_hash, admin, agents, expires, email) VALUES (?, ?, ?, ?, ?)')
-    .run(hash(code), Number(admin), JSON.stringify(agents), expires, email);
+  db.prepare(`INSERT INTO invites (code_hash, admin, agents, expires, email, issuer, issuer_person, issuer_email)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(hash(code), Number(admin), JSON.stringify(agents), expires, email, issuer?.id ?? null, issuer?.person ?? null, issuer?.email ?? null);
   return { code, expires };
 }
 
@@ -170,24 +188,29 @@ function displayName(value: unknown) {
   if (name && name.length <= 80) return name;
 }
 
-function pair(code: string, name: string, email: string | null) {
+function pair(code: string, name: string, identity: ReturnType<typeof accessIdentity>) {
   const db = store();
   return transaction(db, () => {
     const lastActive = Date.now();
+    if (identity && identity.expires <= lastActive) return;
+    const email = identity?.email ?? null;
     const codeHash = hash(code);
-    const grant = db.prepare('SELECT admin, agents, email FROM invites WHERE code_hash = ? AND expires > ? AND email IS ?')
-      .get(codeHash, lastActive, email);
+    const grant = db.prepare(`SELECT admin, agents, email, issuer, issuer_person, issuer_email FROM invites
+      WHERE code_hash = ? AND expires > ? AND email IS ?`).get(codeHash, lastActive, email);
     if (!grant) return;
-    if (grant.admin !== 1) {
+    if (grant.issuer) {
+      const issuer = { id: grant.issuer as string, person: grant.issuer_person as string, email: (grant.issuer_email as string | null) ?? undefined };
+      if (grant.admin !== 1 || !canInviteOwn(db, issuer, email)) return;
+    } else if (grant.admin !== 1) {
       const agents: string[] = JSON.parse(grant.agents as string);
       const error = !agents.length ? 'No agent access remains on this invite' : memberGrantError(agents);
       if (error) return error;
     }
     db.prepare('DELETE FROM invites WHERE code_hash = ?').run(codeHash);
     const id = randomUUID();
-    const person = randomUUID();
+    const person = grant.issuer ? grant.issuer_person as string : randomUUID();
     const token = randomBytes(32).toString('base64url');
-    db.prepare('INSERT INTO people (person, name) VALUES (?, ?)').run(person, name);
+    if (!grant.issuer) db.prepare('INSERT INTO people (person, name) VALUES (?, ?)').run(person, name);
     db.prepare('INSERT INTO devices (id, person, name, admin, agents, last_active, token_hash, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, person, name, grant.admin, grant.agents, lastActive, hash(token), email);
     return { device: toDevice({ ...grant, id, person, name, last_active: lastActive }), token };
@@ -312,16 +335,16 @@ async function peopleRequest(req: IncomingMessage, res: ServerResponse, device: 
   if (body.action === 'unlink') {
     const { id } = body;
     if (typeof id !== 'string' || id === current.id) return fail(res, 400, 'Select another linked device');
-    const unlinked = transaction(db, () => {
+    const error = transaction(db, () => {
+      const row = db.prepare('SELECT name, email FROM devices WHERE id = ? AND person = ?').get(id, current.person);
+      if (!row) return { status: 404, message: 'Linked device not found' };
+      if (current.email && row.email === null) return { status: 403, message: 'Cannot unlink a private device from public access' };
       const person = randomUUID();
-      const row = db.prepare('UPDATE devices SET person = ? WHERE id = ? AND person = ? RETURNING name')
-        .get(person, id, current.person);
-      if (!row) return false;
+      db.prepare('UPDATE devices SET person = ? WHERE id = ?').run(person, id);
       db.prepare('INSERT INTO people (person, name) VALUES (?, ?)').run(person, row.name);
       db.prepare('DELETE FROM person_links WHERE person = ?').run(current.person);
-      return true;
     });
-    if (!unlinked) return fail(res, 404, 'Linked device not found');
+    if (error) return fail(res, error.status, error.message);
     recheckBroker();
     return json(res, 200, people(current));
   }
@@ -401,7 +424,7 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
 
 export async function api(
   req: IncomingMessage, res: ServerResponse, device: Device | undefined, revoke: (id: string, grants?: string[]) => void, sync: () => void,
-  rename: (id: string, name: string) => void, resources: () => object,
+  resources: () => object,
   machine: (id: string, command?: Record<string, unknown>) => object | undefined,
   requestRunner: {
     (agent: string, payload: FeedbackRequest, session: FeedbackSession): Promise<FeedbackResult>;
@@ -569,7 +592,6 @@ export async function api(
     const row = store().prepare(`UPDATE devices SET name = ? WHERE id = ?
       RETURNING id, person, name, admin, agents, last_active, email`).get(name, id);
     if (!row) return fail(res, 404, 'Device not found');
-    rename(id, name);
     return json(res, 200, toDevice(row));
   }
   if (feedback) {
@@ -632,7 +654,7 @@ export async function api(
     if (typeof code !== 'string' || !/^[\w-]{24}$/.test(code) || !name) {
       return fail(res, 400, 'Invalid code or device name');
     }
-    const paired = pair(code, name, identity?.email ?? null);
+    const paired = pair(code, name, identity);
     if (!paired) return fail(res, 403, 'Invalid or expired code');
     if (typeof paired === 'string') return fail(res, 403, paired);
     const secure = req.headers.origin?.startsWith('https://') ? '; Secure' : '';
@@ -759,9 +781,10 @@ export async function api(
     return;
   }
   if (path === '/api/invite') {
-    const { admin, agents } = body;
-    if (typeof admin !== 'boolean' || !Array.isArray(agents) || (!admin && !agents.length)
-      || agents.some(id => typeof id !== 'string' || !slug.test(id))) {
+    const own = body.own === true;
+    const { admin, agents = own ? [] : undefined } = body;
+    if ((body.own !== undefined && typeof body.own !== 'boolean') || typeof admin !== 'boolean' || !Array.isArray(agents)
+      || (own ? !admin || agents.length : !admin && !agents.length) || agents.some(id => typeof id !== 'string' || !slug.test(id))) {
       return fail(res, 400, 'Invalid admin flag or agent list');
     }
     if (!admin) {
@@ -769,22 +792,27 @@ export async function api(
       if (error) return fail(res, 400, error);
     }
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : null;
-    if (body.email !== undefined || identity) {
-      if (!publicOrigin || !email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return fail(res, 400, 'Enter a valid Cloudflare email');
-      }
+    if ((body.email !== undefined || identity) && (!publicOrigin || !email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+      return fail(res, 400, 'Enter a valid Cloudflare email');
+    }
+    const ownIssuerValid = () => identify(req)?.id === device.id && canInviteOwn(db, device, email);
+    if (email) {
+      if (own && !ownIssuerValid()) return fail(res, 403, 'Cannot invite your own device for this sign-in');
       try {
         await allowInvite(email);
       } catch (error) {
         return fail(res, 503, (error as Error).message);
       }
-      if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+      if (!own && !identify(req)?.admin) return fail(res, 403, 'Admin access required');
       if (!admin) {
         const error = memberGrantError(agents);
         if (error) return fail(res, 400, error);
       }
     }
-    const invitation = invite(db, admin, agents, email);
+    const invitation = own
+      ? transaction(db, () => ownIssuerValid() ? invite(db, true, [], email, device) : undefined)
+      : invite(db, admin, agents, email);
+    if (!invitation) return fail(res, 403, 'Cannot invite your own device for this sign-in');
     console.info('Device invite created by', device.id, admin ? 'admin' : 'member', email ? 'public' : 'private');
     return json(res, 200, { ...invitation, origin: email ? publicOrigin : req.headers.origin });
   }
@@ -809,8 +837,14 @@ export async function api(
     return json(res, 200, updated);
   }
   if (id === device.id) return fail(res, 403, 'Cannot revoke this device');
-  if (identity && db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1 AND email IS NULL').get(id)
-      && !db.prepare('SELECT 1 FROM devices WHERE id <> ? AND admin = 1 AND email IS NULL').get(id)) {
+  // Keep a private recovery path for each user who has one.
+  if (identity && db.prepare(`
+    SELECT 1 FROM devices AS target WHERE target.id = ? AND target.admin = 1 AND target.email IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM devices AS other WHERE other.id <> target.id AND other.admin = 1 AND other.email IS NULL
+          AND other.person = target.person
+      )
+  `).get(id)) {
     return fail(res, 403, 'Keep at least one private administrator for recovery');
   }
   if (!db.prepare('DELETE FROM devices WHERE id = ?').run(id).changes) return fail(res, 404, 'Device not found');

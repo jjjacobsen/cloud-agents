@@ -403,8 +403,11 @@
                     <option value="private">Private</option>
                     <option value="public">Public</option>
                   </select></label>
-                  <label id="invite-email-field">Cloudflare email<input id="invite-email" type="email" autocomplete="off" disabled></label>
+                  <label id="invite-email-field">Cloudflare email<input id="invite-email" class="invite-email" type="email" autocomplete="off" disabled></label>
+                  <label hidden>Your email<input id="invite-own-email" class="invite-email" type="email" readonly></label>
                 </div>
+                <label class="choice"><input id="invite-own" type="checkbox" autocomplete="off" aria-describedby="invite-own-access">Invite my own device</label>
+                <p id="invite-own-access" hidden>The new device can use your profile, manage providers, and act as an admin</p>
                 <label class="choice"><input id="invite-admin" type="checkbox">Admin access</label>
                 <fieldset id="invite-agents">
                   <legend>Agents</legend>
@@ -415,7 +418,7 @@
                 <p class="error" id="invite-error" role="alert"></p>
               </form>
               <section id="invite-result" hidden>
-                <label for="invite-url">Pairing URL</label>
+                <label for="invite-url">Pairing URL<span id="invite-own-result" hidden> for your device</span></label>
                 <div class="invite-link">
                   <input id="invite-url" readonly>
                   <button class="secondary" id="copy-invite" type="button" aria-label="Copy pairing URL">Copy</button>
