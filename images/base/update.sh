@@ -83,6 +83,11 @@ apply_update() {
     mv -T -- "$runner/node_modules" "$installed/node_modules"
   fi
   cp -a -- "$source_dir/apps" "$source_dir/packages" "$source_dir/images" "$app/"
+  # Copying over the installation leaves retired runner modules behind.
+  local file
+  for file in "$installed/"*.ts; do
+    if [[ ! -e $runner/${file##*/} ]]; then rm -f -- "$file"; fi
+  done
   ln -sfnT "$installed/node_modules/$tool" /usr/local/bin/cloud-agent-tools
   test -x /usr/local/bin/cloud-agent-tools
   install -m 644 "$source_dir/images/base/$service" "$unit"
