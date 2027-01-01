@@ -54,7 +54,9 @@ export const localProviderId = 'local-openai';
 export type LocalProviderRequest =
   | { method: 'local-save'; baseUrl: string; modelId?: string; key?: string | null; contextWindow?: number }
   | { method: 'local-remove' };
-export type AuthorizationRequest = ProviderRequest | LocalProviderRequest | { method: 'refresh' };
+export const legacyBrokerProviders: readonly string[] = ['openrouter', 'vercel-ai-gateway', 'openai-codex', 'opencode-go', 'typesafe'];
+export type CredentialDisconnectRequest = { method: 'disconnect'; provider: string; confirmed: true };
+export type AuthorizationRequest = ProviderRequest | LocalProviderRequest | CredentialDisconnectRequest | { method: 'refresh' };
 export type ProviderPrompt =
   | { type: 'text' | 'secret' | 'manual_code'; message: string; placeholder?: string }
   | { type: 'select'; message: string; options: readonly { id: string; label: string; description?: string }[] };

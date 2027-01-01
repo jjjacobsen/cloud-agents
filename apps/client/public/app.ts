@@ -1,7 +1,9 @@
 import { changedModelChoices, enhanceSelect, modelFields, refreshSelect, saveModelChoices } from './controls.ts';
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { openChatTerminal, syncChatTerminals } from './terminal.ts';
-import { setupUsage } from './usage.ts';
+import { clearUsage, setupUsage } from './usage.ts';
+import { clearProviders, setupProviders } from './providers.ts';
+import { clearPeople, setupPeople } from './people.ts';
 import { setupResources } from './resources.ts';
 import { appendFeedback, openFeedback } from './feedback.ts';
 import { openViewer } from './viewer.ts';
@@ -72,7 +74,7 @@ const deviceList = document.querySelector('#device-list')!;
 const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
 const devicesError = document.querySelector('#devices-error')!;
 const deviceRows = new Map<string, ReturnType<typeof createDeviceRow>>();
-const memberSections = new Set(['devices', 'agents', 'instructions', 'automations', 'voice', 'notifications']);
+const memberSections = new Set(['devices', 'agents', 'instructions', 'automations', 'providers', 'usage', 'voice', 'notifications']);
 const instructionsList = document.querySelector('#instructions-list')!;
 const instructionsTemplate = document.querySelector<HTMLTemplateElement>('#instructions-form')!;
 const instructionsStatus = document.querySelector<HTMLElement>('#instructions-status')!;
@@ -1365,12 +1367,15 @@ function syncRoute() {
   if (settingsSection === 'automations') setupAutomations(currentDevice!.admin);
   else if (settingsSection === 'backups') setupBackups();
   else if (settingsSection === 'system') setupSystem();
-  else if (settingsSection === 'usage') setupUsage();
+  else if (settingsSection === 'providers') void setupProviders();
+  else if (settingsSection === 'usage') setupUsage(currentDevice!.admin);
   else if (settingsSection === 'hosts') setupHosts();
   else if (settingsSection === 'notifications') setupNotifications();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
-  else if (settingsSection === 'devices') void loadDevices(currentDevice!);
-  else if (settingsSection === 'instructions') void loadInstructions(currentDevice!);
+  else if (settingsSection === 'devices') {
+    setupPeople();
+    void loadDevices(currentDevice!);
+  } else if (settingsSection === 'instructions') void loadInstructions(currentDevice!);
   else if (settingsSection === 'global') void loadSettings(currentDevice!);
 }
 
@@ -1408,8 +1413,13 @@ function readPairLink() {
   if (!currentDevice) pairCode.value = params.get('pair')!;
 }
 
+settingsPage.addEventListener('peoplechange', clearProviders);
+
 function showPairing(error = '') {
   closeBackups();
+  clearPeople();
+  clearProviders();
+  clearUsage();
   resources.reset();
   voice.cancel();
   voice.showAgent();

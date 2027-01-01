@@ -21,9 +21,13 @@ ssh "${options[@]}" "lima-$vm" '
     unlink "$socket"
   fi'
 host="$HOME/Library/LaunchAgents/local.cloud-agents.host.plist"
+dir="$HOME/.local/share/cloud-agents/host"
 if [[ -f $host ]]; then
   node=$(plutil -extract ProgramArguments.0 raw "$host")
 else
-  node=$(<"$HOME/.local/share/cloud-agents/host/node")
+  node=$(<"$dir/node")
+fi
+if [[ -f $host && -f $dir/broker-relay.key ]]; then
+  options=(--relay-key "$dir/broker-relay.key" "${options[@]}")
 fi
 exec "$node" "$(dirname "$0")/runner-link.ts" "$vm" "$socket" "${options[@]}"

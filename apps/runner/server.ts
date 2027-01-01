@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { homedir, hostname } from 'node:os';
+import { homedir, hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -10,6 +10,8 @@ import { guestBackupSocket, handoffLimit, type ProviderEvent, type RunnerConfig,
 import { pictureError } from '../../packages/protocol/media.ts';
 import { sampleResources } from '../../packages/protocol/resources.ts';
 import { validUsageChallenge } from '../../packages/protocol/usage.ts';
+import { onBrokerChange, startBrokerLink } from './broker-link.ts';
+import { refreshBrokerCatalog } from './broker-models.ts';
 import { providerUsage } from './usage.ts';
 import { environment } from './environment.ts';
 import { readPicture } from './images.ts';
@@ -20,11 +22,15 @@ import { webApp } from './web-apps.ts';
 import { workspace } from './workspace.ts';
 import { loadModelConfig, openSession } from './session.ts';
 import { LocalModelsError } from './local-models.ts';
+import { CredentialDisconnectError } from './models.ts';
 import type { AdminToolResult } from '../../packages/protocol/admin-tools.ts';
 import type { AdminSend } from './admin-tools.ts';
 
 const { values } = parseArgs({ options: { guest: { type: 'boolean' }, agent: { type: 'string' } } });
 const guest = Boolean(values.guest);
+if (guest && (process.platform !== 'linux' || userInfo().username !== 'cloud-runner')) {
+  throw new Error('--guest requires the Linux guest cloud-runner account');
+}
 const id = values.agent ?? (guest ? hostname().replace(/^lima-/, '') : 'atlas');
 if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || id.length > 32) throw new Error(`Invalid agent ID: ${id}`);
 const state = join(homedir(), '.local/state/cloud-agents');
@@ -106,7 +112,7 @@ const initialConfig: RunnerConfig = existsSync(configPath)
 async function start(config: RunnerConfig) {
   const selected = model ?? (config.orchestrator?.provider
     ? { provider: config.orchestrator.provider, modelId: config.orchestrator.modelId } : undefined);
-  const database = join(state, selected ? `${id}-real.sqlite` : `${id}.sqlite`);
+  const database = join(state, guest || selected ? `${id}-real.sqlite` : `${id}.sqlite`);
   const started = await openSession(database, (next, thread) => {
     if (!thread) view = next;
     if (socket) send(socket, { type: 'view', view: next, thread, supportsThreads: true });
@@ -118,12 +124,27 @@ async function start(config: RunnerConfig) {
   model = selected;
   return started;
 }
-if (guest) startGitHub();
-let session = await start(initialConfig);
+let session: Awaited<ReturnType<typeof openSession>>;
+let startingReal: Promise<void> | undefined;
+if (guest) {
+  onBrokerChange(online => {
+    function sync() {
+      if (!session) return;
+      session.syncBroker();
+      if (socket) send(socket, { type: 'catalog', catalog: session.catalog });
+    }
+    if (online) void refreshBrokerCatalog(AbortSignal.timeout(15_000)).then(sync, () => {});
+    else sync();
+  });
+  startBrokerLink(id);
+  startGitHub();
+}
+session = await start(initialConfig);
+if (guest) session.syncBroker();
 let managingWorkspace = false;
 let cloning = false;
-let startingReal: Promise<void> | undefined;
 let localChange: Promise<string | undefined> | undefined;
+let disconnecting = false;
 let submitting = 0;
 let reviewing: { id: string; controller: AbortController } | undefined;
 
@@ -354,6 +375,11 @@ function connect() {
     if (message.type === 'authorize') {
       const { id, request } = message;
       if (logins.has(id)) return;
+      const disconnect = request.method === 'disconnect';
+      if (disconnect && (!guest || logins.size || startingReal || localChange || submitting || reviewing || managingWorkspace || interactive ||
+          view.queue.length || view.compacting || (view.status !== 'idle' && view.status !== 'finished'))) {
+        return send(connection, { type: 'authorization', id, event: { status: 'error', error: 'Wait for the VM to be idle before disconnecting' } });
+      }
       const controller = new AbortController();
       const replies = new Map<string, (answer: string) => void>();
       logins.set(id, { controller, replies });
@@ -362,7 +388,9 @@ function connect() {
       const local = request.method === 'local-save' || request.method === 'local-remove';
       let changes: Promise<string | undefined> | undefined;
       try {
-        if (local && (startingReal || localChange || submitting || reviewing)) throw new LocalModelsError('The agent is busy. Try again shortly');
+        if (disconnecting || local && (startingReal || localChange || submitting || reviewing)) {
+          throw new LocalModelsError('The agent is busy. Try again shortly');
+        }
         const operation = session.authorize(request, {
           signal,
           notify,
@@ -384,17 +412,21 @@ function connect() {
             }
           },
         });
-        if (local) localChange = changes = operation;
+        if (local || disconnect) localChange = changes = operation;
+        if (disconnect) disconnecting = true;
         const detail = await operation;
         send(connection, { type: 'catalog', catalog: session.catalog });
         signal.throwIfAborted();
         notify({ status: 'done', catalog: session.catalog, message: detail });
       } catch (error) {
-        notify({ status: 'error', error: local
-          ? error instanceof LocalModelsError ? error.message : 'Could not change the local endpoint'
+        notify({ status: 'error', error: disconnect
+          ? error instanceof CredentialDisconnectError ? error.message : 'Could not delete the saved VM-local credential'
+          : error instanceof LocalModelsError ? error.message : local
+          ? 'Could not change the local endpoint'
           : request.method === 'refresh' ? 'Could not refresh models' : 'Provider sign-in failed. Check your credentials and try again' });
       } finally {
         if (changes) localChange = undefined;
+        if (disconnect) disconnecting = false;
         controller.abort();
         logins.delete(id);
       }
@@ -403,7 +435,7 @@ function connect() {
     if (message.type === 'configure') {
       try {
         const config = message.config;
-        if (!model && config.orchestrator?.provider) {
+        if (!guest && !model && config.orchestrator?.provider) {
           startingReal ??= (async () => {
             await localChange?.catch(() => {});
             const demo = session;
@@ -439,7 +471,7 @@ function connect() {
     if (!text.trim() && !images?.length) return;
     reviewing?.controller.abort();
     if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select available models in agent settings first' });
-    if (localChange) return send(connection, { type: 'error', id, message: 'Wait for the local endpoint change to finish' });
+    if (localChange) return send(connection, { type: 'error', id, message: 'Wait for the VM-local connection change to finish' });
     if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the workspace change to finish' });
     if (handoff !== undefined && (!handoff || typeof handoff.name !== 'string' || !handoff.name.trim()
         || !Number.isInteger(handoff.step) || handoff.step < 0 || handoff.step > 2 * handoffLimit)) {

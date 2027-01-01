@@ -34,18 +34,25 @@ trap cleanup EXIT
 source=$stage/source
 mkdir -- "$source"
 tar --no-same-owner --no-same-permissions -xf - -C "$source"
+[[ -f $source/apps/runner/broker.ts && -f $source/ops/relay-key.ts ]] ||
+  { echo 'The deployment archive is missing the broker entry point or relay key tool' >&2; exit 1; }
 MISE_TRUSTED_CONFIG_PATHS="$source" timeout 300 mise -C "$source" install node </dev/null
 changed=yes
-if [[ -d $target/apps/client/node_modules && -f $target/packages/protocol/REVISION && $(<"$target/packages/protocol/REVISION") == "$revision" ]]; then
+if [[ -d $target/apps/client/node_modules && -d $target/apps/runner/node_modules && -f $target/apps/runner/broker.ts &&
+      -f $target/ops/relay-key.ts && -f $target/packages/protocol/REVISION && $(<"$target/packages/protocol/REVISION") == "$revision" ]]; then
   source=$target
   changed=no
 else
   printf '%s\n' "$revision" > "$source/packages/protocol/REVISION"
-  if [[ -d $installed/apps/client/node_modules ]] && cmp -s -- "$installed/apps/client/package-lock.json" "$source/apps/client/package-lock.json"; then
-    cp -a --reflink=auto -- "$installed/apps/client/node_modules" "$source/apps/client/"
-  else
-    MISE_TRUSTED_CONFIG_PATHS="$source" timeout 300 mise -C "$source" exec -- npm ci --prefix apps/client --no-audit --no-fund </dev/null
-  fi
+  for app in apps/client apps/runner; do
+    if [[ -d $installed/$app/node_modules ]] && cmp -s -- "$installed/$app/package-lock.json" "$source/$app/package-lock.json"; then
+      cp -a --reflink=auto -- "$installed/$app/node_modules" "$source/$app/"
+    else
+      flags=()
+      if [[ $app == apps/runner ]]; then flags+=(--ignore-scripts); fi
+      MISE_TRUSTED_CONFIG_PATHS="$source" timeout 300 mise -C "$source" exec -- npm ci --prefix "$app" --no-audit --no-fund "${flags[@]}" </dev/null
+    fi
+  done
 fi
 node=$(MISE_TRUSTED_CONFIG_PATHS="$source" mise -C "$source" exec -- node -p 'process.execPath')
 if [[ $source != "$target" ]]; then
@@ -59,20 +66,30 @@ if [[ ! -L $current || $target != "$installed" ]]; then
 fi
 bash "$target/ops/enable-web.sh" "$node" "$changed"
 
-if ! timeout 35 "$node" --input-type=module -e '
-  import { setTimeout as delay } from "node:timers/promises";
-  const revision = process.argv[1];
-  while (true) {
-    try {
-      const response = await fetch("http://127.0.0.1:4312/health", {
-        redirect: "error", signal: AbortSignal.timeout(1000),
-      });
-      if (response.ok && (await response.json()).revision === revision) break;
-    } catch {} // The service might still be starting.
-    await delay(1000);
-  }
-' -- "$revision"; then
-  echo "Web health did not report revision $revision" >&2
-  exit 1
-fi
+check_health() {
+  local service=$1 socket=${2:-}
+  if ! timeout 35 "$node" --input-type=module -e '
+    import { get } from "node:http";
+    import { json } from "node:stream/consumers";
+    import { setTimeout as delay } from "node:timers/promises";
+    const [revision, socket] = process.argv.slice(1);
+    const address = socket ? { socketPath: socket } : { hostname: "127.0.0.1", port: 4312 };
+    while (true) {
+      try {
+        const healthy = await new Promise((resolve, reject) => {
+          get({ ...address, path: "/health", signal: AbortSignal.timeout(1000) }, response => {
+            resolve(json(response).then(body => response.statusCode === 200 && body.revision === revision));
+          }).once("error", reject);
+        });
+        if (healthy) break;
+      } catch {} // The service might still be starting.
+      await delay(1000);
+    }
+  ' -- "$revision" "$socket"; then
+    echo "$service health did not report revision $revision" >&2
+    exit 1
+  fi
+}
+check_health Web
+check_health Broker "$HOME/.local/state/cloud-agents-client/broker.sock"
 rm -rf -- "$stage/previous"

@@ -18,6 +18,8 @@
     <link rel="stylesheet" href="/github.css">
     <link rel="stylesheet" href="/system.css">
     <link rel="stylesheet" href="/usage.css">
+    <link rel="stylesheet" href="/providers.css">
+    <link rel="stylesheet" href="/people.css">
     <link rel="stylesheet" href="/resources.css">
     <link rel="stylesheet" href="/environment.css">
     <link rel="stylesheet" href="/skills.css">
@@ -278,6 +280,7 @@
           <a href="/settings/agents">Agents</a>
           <a href="/settings/instructions" hidden>Agent instructions</a>
           <a href="/settings/automations">Automations</a>
+          <a href="/settings/providers">Providers</a>
           <a href="/settings/usage">Usage</a>
           <a href="/settings/resources">Resources</a>
           <a href="/settings/hosts">Hosts</a>
@@ -300,7 +303,20 @@
       </aside>
       <div class="settings-content" id="settings-content">
         <p class="save-status" id="settings-status" role="status" hidden></p>
-        <section data-section="usage" id="usage" hidden></section>
+        <section data-section="providers" id="providers" hidden></section>
+        <section data-section="usage" id="usage-panel" aria-labelledby="usage-title" hidden>
+          <header class="usage-header">
+            <h2 id="usage-title">Usage</h2>
+            <p class="save-status usage-progress" role="status"></p>
+            <button id="refresh-usage" type="button" class="secondary">Refresh</button>
+          </header>
+          <section id="provider-usage"></section>
+          <section id="usage" aria-labelledby="vm-usage-title" hidden>
+            <h3 id="vm-usage-title">VM-local and installation usage</h3>
+            <p class="save-status usage-status" role="status"></p>
+            <div class="settings-list usage-results"></div>
+          </section>
+        </section>
         <section data-section="resources" id="resources" aria-labelledby="resources-title" hidden>
           <header class="resources-heading">
             <h2 id="resources-title">Resources</h2>
@@ -379,6 +395,7 @@
           <h2 id="devices-title">Devices</h2>
           <p class="error" id="devices-error" role="alert"></p>
           <ul id="device-list"></ul>
+          <section id="people"></section>
           <template id="device-row">
             <li>
               <div class="device-summary"><strong class="device-name"></strong><p class="device-email" hidden></p><p class="device-access"></p><p class="device-active"></p></div>
@@ -485,7 +502,10 @@
                 </div>
               </form>
               <form class="settings-card" data-agent-tab="models" data-scope="models" method="post" hidden>
-                <p class="provider-auth-note">Everyone with access to this agent shares the VM’s provider credentials. Use only accounts and keys you can share</p>
+                <div class="model-connections-note">
+                  <p>VM-local connections use credentials stored on this VM. Anyone with access to the agent can use them. Shared connections use credentials stored on the web host</p>
+                  <p>To add a shared connection, open <a href="/settings/providers">Settings → Providers</a> and grant this agent access. Then return here and refresh models</p>
+                </div>
                 <div class="model-settings"></div>
                 <p class="model-catalog-status" role="status">Connect the runner to load models</p>
                 <div class="save-actions" hidden><button type="submit">Save</button><p class="save-status" role="status"></p></div>

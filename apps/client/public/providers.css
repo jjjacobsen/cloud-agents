@@ -1,0 +1,95 @@
+#providers > .broker-note { margin-bottom: 8px; }
+#providers > .broker-card { margin-top: 12px; }
+#providers .broker-card { padding-block: 6px; }
+#providers .broker-disclosure > summary,
+#provider-usage .broker-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  list-style: none;
+  overflow-wrap: anywhere;
+  font-weight: 650;
+  cursor: pointer;
+}
+:is(#providers, #provider-usage) .broker-disclosure > summary::-webkit-details-marker { display: none; }
+:is(#providers, #provider-usage) .broker-disclosure > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+:is(#providers, #provider-usage) .broker-disclosure[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+:is(#providers, #provider-usage) .broker-disclosure > summary:is(:hover, :focus-visible) { background: var(--hover); }
+:is(#providers, #provider-usage) .broker-disclosure > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+#providers .broker-card > summary { flex-wrap: wrap; }
+#providers .broker-card > summary .broker-note { margin-inline-start: 2px; }
+#providers .broker-card > .broker-disclosure { border-top: 1px solid var(--line); }
+#providers :is(.broker-auth, .broker-editor, .broker-prompt) { display: grid; gap: 8px; padding-top: 8px; }
+#providers .broker-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 8px 12px;
+}
+#providers :is(label, .select-field) { font-size: 13px; }
+#providers .broker-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+#providers .broker-actions button[aria-disabled="true"] { opacity: .55; cursor: default; }
+#providers .broker-delete:not(:disabled) { color: var(--error); }
+#providers .broker-grants { min-width: 0; margin: 0; padding: 8px 0 0; border: 0; }
+#providers .broker-grants legend { padding: 0; font-size: 14px; font-weight: 650; }
+#providers .broker-grant { border-top: 1px solid var(--line); padding: 4px 0; }
+#providers .broker-grant > .broker-fields { margin: 4px 0 4px 22px; }
+#providers .broker-check { display: flex; align-items: center; gap: 8px; min-height: 24px; overflow-wrap: anywhere; }
+#providers .broker-check input {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  appearance: auto;
+}
+#providers .broker-link { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+#providers .broker-link code { user-select: all; }
+#providers .broker-link p { flex-basis: 100%; }
+#providers .broker-auth-events:not(:has(> :not([hidden]))) { display: none; }
+:is(#providers, #provider-usage) .broker-note { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+:is(#providers, #provider-usage) .broker-status {
+  display: block;
+  block-size: 2.75em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#provider-usage { margin-bottom: 16px; }
+#provider-usage > h3 { font-size: 16px; }
+#provider-usage .broker-usage-card { display: grid; gap: 4px; padding-block: 10px; }
+#provider-usage ul { margin: 0; padding: 0; list-style: none; }
+#provider-usage ul:empty, #provider-usage .broker-warning:empty { display: none; }
+#provider-usage .broker-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 8px 14px;
+  padding-block: 4px;
+}
+#provider-usage .broker-metric { display: grid; align-content: start; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+#provider-usage .broker-amount { font-size: 17px; font-variant-numeric: tabular-nums; }
+#provider-usage .broker-usage-agents { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+#provider-usage :is(.broker-usage-agents, .broker-usage-rows) > li { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; overflow-wrap: anywhere; }
+#provider-usage .broker-usage-rows > li { padding-block: 3px; border-top: 1px solid var(--line); font-size: 13px; }
+#provider-usage .broker-agent {
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: var(--subtle);
+  font-size: 13px;
+  font-weight: 600;
+}
+#provider-usage .broker-warning { color: var(--warning); font-size: 13px; overflow-wrap: anywhere; }

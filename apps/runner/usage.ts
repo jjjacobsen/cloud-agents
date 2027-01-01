@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
+import type { Credential } from '@earendil-works/pi-ai';
 import type { CreditProvider, ProviderUsage, UsageProvider, UsageResult, UsageWindow } from '../../packages/protocol/usage.ts';
 import { AgentCredentials } from './providers.ts';
 
@@ -21,16 +22,12 @@ const future = (value: number, now: number) => Number.isSafeInteger(value) && va
 
 class Denied extends Error {}
 
-async function fetchUsage(provider: UsageProvider, token: string, accountId?: string) {
-  const response = await fetch(endpoints[provider], {
+async function fetchUsage(url: string, token: string, headers?: Record<string, string>, timeout = 10_000) {
+  const response = await fetch(url, {
     method: 'GET',
     redirect: 'error',
-    signal: AbortSignal.timeout(10_000),
-    headers: {
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
-      ...(accountId && { 'ChatGPT-Account-Id': accountId }),
-    },
+    signal: AbortSignal.timeout(timeout),
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...headers },
   });
   if (!response.ok) {
     await response.body?.cancel();
@@ -64,8 +61,8 @@ function codexWindows(value: unknown, now: number, feature?: UsageWindow['featur
   });
 }
 
-async function codexUsage(token: string, now: number, accountId?: string): Promise<ProviderUsage> {
-  const payload = await fetchUsage('openai-codex', token, accountId);
+async function codexUsage(token: string, now: number, accountId?: string, includeAccountKey?: boolean): Promise<ProviderUsage> {
+  const payload = await fetchUsage(endpoints['openai-codex'], token, accountId ? { 'ChatGPT-Account-Id': accountId } : undefined);
   const windows = codexWindows(payload?.rate_limit, now);
   if (Array.isArray(payload?.additional_rate_limits)) {
     for (const item of payload.additional_rate_limits) {
@@ -80,15 +77,15 @@ async function codexUsage(token: string, now: number, accountId?: string): Promi
 
   // Business allowances are per member, not per workspace. Require both IDs from the usage response.
   const userId = payload?.user_id;
-  const accountKey = accountId && accountId === payload?.account_id && typeof userId === 'string'
+  const accountKey = includeAccountKey && accountId && accountId === payload?.account_id && typeof userId === 'string'
     && (/^user-[a-z0-9]{16,64}$/i.test(userId) || uuid.test(userId))
     ? createHash('sha256').update(`cloud-agents:usage:openai-codex:v1\0${accountId.toLowerCase()}\0${userId}`).digest('hex')
     : undefined;
-  return { provider: 'openai-codex', status: 'ok', windows, accountKey, resetCredits, spendBlocked };
+  return { provider: 'openai-codex', status: 'ok', windows, ...(accountKey && { accountKey }), resetCredits, spendBlocked };
 }
 
 async function openCodeUsage(token: string, now: number): Promise<ProviderUsage> {
-  const usage = object((await fetchUsage('opencode-go', token))?.usage);
+  const usage = object((await fetchUsage(endpoints['opencode-go'], token))?.usage);
   const windows = (['rolling', 'weekly', 'monthly'] as const).flatMap(window => {
     const entry = object(usage?.[window]);
     const usedPercent = finite(entry?.percent);
@@ -102,7 +99,7 @@ async function openCodeUsage(token: string, now: number): Promise<ProviderUsage>
 }
 
 async function creditUsage(provider: CreditProvider, token: string): Promise<ProviderUsage> {
-  const payload = await fetchUsage(provider, token);
+  const payload = await fetchUsage(endpoints[provider], token);
   let balanceUsd;
   if (provider === 'openrouter') {
     const data = object(payload?.data);
@@ -117,10 +114,9 @@ async function creditUsage(provider: CreditProvider, token: string): Promise<Pro
   return balanceUsd === undefined ? { provider, status: 'unavailable' } : { provider, status: 'ok', balanceUsd };
 }
 
-async function query(provider: UsageProvider, now: number, challenge: Buffer): Promise<ProviderUsage> {
+export async function credentialUsage(provider: UsageProvider, auth?: Credential, now = Date.now(), challenge?: Buffer): Promise<ProviderUsage> {
   let keyGroup: string | undefined;
   try {
-    const auth = await credentials.read(provider);
     if (provider === 'openai-codex') {
       if (auth?.type !== 'oauth') return { provider, status: 'not_configured' };
       if (typeof auth.access !== 'string' || !bearer.test(auth.access) || finite(auth.expires) === undefined) return { provider, status: 'unavailable' };
@@ -130,16 +126,35 @@ async function query(provider: UsageProvider, now: number, challenge: Buffer): P
         return { provider, status: 'expired' };
       }
       const accountId = typeof auth.accountId === 'string' && uuid.test(auth.accountId) ? auth.accountId : undefined;
-      return await codexUsage(auth.access, now, accountId);
+      return await codexUsage(auth.access, now, accountId, Boolean(challenge));
     }
     const key = auth?.type === 'api_key' ? auth.key : provider === 'openrouter' && auth?.type === 'oauth' ? auth.access : undefined;
     if (!key) return { provider, status: 'not_configured' };
     if (typeof key !== 'string' || !bearer.test(key)) return { provider, status: 'unavailable' };
-    keyGroup = createHmac('sha256', key).update(`cloud-agents:usage:${provider}:v1\0`).update(challenge).digest('hex');
+    if (challenge) keyGroup = createHmac('sha256', key).update(`cloud-agents:usage:${provider}:v1\0`).update(challenge).digest('hex');
     const result = await (provider === 'opencode-go' ? openCodeUsage(key, now) : creditUsage(provider, key));
-    return { ...result, keyGroup };
+    return keyGroup ? { ...result, keyGroup } : result;
   } catch (error) {
-    return { provider, status: error instanceof Denied ? 'denied' : 'unavailable', keyGroup };
+    return { provider, status: error instanceof Denied ? 'denied' : 'unavailable', ...(keyGroup && { keyGroup }) };
+  }
+}
+
+export async function exaBillingBalance(billingKey?: string): Promise<number | null | undefined> {
+  if (!billingKey) return undefined;
+  if (!bearer.test(billingKey)) return null;
+  try {
+    const payload = await fetchUsage('https://api.exa.ai/admin/billing/balance', billingKey, { 'Exa-Beta': 'admin-api-2026-12-09' }, 5000);
+    return finite(payload?.balanceDollars) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function query(provider: UsageProvider, now: number, challenge: Buffer): Promise<ProviderUsage> {
+  try {
+    return await credentialUsage(provider, await credentials.read(provider), now, challenge);
+  } catch {
+    return { provider, status: 'unavailable' };
   }
 }
 

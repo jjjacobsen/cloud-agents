@@ -14,10 +14,11 @@ import { maintenanceActive } from './system.ts';
 
 const exec = promisify(execFile);
 const state = join(homedir(), '.local/state/cloud-agents-client');
-const databases = ['settings.sqlite', 'auth.sqlite', 'automations.sqlite', 'handoffs.sqlite', 'notifications.sqlite'];
+const databases = ['settings.sqlite', 'auth.sqlite', 'automations.sqlite', 'handoffs.sqlite', 'notifications.sqlite', 'broker.sqlite'];
+const units = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd/user');
 const config = [
   [join(homedir(), '.config/cloud-agents/deploy.json'), 'deploy.json'],
-  [join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd/user/cloud-agents-client.service'), 'cloud-agents-client.service'],
+  ...['cloud-agents-client.service', 'cloud-agents-broker.service'].map(name => [join(units, name), name]),
 ];
 let queued = false;
 let manualLast: number | undefined;

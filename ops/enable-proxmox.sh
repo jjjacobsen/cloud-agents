@@ -45,7 +45,7 @@ stage=$(mktemp -d "$dir/.stage.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/source"
 
-paths=(ops/{enable-proxmox.sh,proxmox.ts,runner-link.ts} apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base)
+paths=(ops/{enable-proxmox.sh,proxmox.ts,runner-link.ts,relay-key.ts} apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base)
 if $refresh; then
   [[ $("$node" -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).host' "$dir/config.json") == "$host" ]]
   [[ -s packages/protocol/REVISION ]]
@@ -70,8 +70,13 @@ fi
 chmod -R a+rX "$stage/source"
 ln -s "$node" "$stage/source/node"
 "$node" "$stage/source/ops/proxmox.ts" --check "$config"
-if $refresh && [[ -d $dir/current && $node -ef $dir/current/node ]] &&
+key=$dir/broker-relay.key
+key_exists=false
+if [[ -f $key ]]; then key_exists=true; fi
+relay=$("$node" "$stage/source/ops/relay-key.ts" provision "$host" "$key")
+if $refresh && $key_exists && [[ -d $dir/current && $node -ef $dir/current/node ]] &&
     diff -qr -- "$stage/source" "$dir/current" >/dev/null && systemctl is-active --quiet "$unit"; then
+  printf '%s\n' "$relay"
   exit 0
 fi
 
@@ -101,3 +106,4 @@ if [[ -d $dir/current ]]; then mv -T "$dir/current" "$stage/previous"; fi
 mv -T "$stage/source" "$dir/current"
 systemctl restart "$unit"
 systemctl is-active "$unit"
+printf '%s\n' "$relay"

@@ -1,4 +1,4 @@
-import { localProviderId, type AuthorizationRequest, type LocalProviderRequest, type ModelCatalog, type ModelChoice, type ProviderEvent, type Settings } from '../../../packages/protocol/index.ts';
+import { legacyBrokerProviders, localProviderId, type AuthorizationRequest, type LocalProviderRequest, type ModelCatalog, type ModelChoice, type ProviderEvent, type Settings } from '../../../packages/protocol/index.ts';
 
 const refreshers = new WeakMap<HTMLSelectElement, () => void>();
 let nextId = 0;
@@ -269,6 +269,7 @@ function placeholder(label: string) {
 }
 
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
+const isBrokerProvider = (id: string) => /^broker-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 
 export function modelFields(form: HTMLFormElement, agent: Settings['agents'][number], onCatalogChange: (form: HTMLFormElement) => void) {
   let catalog = agent.catalog;
@@ -282,6 +283,12 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   notice.className = 'model-selection-status';
   notice.setAttribute('role', 'status');
   container.replaceChildren(sections, notice);
+
+  function providerName(id: string) {
+    const name = catalog!.providers.find(provider => provider.id === id)?.name;
+    if (isBrokerProvider(id)) return `Shared: ${name ?? 'Unavailable connection'}`;
+    return `VM-local: ${name ?? (id === localProviderId ? 'Local OpenAI-compatible' : id)}`;
+  }
 
   function showNotice(message: string) {
     if (notice.textContent !== message) notice.textContent = message;
@@ -324,8 +331,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
       const provider = selected?.provider ?? '';
       const available = new Set(availableModels.map(model => model.provider));
       if (provider) available.add(provider);
-      const names = new Map(catalog!.providers.map(item => [item.id, item.name]));
-      setOptions(fields.provider, [new Option('None', ''), ...[...available].map(id => new Option(names.get(id) ?? id, id))], provider);
+      setOptions(fields.provider, [new Option('None', ''), ...[...available].map(id => new Option(providerName(id), id))], provider);
 
       const modelId = selected?.modelId ?? '';
       const options = availableModels.filter(model => model.provider === provider).map(model => new Option(model.modelId, model.modelId));
@@ -358,9 +364,7 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
       showNotice(providers.some(provider => provider.connected) ? 'No chat models available' : 'Connect a provider to choose a model');
       return;
     }
-    const names = new Map(providers.map(provider => [provider.id, provider.name]));
     const available = [...new Set(models.map(model => model.provider))];
-    const providerName = (id: string) => names.get(id) ?? (id === localProviderId ? 'Local OpenAI-compatible' : id);
     const providerOptions = (selected: string) => [...new Set([...available, ...(selected ? [selected] : [])])]
       .map(id => new Option(providerName(id), id));
     const forProvider = (id: string) => models.filter(model => model.provider === id);
@@ -433,7 +437,9 @@ export function modelFields(form: HTMLFormElement, agent: Settings['agents'][num
   renderClassifier();
   renderModels();
   savedModels.set(form, { ...modelChoices(form), image: agent.image ?? null, classifier: agent.classifier ?? null });
-  form.append(providerLogin(agent.id, catalog, next => {
+  // The agent editor removes the general panel for members.
+  const admin = Boolean(form.closest('.agent-settings-editor')?.querySelector('[data-agent-tab="general"]'));
+  form.append(providerLogin(agent.id, catalog, admin, next => {
     const saved = savedModels.get(form)!;
     const textChanged = textChoicesChanged(modelChoices(form), saved);
     const provider = orchestrator.provider.value;
@@ -507,13 +513,13 @@ export function saveModelChoices(form: HTMLFormElement, choices: ModelChoices) {
   if (saved) Object.assign(saved, choices);
 }
 
-function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catalog: ModelCatalog) => void) {
+function providerLogin(agentId: string, catalog: ModelCatalog, admin: boolean, onCatalog: (catalog: ModelCatalog) => void) {
   const section = document.createElement('section');
   section.className = 'provider-login';
   const header = document.createElement('div');
   header.className = 'provider-login-header';
   const heading = document.createElement('h3');
-  heading.textContent = 'Provider connections';
+  heading.textContent = 'VM-local provider connections';
   const refreshButton = button('Refresh models', () => {
     if (refreshButton.ariaDisabled !== 'true') connect({ method: 'refresh' });
   });
@@ -560,10 +566,18 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     password.focus();
   });
   const oauthButton = button('OAuth', () => authorize('oauth'));
+  const disconnectButton = button('Disconnect VM-local credential', () => {
+    if (disconnectButton.hidden || disconnectButton.ariaDisabled === 'true') return;
+    const provider = catalog.providers.find(item => item.id === select.value)!;
+    if (window.confirm(`Disconnect ${provider.name}? This deletes the saved key or sign-in from this VM for all users. It does not revoke the credential at the provider`)) {
+      connect({ method: 'disconnect', provider: provider.id, confirmed: true });
+    }
+  });
   const cancel = button('Cancel', () => finish(''));
   const actions = document.createElement('div');
   actions.className = 'provider-login-actions';
   actions.append(oauthButton, apiButton, cancel);
+  if (admin) actions.append(disconnectButton);
   fields.append(actions);
   const status = document.createElement('p');
   status.className = 'provider-status';
@@ -639,6 +653,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   let socket: WebSocket | undefined;
   let refreshing = false;
   let changingLocal = false;
+  let disconnecting = false;
   const prompts = new Map<string, HTMLDivElement>();
 
   function setStatus(message: string, error = false) {
@@ -650,14 +665,16 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   function updateActions() {
     const provider = catalog.providers.find(item => item.id === select.value);
     select.disabled = Boolean(socket);
-    const signingIn = (Boolean(socket) && !refreshing && !changingLocal) || !keyField.hidden;
+    const signingIn = (Boolean(socket) && !refreshing && !changingLocal && !disconnecting) || !keyField.hidden;
     oauthButton.hidden = signingIn || provider?.oauth === false;
     apiButton.hidden = signingIn || provider?.apiKey === false;
     oauthButton.textContent = provider?.connected ? 'Sign in again (OAuth)' : 'OAuth';
     apiButton.textContent = provider?.connected ? 'Replace API key' : 'API key';
-    oauthButton.disabled = apiButton.disabled = !provider || refreshing;
+    oauthButton.disabled = apiButton.disabled = !provider || refreshing || disconnecting;
+    disconnectButton.hidden = !admin || signingIn || !provider || !legacyBrokerProviders.includes(provider.id);
+    disconnectButton.ariaDisabled = String(Boolean(socket) || !provider?.connected);
     cancel.hidden = !signingIn;
-    refreshButton.ariaDisabled = String(Boolean(socket) || signingIn || !catalog.providers.some(item => item.connected && item.id !== localProviderId));
+    refreshButton.ariaDisabled = String(Boolean(socket) || signingIn);
     modelId.readOnly = baseUrl.readOnly = localKey.readOnly = fallback.readOnly = changingLocal;
     saveLocal.ariaDisabled = String(Boolean(socket));
     removeLocal.ariaDisabled = String(Boolean(socket) || !catalog.local);
@@ -666,9 +683,10 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   }
 
   function updateProviders() {
-    const names = catalog.providers.filter(provider => provider.connected).map(provider => provider.name);
-    connected.textContent = names.length ? 'Connected: ' + names.join(', ') : 'No providers connected';
-    const options = catalog.providers.filter(provider => provider.apiKey || provider.oauth).map(provider =>
+    const localProviders = catalog.providers.filter(provider => !isBrokerProvider(provider.id));
+    const names = localProviders.filter(provider => provider.connected).map(provider => provider.name);
+    connected.textContent = names.length ? 'Connected: ' + names.join(', ') : 'No VM-local providers connected';
+    const options = localProviders.filter(provider => provider.apiKey || provider.oauth).map(provider =>
       new Option(provider.connected ? `${provider.name} (connected)` : provider.name, provider.id));
     fields.hidden = !options.length;
     setOptions(select, [placeholder('Choose a provider'), ...options], select.value);
@@ -790,7 +808,7 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     link.removeAttribute('href');
     for (const promptId of prompts.keys()) clearPrompt(promptId);
     setStatus(message, error);
-    refreshing = changingLocal = false;
+    refreshing = changingLocal = disconnecting = false;
     updateActions();
   }
 
@@ -811,15 +829,17 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
     const { method } = request;
     const refresh = method === 'refresh';
     const local = method === 'local-save' || method === 'local-remove';
+    const disconnect = method === 'disconnect';
     const url = new URL(`/authorize/${encodeURIComponent(agentId)}`, location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const connection = new WebSocket(url);
     socket = connection;
     refreshing = refresh;
     changingLocal = local;
+    disconnecting = disconnect;
     if (!local) refreshStatus.textContent = '';
     keyField.hidden = true;
-    setStatus(method === 'local-save' ? 'Saving endpoint…' : local ? 'Removing endpoint…' : refresh ? 'Refreshing models…' : 'Connecting…');
+    if (!disconnect) setStatus(method === 'local-save' ? 'Saving endpoint…' : local ? 'Removing endpoint…' : refresh ? 'Refreshing models…' : 'Connecting…');
     updateActions();
     const forgetKey = () => { if ('key' in request) delete request.key; };
     connection.addEventListener('open', () => {
@@ -851,22 +871,22 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
             onCatalog(catalog);
             updateProviders();
             if (local) updateLocalFields();
-          } else if (refresh || local) {
+          } else if (refresh || local || disconnect) {
             finish('No model catalog returned', true);
             break;
           }
-          finish(message.message || (local ? 'Local endpoint updated' : refresh ? 'Models refreshed' : method === 'api_key' ? 'API key saved' : 'Provider connected'));
+          finish(message.message || (disconnect ? 'Saved VM-local credential deleted' : local ? 'Local endpoint updated' : refresh ? 'Models refreshed' : method === 'api_key' ? 'API key saved' : 'Provider connected'));
           break;
         }
         case 'error':
-          finish(message.error || (refresh ? 'Model refresh failed' : 'Provider sign-in failed'), true);
+          finish(message.error || (disconnect ? 'Could not delete the saved VM-local credential' : refresh ? 'Model refresh failed' : 'Provider sign-in failed'), true);
           break;
       }
     });
     connection.addEventListener('close', ({ code }) => {
       forgetKey();
       if (socket === connection) finish(code === 4004 ? 'Agent offline' : code === 4003 ? 'Agent unavailable or admin access required'
-        : local ? 'Local endpoint change connection closed' : refresh ? 'Model refresh connection closed' : 'Provider connection closed', true);
+        : disconnect ? 'Credential disconnection interrupted' : local ? 'Local endpoint change connection closed' : refresh ? 'Model refresh connection closed' : 'Provider connection closed', true);
     });
   }
 

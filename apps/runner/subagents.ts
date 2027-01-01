@@ -3,6 +3,7 @@ import { AssistantEntry, configure, defineExtension, defineTool, LiveDoc, type A
 
 import type { ImageRef } from '../../packages/protocol/media.ts';
 import type { WorkerActivity } from '../../packages/protocol/index.ts';
+import { brokerMessage, isBrokerProvider } from './broker-models.ts';
 
 export const subagentName = 'subagent';
 const maxSummary = 4000;
@@ -155,7 +156,9 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
             ? (await api.commit(tx => tx.entry(AssistantEntry, result.answer), ctx))?.model?.[0]
             : undefined;
           const text = answer?.role === 'assistant' ? contentText(answer.content).trim() : '';
-          const summary = (text.length > maxSummary ? `${text.slice(0, maxSummary - 1)}…` : text)
+          const failure = result.status === 'unanswered' && typeof result.detail === 'string' && model && isBrokerProvider(model.provider)
+            ? brokerMessage(result.detail.replace(/^Summarization failed: /, '')) : undefined;
+          const summary = (text.length > maxSummary ? `${text.slice(0, maxSummary - 1)}…` : text) || failure
             || (result.status === 'unanswered'
               ? runaway && result.reason === 'aborted' ? runawaySummary : `Worker failed: ${result.reason}`
               : 'Worker ended without a summary');

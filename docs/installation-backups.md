@@ -9,12 +9,12 @@ Close terminals and viewers. A backup waits for active work, pending managed-age
 ## Contents and storage
 
 - `manifest.json`: Format version, web revision, capture start time, and each VM's ID, original host ID, host type (`lima` or `kvm`), architecture, prior power state and archive path. Older manifests omit host type and contain only Lima VMs
-- `web/*.sqlite`: Native SQLite snapshots of settings, device access, automations, handoffs and notifications. A database not yet created is absent. Each database is consistent on its own. The databases and VM disks are not one atomic snapshot. The web snapshots come first, then the VM disks. Web metadata can change independently of the guest backups
-- `web/config/`: A copy of the generated user service unit and `deploy.json`, when these files exist on the web host. Treat them as reference on recovery. An operator's `deploy.json` on another machine is not here
+- `web/*.sqlite`: Native SQLite snapshots of settings, device access, automations, handoffs, notifications and the broker. `broker.sqlite` contains encrypted credentials. The broker key is never in the archive. A database not yet created is absent. Each database is consistent on its own. The databases and VM disks are not one atomic snapshot. The web snapshots come first, then the VM disks. Web metadata can change independently of the guest backups
+- `web/config/`: A copy of the generated web client and broker user service units and `deploy.json`, when these files exist on the web host. Treat them as reference on recovery. An operator's `deploy.json` on another machine is not here
 - `vms/*.tar.gz`: Validated VM disk archives with guest credentials, workspaces and history. Lima includes VM configuration and identity. KVM contains `agent.json`, `kvm.json` and a standalone qcow2 `disk`. It excludes the worker's SSH keys, seed, base image and network setup
 - Standalone runners, host-wide configuration and SSH keys, Android state, external mounts and disks, other web host configuration, proxy settings, voice models, deployed code, and previous backups are not included
 
-The web service publishes to all selected [backup destinations](backup-storage.md). The default is `~/.local/share/cloud-agents-client/backups`. Keep a separate copy of the archive, any required recovery secret and each Mac's Lima user key pair. For KVM, keep a private record of each host ID and architecture so you can register a replacement. The web databases can contain webhook secrets, push credentials and device credential hashes. VM disks can contain API tokens, browser sessions and signing or SSH keys. Do not expose an archive or its contents through a web endpoint or shared directory
+The web service publishes to all selected [backup destinations](backup-storage.md). The default is `~/.local/share/cloud-agents-client/backups`. Keep a separate copy of the archive, any required recovery secret and each Mac's Lima user key pair. Keep the original `~/.config/cloud-agents/broker.key` in secure storage separate from the archive. For KVM, keep a private record of each host ID and architecture so you can register a replacement. The web databases can contain webhook secrets, push credentials and device credential hashes. VM disks can contain API tokens, browser sessions and signing or SSH keys. Do not expose an archive or its contents through a web endpoint or shared directory
 
 The web host needs private free space under `~/.local/state/cloud-agents-client` for the collected VM files and the assembled tar, plus space for publication. Staging files are plaintext. Use encrypted disks when needed. A hard stop can leave an `installation-backup-*` directory in that state directory. Stop the web service and confirm the backup is not running before removing **only** those temporary directories, not the published files
 
@@ -46,12 +46,12 @@ Keep the `recovery` path for later steps. Verify the manifest format version is 
 
 Recovery requires network access for setup and the first managed VM update unless you have already cached the required tools and dependencies. Offline here means disconnected from production traffic
 
-[Set up a new service](../README.md#set-up-the-web-host) from the trusted checkout. Do not pair devices or connect guests yet. Stop the service and keep the proxy and webhook ingress disconnected. As its service user, move only the **new, empty installation's** state aside. Stop if this account already has data to keep. The commands below leave old device credentials and notifications offline. If you want to preserve device access and notifications, add `auth notifications` to the database list before you run the commands
+[Set up a new service](../README.md#set-up-the-web-host) from the trusted checkout. Do not pair devices or connect guests yet. Stop the services and keep the proxy and webhook ingress disconnected. As the service user, move only the **new, empty installation's** state aside. Stop if this account already has data to keep. Omit the broker unit from the commands if the selected release does not have one. The commands below leave old device credentials and notifications offline. If you want to preserve device access and notifications, add `auth notifications` to the database list before you run the commands
 
 ```bash
 set -e
 umask 077
-systemctl --user stop cloud-agents-client.service
+systemctl --user stop cloud-agents-client.service cloud-agents-broker.service
 state="$HOME/.local/state/cloud-agents-client"
 previous=$(mktemp -d "$HOME/.local/state/cloud-agents-initial.XXXXXXXX")
 mv -- "$state" "$previous/state"
@@ -63,6 +63,16 @@ for db in settings automations handoffs; do
 done
 ```
 
+To restore broker connections, include `auth` in the database list above. Without the matching device identities the old connections have no accessible owner. Restore both the broker snapshot and its separately held original key before you start either service. Set `BROKER_KEY` to the absolute path of the original key in secure storage. Run these commands only if you have the original key and `broker.sqlite` is in the archive:
+
+```bash
+mkdir -p -m 700 -- "$HOME/.config/cloud-agents"
+install -m 600 -- "$BROKER_KEY" "$HOME/.config/cloud-agents/broker.key"
+install -m 600 -- "$recovery/web/broker.sqlite" "$state/broker.sqlite"
+```
+
+If the original key is lost, do not restore `broker.sqlite`. Reconnect the providers and set the grants and limits again. After the runners connect, select the new connections before submitting work. VM-local credentials do not need to move
+
 For new device pairing, use the [bootstrap command](../README.md#pair-a-browser) after you start the service. If you restore the old access database, browser cookies generally work only at the same origin. Devices or invitations revoked after the snapshot can have access again. Inspect grants and revoke old access before you expose the replacement. If no restored administrator has a usable cookie, stop the service and move the restored `auth.sqlite` and any `auth.sqlite-wal` and `auth.sqlite-shm` files aside before you use new device pairing. Re-enable notifications on devices as needed
 
 Keep automations and backup schedules off until you verify the replacement. Check the restored databases and save the enabled automation and schedule IDs in a private note before you disable them. The commands below change only the new copies, not the archive. Before re-enabling any automation, inspect its pending jobs in `automation_jobs` in the restored `automations.sqlite`. A queued job can repeat work already done on the source after the snapshot. Keep that automation disabled until you reconcile its jobs. Pending handoffs can still resume when their target reconnects. Inspect `routes` for rows with `message IS NOT NULL` in the original `handoffs.sqlite` before you connect guests. If in doubt, leave `handoffs` out of the copy loop and keep the snapshot offline. Existing webhooks can still use their saved secrets. Do not reconnect senders until you have checked delivery history and rotated any compromised secret
@@ -73,7 +83,7 @@ mise exec -- node --input-type=module -e '
   import { join } from "node:path";
   import { DatabaseSync } from "node:sqlite";
   const state = process.argv[1];
-  for (const name of ["settings", "auth", "automations", "handoffs", "notifications"]) {
+  for (const name of ["settings", "auth", "automations", "handoffs", "notifications", "broker"]) {
     const path = join(state, name + ".sqlite");
     if (!existsSync(path)) continue;
     const db = new DatabaseSync(path);
@@ -149,12 +159,12 @@ Repeat for the remaining Lima VMs. Do not enable autostart or start them manuall
 ### 4. Restore Linux KVM guests, if any
 
 1. [Register a clean worker](linux-kvm.md#prepare-and-register) for each KVM host. Use its original host ID and CPU architecture. Point it at the replacement web host and set up a new SSH tunnel if remote. Do not copy old worker files or edit archive metadata to change ownership
-2. On the replacement web host, run `systemctl --user start cloud-agents-client.service`. Keep all production ingress disconnected. Use the private browser tunnel and pair an administrator if needed. Check the workers in **Settings → Hosts**
+2. On the replacement web host, run `systemctl --user start cloud-agents-broker.service cloud-agents-client.service`. Keep all production ingress disconnected. Use the private browser tunnel and pair an administrator if needed. Check the workers in **Settings → Hosts**
 3. As the web service user, copy only the `kvm` archives listed in the manifest to a private directory (mode `0700`). Add that directory in **Settings → Backups**. Restore the `.tar.gz` files one at a time. Verify the agent name and confirm each restore. The worker validates and installs the disk, makes new managed SSH and machine identities, and the client starts the VM. Stop each VM that was stopped in the manifest after restore and verification
 4. Remove the staging directory from the backup destinations when finished. Keep the trusted archive offline
 
 ### 5. Verify and reconnect
 
-Start the replacement web service if it is not already running. Check the host IDs and guests in **Settings → System** over a private browser tunnel. From **Settings → Agents → Virtual machine**, start each Lima VM that was running in the manifest. Leave the other Lima VMs stopped. Managed start refreshes the runner and scoped tunnel
+Register each replacement worker’s relay public key on the web host. Use the worker installer’s `cloud-agents-relay-key` output with `mise exec -- node ~/.local/share/cloud-agents-client/current/ops/relay-key.ts trust HOST_ID PUBLIC_KEY` as the web service user. Start the replacement broker and web services if they are not already running. Check the host IDs and guests in **Settings → System** over a private browser tunnel. From **Settings → Agents → Virtual machine**, start each Lima VM that was running in the manifest. Leave the other Lima VMs stopped. Managed start refreshes the runner and scoped tunnel
 
 Check conversation history, workspaces, grants, guest authentication, and KVM network policy before sharing. In **Settings → Backups**, mount and re-add external destinations to record their new directory identity. Verify the selection and keep the old recovery secrets. Back up the replacement before you enable recurring backups. Rotate secrets if the source or archive was exposed. Only then reconnect proxy access and senders, and enable the schedules and automations you want

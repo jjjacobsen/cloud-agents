@@ -1,3 +1,4 @@
+import { bridgeBroker, recheckBroker } from './broker.ts';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -70,6 +71,10 @@ const files = new Map([
   ['/images.ts', ['text/javascript', stripTypeScriptTypes(asset('images.ts'))]],
   ['/resources.css', ['text/css', asset('resources.css')]],
   ['/resources.ts', ['text/javascript', stripTypeScriptTypes(asset('resources.ts'))]],
+  ['/providers.ts', ['text/javascript', stripTypeScriptTypes(asset('providers.ts'))]],
+  ['/providers.css', ['text/css', asset('providers.css')]],
+  ['/people.ts', ['text/javascript', stripTypeScriptTypes(asset('people.ts'))]],
+  ['/people.css', ['text/css', asset('people.css')]],
   ['/usage.css', ['text/css', asset('usage.css')]],
   ['/usage.ts', ['text/javascript', stripTypeScriptTypes(asset('usage.ts'))]],
   ['/system.css', ['text/css', asset('system.css')]],
@@ -195,10 +200,12 @@ function authorize(peer: WebSocket, agent: string, device: Device, req: Incoming
   const runner = agents.get(agent)?.runner;
   if (runner?.readyState !== WebSocket.OPEN) return peer.close(4004);
   const id = randomUUID();
+  let adminOnly = false;
   function check() {
     if (!authorizations.has(id) || peer.readyState !== WebSocket.OPEN) return false;
     const current = identify(req);
     if (!current || !allowed(current, agent)) closeAuthorization(id, 4003, 'Agent access required');
+    else if (adminOnly && !current.admin) closeAuthorization(id, 4003, 'Admin access required');
     else if (managing(agent)) closeAuthorization(id, 4003, 'VM operation in progress');
     else if (agents.get(agent)?.runner !== runner || runner?.readyState !== WebSocket.OPEN) closeAuthorization(id, 4004);
     else return true;
@@ -222,6 +229,12 @@ function authorize(peer: WebSocket, agent: string, device: Device, req: Incoming
     }
     let request: AuthorizationRequest;
     switch (input?.method) {
+      case 'disconnect':
+        adminOnly = true;
+        if (!check()) return;
+        if (typeof input.provider !== 'string' || input.confirmed !== true) return closeAuthorization(id, 1008);
+        request = { method: 'disconnect', provider: input.provider, confirmed: true };
+        break;
       case 'refresh':
       case 'local-remove':
         request = { method: input.method };
@@ -351,6 +364,7 @@ function renameDevice(id: string, name: string) {
 }
 
 function revoke(id: string, grants?: string[]) {
+  recheckBroker();
   for (const [agent, entry] of agents) {
     if (grants?.includes(agent)) continue;
     for (const [runId, turn] of entry.adminTurns) if (turn.device === id) entry.adminTurns.delete(runId);
@@ -417,6 +431,7 @@ function machineRequest(id: string, command?: Record<string, unknown>) {
 }
 
 function removeMachine(id: string) {
+  recheckBroker();
   agents.delete(id);
   removeAgentAccess(id);
   for (const [key, pending] of authorizations) {
@@ -542,7 +557,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(appShell);
   }
   if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|instructions|automations|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|instructions|automations|providers|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
@@ -646,6 +661,12 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
       socket.off('error', onError);
       if (!valid || socket.destroyed) return socket.destroy();
     } else if (cloudflare && req.headers.host === cloudflare.hostname) return socket.destroy();
+    const broker = req.url?.match(/^\/broker\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/)?.[1];
+    if (broker) {
+      const machine = machineRecord(broker);
+      if (port !== 4310 || req.headers.origin !== undefined || head.length || !machine || machine.retired) return socket.destroy();
+      return bridgeBroker(req, socket, broker, machine.host);
+    }
     const list = req.url === '/agents';
     const liveThread = req.url?.match(/^\/live\/([a-z0-9-]{1,32})\?thread=([a-f0-9-]{36})$/);
     const thread = liveThread?.[2];

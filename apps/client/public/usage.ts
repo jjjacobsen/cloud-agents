@@ -1,4 +1,5 @@
 import type { ProviderUsage, UsageProvider, UsageResult, UsageWindow } from '../../../packages/protocol/usage.ts';
+import { setupProviderUsage } from './providers.ts';
 
 type Agent = { id: string; name: string };
 type AgentUsage = { agent: Agent } & (UsageResult | { error: string; accessRevoked?: true });
@@ -19,10 +20,15 @@ const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const resetDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'long' });
-let refreshUsage: (() => Promise<void>) | undefined;
+let usage: ReturnType<typeof mountUsage> | undefined;
 
-export function setupUsage() {
-  void (refreshUsage ??= mountUsage())();
+export function setupUsage(admin: boolean) {
+  void (usage ??= mountUsage(admin)).refresh();
+}
+
+export function clearUsage() {
+  usage?.clear();
+  usage = undefined;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) {
@@ -221,13 +227,13 @@ function render(results: HTMLElement, agents: AgentUsage[], previous: UsageCache
   return '';
 }
 
-function request(path: string, options?: RequestInit) {
-  return fetch(path, { ...options, cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+function request(path: string, lifetime: AbortSignal, options?: RequestInit) {
+  return fetch(path, { ...options, cache: 'no-store', signal: AbortSignal.any([lifetime, AbortSignal.timeout(15_000)]) });
 }
 
-async function loadAgent(agent: Agent, challenge: string): Promise<AgentUsage> {
+async function loadAgent(agent: Agent, challenge: string, signal: AbortSignal): Promise<AgentUsage> {
   try {
-    const response = await request(`/api/usage/${encodeURIComponent(agent.id)}`, {
+    const response = await request(`/api/usage/${encodeURIComponent(agent.id)}`, signal, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ challenge }),
@@ -241,56 +247,81 @@ async function loadAgent(agent: Agent, challenge: string): Promise<AgentUsage> {
   return { agent, error: 'Could not load usage' };
 }
 
-function mountUsage() {
-  const section = document.querySelector<HTMLElement>('#usage')!;
-  section.innerHTML = `
-    <header class="usage-header">
-      <h2 id="usage-title">Usage</h2>
-      <button type="button" class="secondary">Refresh</button>
-    </header>
-    <div class="settings-list usage-results"></div>
-    <p class="save-status usage-status" role="status"></p>`;
-  section.setAttribute('aria-labelledby', 'usage-title');
-  const button = section.querySelector('button')!;
+function mountUsage(admin: boolean) {
+  const panel = document.querySelector<HTMLElement>('#usage-panel')!;
+  const button = panel.querySelector<HTMLButtonElement>('#refresh-usage')!;
+  const progress = panel.querySelector('.usage-progress')!;
+  const section = panel.querySelector<HTMLElement>('#usage')!;
   const status = section.querySelector('.usage-status')!;
   const results = section.querySelector<HTMLElement>('.usage-results')!;
-  const scroller = section.parentElement!;
+  const scroller = panel.parentElement!;
   const previous: UsageCache = new Map();
+  const controller = new AbortController();
+  const { signal } = controller;
+  section.hidden = !admin;
 
   function denyAccess() {
     previous.clear();
     results.replaceChildren();
     status.setAttribute('data-error', '');
-    status.textContent = 'Only administrators can view usage';
+    status.textContent = 'Only administrators can view VM-local and installation usage';
   }
 
-  async function refresh() {
-    if (button.hasAttribute('aria-disabled')) return;
-    button.setAttribute('aria-disabled', 'true');
+  async function refreshLegacy() {
     results.setAttribute('aria-busy', 'true');
-    status.removeAttribute('data-error');
-    status.textContent = results.childElementCount ? 'Refreshing usage…' : 'Loading usage…';
     try {
-      const response = await request('/api/usage');
+      const response = await request('/api/usage', signal);
+      if (signal.aborted) return;
       if (response.status === 401 || response.status === 403) return denyAccess();
       if (!response.ok) throw new Error();
       const { agents, exa }: { agents: Agent[]; exa?: number | null } = await response.json();
+      signal.throwIfAborted();
       agents.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
       const challenge = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-      const batch = await Promise.all(agents.map(agent => loadAgent(agent, challenge)));
+      const batch = await Promise.all(agents.map(agent => loadAgent(agent, challenge, signal)));
+      if (signal.aborted) return;
       if (batch.some(result => 'error' in result && result.accessRevoked)) return denyAccess();
       const scrollTop = scroller.scrollTop;
+      status.removeAttribute('data-error');
       status.textContent = render(results, batch, previous, exa);
-      if (!section.hidden) scroller.scrollTop = scrollTop;
+      if (!panel.hidden) scroller.scrollTop = scrollTop;
     } catch {
+      if (signal.aborted) return;
       status.setAttribute('data-error', '');
-      status.textContent = results.childElementCount ? 'Could not refresh usage. Showing previous results' : 'Could not load usage';
+      status.textContent = results.childElementCount ? 'Could not refresh VM usage. Showing previous results' : 'Could not load VM usage';
     } finally {
-      results.removeAttribute('aria-busy');
-      button.removeAttribute('aria-disabled');
+      if (!signal.aborted) results.removeAttribute('aria-busy');
     }
   }
 
-  button.addEventListener('click', () => void refresh());
-  return refresh;
+  function endRefresh() {
+    button.removeAttribute('aria-disabled');
+    progress.textContent = '';
+  }
+
+  async function refresh() {
+    if (button.ariaDisabled === 'true') return;
+    button.ariaDisabled = 'true';
+    progress.textContent = 'Refreshing…';
+    try {
+      await Promise.all([setupProviderUsage(), admin ? refreshLegacy() : undefined]);
+    } finally {
+      if (!signal.aborted) endRefresh();
+    }
+  }
+
+  button.addEventListener('click', () => void refresh(), { signal });
+  return {
+    refresh,
+    clear() {
+      controller.abort();
+      previous.clear();
+      section.hidden = true;
+      results.replaceChildren();
+      results.removeAttribute('aria-busy');
+      status.textContent = '';
+      status.removeAttribute('data-error');
+      endRefresh();
+    },
+  };
 }

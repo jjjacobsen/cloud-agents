@@ -209,7 +209,7 @@ function ensureLink(record: Record, ip?: string) {
   const start = (async () => {
     const address = ip ?? await guestIp(record);
     await ssh(record, address, `set -e; if [ -S ${socketPath} ]; then [ -z "$(ss -xHl src ${socketPath})" ]; unlink ${socketPath}; fi`);
-    const child = spawn(process.execPath, [runnerLink, record.id, socketPath, '--target', guestTarget(address),
+    const child = spawn(process.execPath, [runnerLink, record.id, socketPath, '--relay-key', join(dir, 'broker-relay.key'), '--target', guestTarget(address),
       ...guestOptions(record), '-o', 'ExitOnForwardFailure=yes'], { stdio: 'ignore' });
     links.set(record.id, child);
     child.on('error', () => {}); // close also follows a spawn error.

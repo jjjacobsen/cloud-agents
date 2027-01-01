@@ -20,15 +20,19 @@ if [[ $linger != yes ]]; then
 fi
 
 revision=$(git rev-parse HEAD)
-git archive "$revision" -- apps/client packages/protocol ops mise.toml |
-  bash ops/deploy-web.sh "$revision"
+deploy=$(git show "$revision:ops/deploy-web.sh")
+git archive "$revision" -- apps/client apps/runner packages/protocol ops mise.toml |
+  bash -c "$deploy" -- "$revision"
 
 printf '\n%s\n' \
   'Browser access through SSH: ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST' \
   'Then open http://127.0.0.1:4310 on the browser device.' \
   'For direct access, use a private HTTPS reverse proxy to http://127.0.0.1:4312.' \
   'Preserve the Host header and allow WebSocket upgrades. Never expose port 4310.' \
-  'Pair at the URL you will use. Browser credentials do not transfer between hosts.'
+  'Pair at the URL you will use. Browser credentials do not transfer between hosts.' \
+  'To enable the broker for configured VM hosts, run mise run update from the operator checkout.' \
+  'For manual setup, use HOST_ID and PUBLIC_KEY from the cloud-agents-relay-key line:' \
+  '  mise exec -- node ~/.local/share/cloud-agents-client/current/ops/relay-key.ts trust HOST_ID PUBLIC_KEY'
 
 admin=$(mise exec -- node --input-type=module -e '
   import { existsSync } from "node:fs";

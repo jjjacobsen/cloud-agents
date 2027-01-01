@@ -1,12 +1,14 @@
-#usage .usage-header {
-  display: flex;
+#usage-panel .usage-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   margin-bottom: 14px;
 }
-#usage .usage-header h2 { margin: 0; }
-#usage button[aria-disabled="true"] { opacity: .55; cursor: default; }
+#usage-panel .usage-header h2 { margin: 0; }
+#usage-panel .usage-progress { display: block; text-align: end; }
+#refresh-usage[aria-disabled="true"] { opacity: .55; cursor: default; }
+#usage .usage-status { display: block; block-size: 2.5em; overflow: auto; }
 #usage .usage-provider { padding-block: 10px; }
 #usage :is(.usage-groups, .usage-agents, .usage-metrics, .usage-issues) { margin: 0; padding: 0; list-style: none; }
 #usage .usage-groups { margin-top: 6px; }
@@ -62,7 +64,6 @@
 #usage .usage-meter::-moz-meter-bar { border-radius: 4px; background: var(--meter-fill); }
 #usage .usage-meta { display: block; }
 #usage .usage-issues { padding-top: 4px; }
-#usage .usage-results:not(:empty) + .usage-status { margin-top: 8px; }
 @media (max-width: 760px) {
   #usage .usage-group { grid-template-columns: minmax(0, 1fr); }
 }

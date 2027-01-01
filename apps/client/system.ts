@@ -77,7 +77,10 @@ async function maintenance(action: string, runner: Runner, log: (line: string) =
   if (installationBackupActive() || [...hostInventory().values()].some(host => host.busy) || provisionJobs().some(job => ['creating', 'connecting'].includes(job.status))) {
     throw new Error('Wait for VM operations to finish');
   }
-  if (action === 'check') return;
+  if (action === 'check') {
+    if (settings().agents.some(agent => runner(agent.id) === 'running')) throw new Error('Wait for active agents before restarting the broker');
+    return;
+  }
   if (action !== 'update' && action !== 'upgrade') throw new Error('Unknown operation');
   // Allow hosts and guest tunnels to reconnect after a web or host restart.
   const until = Date.now() + 35_000;

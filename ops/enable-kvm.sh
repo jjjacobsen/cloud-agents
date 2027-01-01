@@ -81,7 +81,7 @@ cleanup() {
 }
 trap cleanup EXIT
 tmp=$(mktemp -d "$state/.setup.XXXXXXXX")
-paths=(ops/{enable-kvm,kvm-network,kvm-vm,allow-sudo}.sh ops/{kvm,kvm-machine,runner-link,archive}.ts
+paths=(ops/{enable-kvm,kvm-network,kvm-vm,allow-sudo}.sh ops/{kvm,kvm-machine,runner-link,relay-key,archive}.ts
   "ops/$template" "ops/$network" apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base)
 if [[ -s packages/protocol/REVISION ]]; then
   tar --exclude='.*' --exclude=node_modules -cf - -- "${paths[@]}" |
@@ -129,6 +129,7 @@ chown root:root -- "$image"
 chmod 0600 -- "$image"
 printf '%s  %s\n' "$digest" "$image" | timeout -k 5s 3m sha256sum --check --status || fail 'The KVM base SHA-256 does not match the pinned Ubuntu image.'
 if [[ $image != "$base" ]]; then mv -fT -- "$image" "$base"; fi
+relay=$("$release/node" "$release/ops/relay-key.ts" provision "$host" "$state/broker-relay.key")
 
 if ! $refresh; then
   {
@@ -176,3 +177,4 @@ ctl enable "$worker"
 ctl restart "$worker"
 ctl is-active "$worker"
 if [[ -n $previous ]]; then rm -rf -- "${lib:?}/$previous"; fi
+printf '%s\n' "$relay"

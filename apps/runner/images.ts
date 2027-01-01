@@ -6,6 +6,7 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { openProcess } from '@earendil-works/pi-env';
 import type { ImageModel, ImageRef, Picture, ImageMimeType } from '../../packages/protocol/media.ts';
+import { brokerMessage, isBrokerProvider } from './broker-models.ts';
 import type { makeGuestTools } from './tools.ts';
 
 const maxBytes = 12 * 1024 * 1024;
@@ -197,9 +198,10 @@ export function makeImages(models: Models, choice: () => ImageModel | undefined,
         const { usage } = result;
         signal.throwIfAborted();
         if (result.stopReason !== 'stop' || !blocks.length) {
+          const brokerError = isBrokerProvider(provider) && brokerMessage(result.errorMessage);
           return {
-            output: [{ type: 'text', text: result.stopReason === 'error' ? 'Image provider returned an error'
-              : result.stopReason === 'aborted' ? 'Image generation cancelled' : 'Image provider returned no images' }],
+            output: [{ type: 'text', text: brokerError || (result.stopReason === 'error' ? 'Image provider returned an error'
+              : result.stopReason === 'aborted' ? 'Image generation cancelled' : 'Image provider returned no images') }],
             isError: true,
             usage,
           };

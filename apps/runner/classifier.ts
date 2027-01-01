@@ -2,6 +2,7 @@ import { copyJson } from '@earendil-works/chord/json';
 import type { ClassifierContext } from '@earendil-works/pi-ai';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { ClassifierChoice } from '../../packages/protocol/index.ts';
+import { brokerMessage, isBrokerProvider } from './broker-models.ts';
 
 const text = { type: 'string' } as const;
 const number = { type: 'number' } as const;
@@ -57,8 +58,9 @@ export function makeClassifier(choice: () => ClassifierChoice | undefined) {
         const result = await models.classify(model, args as ClassifierContext, { signal, telemetry: ctx.telemetry, maxRetries: 0 });
         ctx.abortSignal?.throwIfAborted();
         if (result.stopReason !== 'stop') {
+          const brokerError = isBrokerProvider(provider) && brokerMessage(result.errorMessage);
           return {
-            output: [{ type: 'text', text: timeout.aborted ? 'Classifier request timed out' : 'Classifier provider returned an error' }],
+            output: [{ type: 'text', text: timeout.aborted ? 'Classifier request timed out' : brokerError || 'Classifier provider returned an error' }],
             isError: true,
             usage: result.usage,
           };

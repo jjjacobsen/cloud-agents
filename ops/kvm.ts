@@ -176,7 +176,7 @@ function ensureLink(id: string) {
     await verifyGuest(id);
     await ssh(id, `set -e; if [ -S ${socketPath} ]; then listening=$(ss -xHl src ${socketPath}); test -z "$listening"; unlink ${socketPath}; fi`);
     // Keep CLOUD_KVM_LOCAL in the process environment for the link as well as archive transfers.
-    const child = spawn(process.execPath, [runnerLink, id, socketPath, '--target', guestTarget(id),
+    const child = spawn(process.execPath, [runnerLink, id, socketPath, '--relay-key', join(dir, 'broker-relay.key'), '--target', guestTarget(id),
       ...await guestOptions(id), '-o', 'ExitOnForwardFailure=yes'], { stdio: 'ignore' });
     const closed = new Promise<void>(resolve => {
       child.on('error', () => {}); // close also follows a spawn error.

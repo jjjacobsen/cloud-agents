@@ -1,0 +1,36 @@
+#people { display: grid; gap: 8px; margin-block: 12px; }
+#people:empty { display: none; }
+#people ul { display: grid; gap: 6px; min-block-size: 1.5em; margin: 0; padding: 0; list-style: none; }
+#people li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; overflow-wrap: anywhere; }
+#people li span { min-width: 0; }
+#people summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  list-style: none;
+  cursor: pointer;
+}
+#people summary::-webkit-details-marker { display: none; }
+#people summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+#people details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+#people summary:is(:hover, :focus-visible) { background: var(--hover); }
+#people summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+#people details p { color: var(--muted); font-size: 13px; }
+.people-fields { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 8px; }
+.people-fields input { flex: 1 1 10rem; min-width: 0; }
+#people .people-status { display: block; block-size: 2.7em; overflow: auto; overflow-wrap: anywhere; }
+#people button[aria-disabled="true"] { opacity: .55; cursor: default; }

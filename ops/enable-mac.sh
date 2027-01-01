@@ -55,7 +55,7 @@ stage_host() (
   stage=$(mktemp -d "$dir/.template-XXXXXXXX")
   trap 'rm -rf "$stage"' EXIT
   mkdir "$stage/source"
-  pack ops/android-policy.json ops/{allow-sudo,android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive,runner-link}.ts \
+  pack ops/android-policy.json ops/{allow-sudo,android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive,runner-link,relay-key}.ts \
     images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
     (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$stage/source")
   if [[ ! -f $stage/source/packages/protocol/REVISION ]]; then
@@ -130,6 +130,20 @@ enable_link() {
   supervise "link.$1" /bin/bash "$(tunnel_script)" link "$1"
 }
 
+refresh_links() {
+  local plist label vm
+  for plist in "$agents"/local.cloud-agents.link.*.plist; do
+    [[ -f $plist ]] || continue
+    label=${plist##*/}
+    label=${label%.plist}
+    vm=${label#local.cloud-agents.link.}
+    valid_name "$vm" || continue
+    if launchctl print "$domain/$label" >/dev/null 2>&1; then
+      supervise "link.$vm" /bin/bash "$(tunnel_script)" link "$vm"
+    fi
+  done
+}
+
 refresh_host() {
   local host=$1 label=local.cloud-agents.host
   local plist="$agents/$label.plist" target="$domain/$label" worker="$dir/current/ops/host.ts"
@@ -141,25 +155,31 @@ refresh_host() {
     echo 'No matching host worker registration.' >&2
     return 1
   fi
-  local node changed
+  local node changed relay refresh=no
   export MISE_TRUSTED_CONFIG_PATHS="$PWD"
   mise install node
   node=$(mise where node)/bin/node
+  if [[ ! -f $dir/broker-relay.key ]] || ! cmp -s ops/tunnel.sh "$dir/current/ops/tunnel.sh" ||
+      ! cmp -s ops/runner-link.ts "$dir/current/ops/runner-link.ts"; then
+    refresh=yes
+  fi
   changed=$(stage_host "$node")
+  relay=$("$node" "$dir/current/ops/relay-key.ts" provision "$host" "$dir/broker-relay.key")
   printf '%s\n' "$node" > "$dir/node"
   if [[ $(plutil -extract ProgramArguments.0 raw "$plist") != "$node" || $(plutil -extract ProgramArguments.1 raw "$plist") != "$worker" ]]; then
     supervise host "$node" "$worker" "$host"
+    refresh=yes
+  elif ! launchctl print "$target" >/dev/null 2>&1; then
+    launchctl bootstrap "$domain" "$plist"
   elif [[ $changed == changed ]]; then
-    if launchctl print "$target" >/dev/null 2>&1; then
-      launchctl kickstart -k "$target"
-    else
-      launchctl bootstrap "$domain" "$plist"
-    fi
+    launchctl kickstart -k "$target"
   fi
+  if [[ $refresh == yes ]]; then refresh_links; fi
   local i info
   for ((i=0; i<10; i++)); do
     sleep 1
     if info=$(launchctl print "$target") && [[ $info == *'state = running'* ]]; then
+      printf '%s\n' "$relay"
       return
     fi
   done
@@ -187,11 +207,12 @@ main() {
   done
 
   cd "$(dirname "$0")/.."
-  local node
+  local node relay
   node=$(node24)
   mac_setup
   if [[ -n $host ]]; then
     stage_host "$node" >/dev/null
+    relay=$("$node" "$dir/current/ops/relay-key.ts" provision "$host" "$dir/broker-relay.key")
   elif [[ ! -f $dir/current/ops/tunnel.sh ]]; then
     mkdir -p "$dir/ops"
     install -m 755 ops/tunnel.sh "$dir/ops/tunnel.sh"
@@ -200,12 +221,14 @@ main() {
 
   printf '%s\n' "$node" > "$dir/node"
   supervise web /bin/bash "$(tunnel_script)" web "$web"
+  if [[ -n $host ]]; then
+    supervise host "$node" "$dir/current/ops/host.ts" "$host"
+    refresh_links
+  fi
   for vm in "$@"; do
     enable_link "$vm"
   done
-  if [[ -n $host ]]; then
-    supervise host "$node" "$dir/current/ops/host.ts" "$host"
-  fi
+  if [[ -n $host ]]; then printf '%s\n' "$relay"; fi
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

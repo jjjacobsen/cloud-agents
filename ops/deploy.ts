@@ -18,16 +18,18 @@ const workers = [...Object.entries(hosts).map(([id, host]) => ({ id, host, insta
 if (new Set(workers.map(({ id }) => id)).size !== workers.length) throw new Error('Each host ID can belong to only one worker');
 
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
-function run(host: string | undefined, script: string, args: string[], input?: Buffer, timeout?: number) {
+function run(host: string | undefined, script: string, args: string[], input?: Buffer, timeout?: number, capture = false) {
   const command = ['bash', '-c', script, '--', ...args];
   const [program, ...params] = host === undefined ? command : [
     'ssh', '-T', '-a', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
     '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
     '--', host, command.map(quote).join(' '),
   ];
-  const result = spawnSync(program, params, { input, timeout, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
+  const result = spawnSync(program, params, { input, timeout, encoding: 'utf8', stdio: [input ? 'pipe' : 'ignore', capture ? 'pipe' : 'inherit', 'inherit'] });
+  if (capture && result.stdout) process.stdout.write(result.stdout);
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${program} failed: ${result.status ?? result.signal}`);
+  return result.stdout;
 }
 
 function pauseBackupSchedules(pause: boolean) {
@@ -72,6 +74,19 @@ function operator(request: 'check' | 'update' | 'upgrade') {
   `, [request]);
 }
 
+function trustRelay(id: string, output: string) {
+  const prefix = `cloud-agents-relay-key ${id} `;
+  const announcements = output.split(/\r?\n/).filter(line => line.startsWith(prefix));
+  if (announcements.length !== 1) throw new Error(`Expected one public relay key from ${id}`);
+  run(web, `
+    set -euo pipefail
+    export PATH="$HOME/.local/bin:$PATH"
+    cd -P "$HOME/.local/share/cloud-agents-client/current"
+    export MISE_TRUSTED_CONFIG_PATHS="$PWD"
+    exec "$(mise which node)" ops/relay-key.ts trust "$1" "$2"
+  `, [id, announcements[0].slice(prefix.length)]);
+}
+
 function deploy() {
   operator('check');
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
@@ -79,11 +94,11 @@ function deploy() {
     maxBuffer: 64 * 1024 * 1024,
   });
   const deployWeb = execFileSync('git', ['show', `${revision}:ops/deploy-web.sh`], { encoding: 'utf8' });
-  run(web, deployWeb, [revision], archive('apps/client', 'packages/protocol', 'ops', 'mise.toml'));
+  run(web, deployWeb, [revision], archive('apps/client', 'apps/runner', 'packages/protocol', 'ops', 'mise.toml'));
   if (workers.length) {
     const source = archive('ops', 'apps/runner', 'images/base', 'packages/protocol', 'mise.toml');
     for (const { id, host, installer } of workers) {
-      run(host, `
+      const output = run(host, `
         set -euo pipefail
         stage=$(mktemp -d "\${TMPDIR:-/tmp}/cloud-agents.XXXXXXXX")
         trap 'rm -rf -- "$stage"' EXIT
@@ -95,7 +110,8 @@ function deploy() {
         else
           bash "ops/$3" --refresh-host "$2"
         fi
-      `, [revision, id, installer], source, installer === 'enable-kvm.sh' ? 10 * 60_000 : undefined);
+      `, [revision, id, installer], source, installer === 'enable-kvm.sh' ? 10 * 60_000 : undefined, true);
+      trustRelay(id, output);
     }
   }
 }
