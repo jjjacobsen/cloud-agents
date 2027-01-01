@@ -211,7 +211,7 @@
               <button type="button" id="open-agent-settings" hidden>
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
                   <path d="M3 5h3m4 0h7M3 10h8m4 0h2M3 15h4m4 0h6M8 3v4m5 1v4m-4 1v4"/>
-                </svg>Agent settings
+                </svg><span>Agent settings</span>
               </button>
             </div>
             <button id="send" type="submit" aria-label="Send" title="Send" disabled>
@@ -485,6 +485,7 @@
                 </div>
               </form>
               <form class="settings-card" data-agent-tab="models" data-scope="models" method="post" hidden>
+                <p class="provider-auth-note">Everyone with access to this agent shares the VM’s provider credentials. Use only accounts and keys you can share</p>
                 <div class="model-settings"></div>
                 <p class="model-catalog-status" role="status">Connect the runner to load models</p>
                 <div class="save-actions" hidden><button type="submit">Save</button><p class="save-status" role="status"></p></div>

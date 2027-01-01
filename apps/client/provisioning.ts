@@ -3,7 +3,8 @@ import { WebSocket } from 'ws';
 import { revokeAndroidViewers, viewerResponse } from './viewers.ts';
 import { maintenanceLimit } from '../../packages/protocol/revision.ts';
 import type { Agent } from '../../packages/protocol/index.ts';
-import { validKvmId, validVmArch, type CreateVm, type HostCapacity as Capacity, type HostInventory as Inventory, type HostPlatform, type Vm, type VmSize as Size } from '../../packages/protocol/provisioning.ts';
+import { validKvmCreationStage, validKvmId, validVmArch, type CreateVm, type HostCapacity as Capacity, type HostInventory as Inventory,
+  type HostPlatform, type KvmCreationStage, type PendingProvisioning, type ProvisioningJob, type Vm, type VmSize as Size } from '../../packages/protocol/provisioning.ts';
 import { finishTransfer, listBackups, prepareBackup, prepareInstallationVmBackup, prepareRestore, readBackup, type BackupMetadata } from './backups.ts';
 import { agentNameConflict, backupMetadata, hasManagedProxmox, managedMachines, machineRecord, newAgentName, provisionJobs, rememberMachine, reserveRestoreName, restoreAgent, retireAgent, saveProvisionJob, settings } from './settings.ts';
 export type Maintenance = 'update' | 'upgrade';
@@ -13,12 +14,36 @@ type Operation = {
 };
 type Progress = { id: string; name: string; action: 'backup' | 'restore' | 'start'; done?: boolean; error?: string };
 const progress = new Map<string, Progress>();
-type Host = { id: string; socket: WebSocket; inventory?: Inventory; updated: number; operations: Map<string, Operation> };
+type Host = { id: string; socket: WebSocket; inventory?: Inventory; updated: number; operations: Map<string, Operation>;
+  creation?: { id: string; stage: KvmCreationStage } };
 const hosts = new Map<string, Host>();
 const finishingTransfers = new Map<string, Operation>();
 const errors = new Map<string, string>();
 let installationLocked = false;
+let provisioningChanged: (() => void) | undefined;
 const inventoryLifetime = 35_000;
+
+export function onProvisioningChange(listener: () => void) {
+  provisioningChanged = listener;
+}
+
+function saveJob(job: Parameters<typeof saveProvisionJob>[0]) {
+  saveProvisionJob(job);
+  provisioningChanged?.();
+}
+
+export function pendingProvisioning(): PendingProvisioning[] {
+  return provisionJobs().flatMap(({ id, name, status }) =>
+    status === 'creating' || status === 'connecting' ? [{ id, name, status }] : []);
+}
+
+export function runnerProvisioned(id: string) {
+  const job = provisionJobs().find(job => job.id === id);
+  // A KVM runner can send its first view before the worker finishes setting up the VM.
+  if (job?.status === 'connecting' || job?.status === 'creating' && machineRecord(id)?.kind !== 'kvm') {
+    saveJob({ ...job, status: 'ready' });
+  }
+}
 
 export function installationBackupActive() {
   return installationLocked;
@@ -103,7 +128,12 @@ export function provisioning() {
     if (!inventory) continue;
     available.push({ id, busy: busy(id), ...hostPlatform(inventory), ...hostCapacity(inventory) });
   }
-  return { hosts: available, jobs: provisionJobs() };
+  const jobs = provisionJobs().map<ProvisioningJob>(({ id, name, host, status }) => {
+    const entry = hosts.get(host);
+    const stage = entry?.creation?.id === id ? entry.creation.stage : undefined;
+    return { id, name, host, status, stage, hostConnected: entry?.socket.readyState === WebSocket.OPEN };
+  });
+  return { hosts: available, jobs };
 }
 
 function size(value: unknown, min: number, max: number) {
@@ -154,7 +184,7 @@ export function createAgent(body: Record<string, unknown>, lookup: Lookup) {
     disk: size(sizes.disk, 8, Math.min(4096, storage?.availableDisk ?? capacity.availableDisk)),
   };
   rememberMachine(host, vm, capacity.kind);
-  saveProvisionJob({ id, host, name, status: 'creating', source, storage: storage?.id, group_id: typeof group === 'string' && group ? group : null });
+  saveJob({ id, host, name, status: 'creating', source, storage: storage?.id, group_id: typeof group === 'string' && group ? group : null });
   sendCreate(entry.socket, id, vm, source, storage?.id);
   return { id, name };
 }
@@ -419,7 +449,7 @@ export function machine(agent: Agent, working: boolean, command?: Record<string,
   return { ok: true };
 }
 
-export function registerHost(socket: WebSocket, id: string, removed: (id: string) => void, sync: () => void) {
+export function registerHost(socket: WebSocket, id: string, removed: (id: string) => void, sync: () => void, runnerReady?: (id: string) => boolean) {
   if (hosts.has(id)) return socket.close(4003);
   const host: Host = { id, socket, updated: 0, operations: new Map() };
   let expires: NodeJS.Timeout | undefined;
@@ -473,7 +503,7 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
           const record = machineRecord(pending.id);
           if (record?.kind === kind && Boolean(pending.storage) === (kind === 'proxmox')) {
             sendCreate(socket, pending.id, record, pending.source, pending.storage);
-          } else saveProvisionJob({ ...pending, status: 'failed' });
+          } else saveJob({ ...pending, status: 'failed' });
         }
       }
       for (const vm of inventory.vms) rememberMachine(id, vm, kind);
@@ -504,11 +534,13 @@ export function registerHost(socket: WebSocket, id: string, removed: (id: string
       }
       return;
     }
-    if (message?.type !== 'state') return;
+    if (message?.type !== 'state' || !['creating', 'ready', 'failed'].includes(message.status)) return;
     const job = provisionJobs().find(item => item.host === id);
     if (!job || job.status === 'ready' || message.id !== job.id) return;
-    if (message.status === 'failed' || message.status === 'ready') {
-      saveProvisionJob({ ...job, status: message.status === 'ready' ? 'connecting' : 'failed' });
+    if (machineRecord(job.id)?.kind === 'kvm' && validKvmCreationStage(message.stage)) {
+      host.creation = { id: job.id, stage: message.stage };
     }
+    if (job.status !== 'creating' || message.status === 'creating') return;
+    saveJob({ ...job, status: message.status === 'failed' ? 'failed' : runnerReady?.(job.id) ? 'ready' : 'connecting' });
   });
 }

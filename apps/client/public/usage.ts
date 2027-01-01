@@ -15,7 +15,7 @@ const providers: Record<UsageProvider, string> = {
 const windows = { primary: 'Primary', secondary: 'Secondary', rolling: '5h window', weekly: 'Weekly', monthly: 'Monthly' };
 const providerStatus = { denied: 'Access denied', unavailable: 'Usage unavailable', not_configured: '' };
 const statusRank = { not_configured: 0, unavailable: 1, expired: 2, denied: 2, ok: 3 };
-const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const resetDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'long' });
@@ -84,7 +84,10 @@ function groupRow(group: UsageGroup, now: number) {
   const row = element('li', 'usage-group');
   const { usage, names, stale, fetchedAt } = group;
   const title = element('div', '');
-  title.append(element('p', 'usage-agents', names.join(', ')));
+  const agents = element('ul', 'usage-agents');
+  agents.setAttribute('role', 'list');
+  agents.append(...names.map(name => element('li', 'usage-agent', name)));
+  title.append(agents);
   if (stale) {
     const time = element('time', 'usage-meta', `Previous result · ${resetDate.format(fetchedAt)}`);
     time.dateTime = new Date(fetchedAt).toISOString();
@@ -137,7 +140,7 @@ function normalizeUsage(usage: ProviderUsage): ProviderUsage {
   return usage;
 }
 
-function render(results: HTMLElement, agents: AgentUsage[], previous: UsageCache) {
+function render(results: HTMLElement, agents: AgentUsage[], previous: UsageCache, exa?: number | null) {
   const groups = new Map<UsageProvider, Map<string, UsageGroup>>();
   const stale: { agent: Agent; snapshot: Snapshot; live?: UsageGroup }[] = [];
   const issues = element('ul', 'usage-issues');
@@ -199,13 +202,21 @@ function render(results: HTMLElement, agents: AgentUsage[], previous: UsageCache
     const rows = groups.get(provider);
     if (rows) content.push(providerCard(providers[provider], rows, now));
   }
+  if (exa !== undefined) {
+    const card = element('section', 'settings-card usage-provider');
+    const metrics = element('ul', 'usage-metrics');
+    metrics.append(exa === null ? element('li', 'usage-unavailable', 'Credit balance unavailable')
+      : creditMetric('Team credit balance (USD)', exa));
+    card.append(element('h3', '', 'Exa'), metrics);
+    content.push(card);
+  }
   if (issues.children.length) {
     const card = element('section', 'settings-card usage-provider');
     card.append(element('h3', '', 'Agents without current usage data'), issues);
     content.push(card);
   }
   results.replaceChildren(...content);
-  if (!agents.length) return 'No agents';
+  if (!agents.length && !content.length) return 'No agents';
   if (!content.length) return 'No providers configured';
   return '';
 }
@@ -263,13 +274,13 @@ function mountUsage() {
       const response = await request('/api/usage');
       if (response.status === 401 || response.status === 403) return denyAccess();
       if (!response.ok) throw new Error();
-      const { agents }: { agents: Agent[] } = await response.json();
+      const { agents, exa }: { agents: Agent[]; exa?: number | null } = await response.json();
       agents.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
       const challenge = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
       const batch = await Promise.all(agents.map(agent => loadAgent(agent, challenge)));
       if (batch.some(result => 'error' in result && result.accessRevoked)) return denyAccess();
       const scrollTop = scroller.scrollTop;
-      status.textContent = render(results, batch, previous);
+      status.textContent = render(results, batch, previous, exa);
       if (!section.hidden) scroller.scrollTop = scrollTop;
     } catch {
       status.setAttribute('data-error', '');

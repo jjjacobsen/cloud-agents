@@ -17,3 +17,16 @@ export type HostInventory = HostCapacity & { type: 'inventory'; revision: string
 export type CreateVm = VmSize & { type: 'create'; id: string } & (
   { source?: string; storage?: never } | { storage: string; source?: never }
 );
+
+const kvmCreationStages = [
+  'check-request', 'copy-disk', 'configure-vm', 'boot-vm', 'check-guest', 'reboot-vm',
+  'prepare-clone', 'install-runner', 'update-runner', 'start-runner', 'finish-setup',
+] as const;
+export type KvmCreationStage = typeof kvmCreationStages[number];
+export const validKvmCreationStage = (stage: unknown): stage is KvmCreationStage =>
+  kvmCreationStages.some(value => value === stage);
+export type CreateVmState = { type: 'state'; id: string; status: 'creating' | 'ready' | 'failed'; stage?: KvmCreationStage };
+export type PendingProvisioning = { id: string; name: string; status: 'creating' | 'connecting' };
+export type ProvisioningJob = Pick<PendingProvisioning, 'id' | 'name'> & {
+  host: string; status: PendingProvisioning['status'] | 'ready' | 'failed'; stage?: KvmCreationStage; hostConnected: boolean;
+};

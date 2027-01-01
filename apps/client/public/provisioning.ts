@@ -2,15 +2,33 @@ import { enhanceSelect, refreshSelect } from './controls.ts';
 import { setupCopy } from './copy.ts';
 import { openTerminal } from './terminal.ts';
 import type { AgentLayout } from '../../../packages/protocol/index.ts';
-import type { HostAndroid, HostCapacity as Capacity, HostPlatform, VmArch, VmSize as Sizes } from '../../../packages/protocol/provisioning.ts';
+import type { HostAndroid, HostCapacity as Capacity, HostPlatform, KvmCreationStage, ProvisioningJob as Job,
+  VmArch, VmSize as Sizes } from '../../../packages/protocol/provisioning.ts';
 
 type Host = Capacity & HostPlatform & { id: string; busy: boolean };
-type Job = { id: string; host: string; name: string; status: 'creating' | 'connecting' | 'ready' | 'failed' };
-type Focus = Pick<Job, 'host' | 'name'> & { id?: string; started?: number; previousId?: string; error?: string; fromList?: boolean };
+type Focus = Partial<Pick<Job, 'host' | 'name' | 'id'>> & { started?: number; previousId?: string; error?: string; fromList?: boolean };
 type Create = Pick<Job, 'host' | 'name'> & { group: string } & (Sizes & { storage?: string } | { source: string });
 const groupField = '<label>Group<select name="group" data-select-search></select></label>';
 const timeout = 10_000;
 const active = (job: Job) => job.status === 'creating' || job.status === 'connecting';
+const stageLabels: Record<KvmCreationStage, string> = {
+  'check-request': 'Checking the creation request',
+  'copy-disk': 'Copying the VM disk',
+  'configure-vm': 'Configuring the VM',
+  'boot-vm': 'Booting the VM',
+  'check-guest': 'Waiting for guest setup and checking isolation',
+  'reboot-vm': 'Rebooting to apply the guest identity',
+  'prepare-clone': 'Preparing the cloned guest',
+  'install-runner': 'Installing the runner',
+  'update-runner': 'Updating the runner',
+  'start-runner': 'Starting the runner and checking its connection',
+  'finish-setup': 'Finalizing VM setup',
+};
+
+export function provisioningPath(id: string) {
+  return `/settings/agents?${new URLSearchParams({ provisioning: id })}`;
+}
+
 let provision: ReturnType<typeof mountProvisioning> | undefined;
 let refreshHosts: (() => Promise<void>) | undefined;
 
@@ -54,8 +72,10 @@ async function loadProvisioning(signal: AbortSignal): Promise<{ hosts: Host[]; j
   return response.json();
 }
 
-export function setupProvisioning(onRoute: () => void, layout: () => AgentLayout | undefined) {
-  (provision ??= mountProvisioning(onRoute, layout)).refresh();
+export function setupProvisioning(onRoute: () => void, layout: () => AgentLayout | undefined, admin = true) {
+  document.querySelector<HTMLElement>('#provisioning')!.hidden = !admin;
+  if (admin) provision ??= mountProvisioning(onRoute, layout);
+  provision?.refresh();
 }
 
 export function setupHosts() {
@@ -165,6 +185,7 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
     </div>
     <section class="settings-card provisioning-progress" aria-labelledby="provisioning-progress-title" hidden>
       <h3 id="provisioning-progress-title" tabindex="-1"></h3>
+      <progress max="6" aria-label="VM setup milestones"></progress>
       <p class="save-status" role="status"></p>
       <button type="button" class="secondary">Back to agents</button>
     </section>
@@ -195,6 +216,7 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   const list = overview.querySelector<HTMLElement>('.provisioning-jobs')!;
   const progress = mount.querySelector<HTMLElement>('.provisioning-progress')!;
   const title = progress.querySelector('h3')!;
+  const meter = progress.querySelector('progress')!;
   const progressStatus = progress.querySelector<HTMLElement>('.save-status')!;
   const dialog = mount.querySelector('dialog')!;
   const form = dialog.querySelector('form')!;
@@ -214,8 +236,10 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   enhanceSelect(groupSelect);
 
   function showGroups(field: HTMLSelectElement) {
+    const selected = field.value;
     const options = (layout() ?? []).flatMap(item => typeof item === 'string' ? [] : [new Option(item.name, item.id)]);
     field.replaceChildren(new Option('Ungrouped', ''), ...options);
+    field.value = options.some(option => option.value === selected) ? selected : '';
     field.closest<HTMLElement>('.select-field')!.hidden = !options.length;
     refreshSelect(field);
   }
@@ -223,12 +247,19 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   let hosts: Host[] | undefined;
   let storageHost: string | undefined;
   let jobs: Job[] = [];
+  const jobRows = new Map<string, { row: HTMLElement; label: HTMLElement; button: HTMLButtonElement }>();
+  let progressKey: string | number | undefined;
   let request: AbortController | undefined;
   let timer: number | undefined;
   let submitting = false;
 
   const visible = () => location.pathname === '/settings/agents' && !mount.closest('[hidden]');
-  const focused = () => visible() ? history.state?.provisioning as Focus | undefined : undefined;
+  function focused(): Focus | undefined {
+    if (!visible()) return;
+    const id = new URLSearchParams(location.search).get('provisioning');
+    const target: Focus | undefined = history.state?.provisioning;
+    return id ? target?.id === id ? target : { id } : target;
+  }
 
   function showStorages(host: Host | undefined) {
     const stores = host?.kind === 'proxmox' ? host.storages : undefined;
@@ -301,45 +332,83 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   }
 
   function showJobs(next: Job[]) {
-    if (JSON.stringify(next) === JSON.stringify(jobs)) return;
     jobs = next;
-    list.replaceChildren(...jobs.filter(job => job.status !== 'ready').map(job => {
-      const row = document.createElement('p');
-      row.textContent = `${job.name}: ${job.status === 'failed' ? 'Failed' : job.status === 'creating' ? 'Creating…' : 'Connecting…'}`;
-      row.toggleAttribute('data-error', job.status === 'failed');
-      if (active(job)) {
+    const visibleJobs = jobs.filter(job => job.status !== 'ready');
+    const ids = new Set(visibleJobs.map(job => job.id));
+    for (const [id, { row }] of jobRows) {
+      if (ids.has(id)) continue;
+      row.remove();
+      jobRows.delete(id);
+    }
+    for (const { id, name, status } of visibleJobs) {
+      let entry = jobRows.get(id);
+      if (!entry) {
+        const row = document.createElement('div');
+        row.className = 'provisioning-job';
+        const label = document.createElement('span');
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'secondary';
         button.textContent = 'View progress';
-        button.setAttribute('aria-label', `View progress for ${job.name}`);
-        button.addEventListener('click', () => enterProgress(job));
-        row.append(' ', button);
+        button.addEventListener('click', () => enterProgress({ id }));
+        row.append(label, button);
+        list.append(row);
+        jobRows.set(id, entry = { row, label, button });
       }
-      return row;
-    }));
+      text(entry.label, `${name}: ${status === 'failed' ? 'Failed' : status === 'creating' ? 'Creating…' : 'Connecting…'}`);
+      entry.label.toggleAttribute('data-error', status === 'failed');
+      entry.button.setAttribute('aria-label', `View progress for ${name}`);
+    }
   }
 
   function showProgress(message: string, error = false) {
+    meter.style.visibility = error ? 'hidden' : '';
+    meter.removeAttribute('value');
     progressStatus.toggleAttribute('data-error', error);
     text(progressStatus, message);
   }
 
+  function showJobProgress(job: Job) {
+    const stage = job.stage && stageLabels[job.stage];
+    if (job.status === 'failed') {
+      showProgress(`Agent creation failed. ${stage ? `Last step: ${stage}. ` : ''}Check the host worker logs`, true);
+    } else if (job.status === 'ready') showProgress('Opening settings…');
+    else if (job.status === 'connecting') showProgress('Waiting for the agent to connect…');
+    else if (!job.hostConnected) showProgress('Waiting for the host to reconnect…');
+    else showProgress(stage ? `${stage}…` : 'Creating VM…');
+    if (job.status === 'ready') meter.value = meter.max;
+    else if (job.status === 'connecting') meter.value = 5;
+    else if (job.stage && job.hostConnected && job.status === 'creating') {
+      const completed: Record<KvmCreationStage, number> = {
+        'check-request': 0, 'copy-disk': 1, 'configure-vm': 1, 'boot-vm': 2, 'check-guest': 2,
+        'reboot-vm': 2, 'prepare-clone': 3, 'install-runner': 3, 'update-runner': 3,
+        'start-runner': 4, 'finish-setup': 5,
+      };
+      meter.value = completed[job.stage];
+    }
+  }
+
   function syncFocus() {
     const target = focused();
-    const wasFocused = !progress.hidden;
     mount.toggleAttribute('data-focused', Boolean(target));
     overview.hidden = Boolean(target);
     progress.hidden = !target;
-    if (target) {
-      title.textContent = target.name;
-      showProgress(target.error ?? 'Checking creation status…', Boolean(target.error));
-      title.focus();
-    } else if (wasFocused && visible()) open.focus();
+    const key = target?.started ?? target?.id;
+    if (target && progressKey !== key) {
+      const job = jobs.find(job => job.id === target.id);
+      text(title, job?.name ?? target.name ?? 'Creation progress');
+      if (job) showJobProgress(job);
+      else showProgress(target.error ?? 'Checking creation status…', Boolean(target.error));
+      title.focus({ preventScroll: true });
+    } else if (!target && progressKey !== undefined && visible()) {
+      const button = typeof progressKey === 'string' ? jobRows.get(progressKey)?.button : undefined;
+      (button ?? open).focus({ preventScroll: true });
+    }
+    progressKey = key;
   }
 
   function enterProgress(target: Focus) {
-    history.pushState({ provisioning: { ...target, fromList: visible() } }, '', '/settings/agents');
+    history.pushState({ provisioning: { ...target, fromList: visible() } }, '', target.id ? provisioningPath(target.id) : '/settings/agents');
     onRoute();
   }
 
@@ -354,19 +423,15 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
       showProgress(waiting ? 'Checking creation status…' : 'Could not find the creation request', !waiting);
       return waiting;
     }
+    text(title, job.name);
+    showJobProgress(job);
     if (job.status === 'ready') {
-      showProgress('Opening settings…');
       history.replaceState(null, '', `/settings/agents?${new URLSearchParams({ agent: job.id, tab: 'general' })}`);
       onRoute();
       return false;
     }
-    if (!target.id) history.replaceState({ provisioning: { ...target, id: job.id } }, '');
-    if (job.status === 'failed') {
-      showProgress('Agent creation failed. Check the host worker logs', true);
-      return false;
-    }
-    showProgress(job.status === 'creating' ? 'Creating VM…' : 'Connecting agent…');
-    return true;
+    if (!target.id) history.replaceState({ provisioning: { ...target, id: job.id } }, '', provisioningPath(job.id));
+    return active(job);
   }
 
   async function load(signal: AbortSignal) {
@@ -396,6 +461,8 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
   function refresh() {
     window.clearTimeout(timer);
     if (!visible()) {
+      request?.abort();
+      request = undefined;
       dialog.close();
       return;
     }
@@ -426,10 +493,7 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
     }
   });
   open.addEventListener('click', () => {
-    name.value = '';
     showGroups(groupSelect);
-    for (const field of fields) field.value = field.defaultValue;
-    details.open = false;
     updateControls();
     dialog.showModal();
     refresh();
@@ -444,9 +508,10 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
 
   async function submit(agent: Create, activeDialog: HTMLDialogElement) {
     if (submitting) return;
-    const { host, name } = agent;
+    const { host, name: requestedName } = agent;
     const group = layout()?.find(item => typeof item !== 'string' && item.id === agent.group);
-    const target = { host, name: typeof group === 'object' ? `${group.name} - ${name}` : name, started: Date.now(), previousId: jobs.find(job => job.host === host)?.id };
+    const target = { host, name: typeof group === 'object' ? `${group.name} - ${requestedName}` : requestedName,
+      started: Date.now(), previousId: jobs.find(job => job.host === host)?.id };
     submitting = true;
     request?.abort();
     request = undefined;
@@ -471,15 +536,22 @@ function mountProvisioning(onRoute: () => void, layout: () => AgentLayout | unde
       result = undefined;
     }
     submitting = false;
+    if (activeDialog === dialog && result && 'id' in result) {
+      name.value = '';
+      groupSelect.value = '';
+      refreshSelect(groupSelect);
+      for (const field of fields) field.value = field.defaultValue;
+      details.open = false;
+    }
     const current = focused();
     if (current?.started === target.started) {
-      if (result) {
+      if (result && 'id' in result) {
+        history.replaceState({ provisioning: { ...current, ...result } }, '', provisioningPath(result.id));
+        text(title, result.name);
+        showProgress('Creation request accepted');
+      } else if (result) {
         history.replaceState({ provisioning: { ...current, ...result } }, '');
-        if ('error' in result) showProgress(result.error, true);
-        else {
-          text(title, result.name);
-          showProgress('Creating VM…');
-        }
+        showProgress(result.error, true);
       } else showProgress('Checking creation status…');
     }
     updateControls();
@@ -863,6 +935,7 @@ function mountMachine(section: HTMLElement, onMissing: () => void) {
       updateResize();
     } else if (action === 'duplicate') {
       duplicateName.value = '';
+      duplicateGroup.value = '';
       provision!.showGroups(duplicateGroup);
       duplicateDialog.showModal();
       updateControls();

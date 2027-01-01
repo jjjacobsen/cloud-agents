@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +20,24 @@ import { allowInvite } from './access-group.ts';
 import { accessIdentity, cloudflare } from './cloudflare.ts';
 import { systemStatus } from './system.ts';
 import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, memberGrantAvailable, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
-import { agentInstructions, saveAgentLayout, settings, updateAgentInstructions, updateSettings } from './settings.ts';
+import { agentInstructions, agentModels, saveAgentLayout, settings, updateAgentInstructions, updateAgentModels, updateSettings } from './settings.ts';
+
+async function exaBalance() {
+  const path = join(homedir(), '.config', 'cloud-agents', 'exa-billing-key');
+  if (!existsSync(path)) return undefined;
+  try {
+    const key = readFileSync(path, 'utf8').trim();
+    const response = await fetch('https://api.exa.ai/admin/billing/balance', {
+      headers: { Authorization: `Bearer ${key}`, 'Exa-Beta': 'admin-api-2026-12-09' },
+      redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+    const { balanceDollars } = await response.json();
+    return Number.isFinite(balanceDollars) ? balanceDollars : null;
+  } catch {
+    return null;
+  }
+}
 
 const publicOrigin = cloudflare && `https://${cloudflare.hostname}`;
 
@@ -292,6 +309,31 @@ export async function api(
     if (!current || !allowed(current, agent)) return fail(res, 403, 'Agent access required');
     return json(res, 200, result);
   }
+  const modelAgent = path?.match(/^\/api\/models\/([a-z0-9-]{1,32})$/)?.[1];
+  if (path === '/api/models' || modelAgent) {
+    const method = modelAgent ? 'POST' : 'GET';
+    if (req.method !== method) {
+      res.setHeader('Allow', method);
+      return fail(res, 405, 'Method not allowed');
+    }
+    if (!device) return fail(res, 401, 'Pair this device first');
+    if (!modelAgent) return json(res, 200, agentModels(id => allowed(device, id)));
+    if (!allowed(device, modelAgent)) return fail(res, 403, 'Agent access required');
+    const body = await readBody(req, res);
+    if (!body) return;
+    const current = identify(req);
+    if (!current || !allowed(current, modelAgent)) return fail(res, 403, 'Agent access required');
+    if (installationBackupActive() || managing(modelAgent)) return fail(res, 409, 'VM operation in progress');
+    let result;
+    try {
+      result = updateAgentModels(modelAgent, body);
+    } catch (error) {
+      if (error instanceof Error && !('code' in error)) return fail(res, 400, error.message);
+      throw error;
+    }
+    sync();
+    return json(res, 200, result);
+  }
   const history = path?.match(/^\/api\/history\/([a-z0-9-]{1,32})\/([1-9]\d{0,15})$/);
   const image = path?.match(/^\/api\/images\/([a-z0-9-]{1,32})\/([a-f0-9]{64})$/);
   const feedback = path?.match(/^\/api\/feedback\/([a-z0-9-]{1,32})$/)?.[1];
@@ -430,7 +472,11 @@ export async function api(
     return device ? fail(res, 403, 'Admin access required') : fail(res, 401, 'Pair this device first');
   }
   if (path === '/api/resources') return json(res, 200, resources());
-  if (path === '/api/usage') return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })) });
+  if (path === '/api/usage') {
+    const exa = await exaBalance();
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+    return json(res, 200, { agents: settings().agents.map(({ id, name }) => ({ id, name })), exa });
+  }
   if (usage) {
     const body = await readBody(req, res);
     if (!body) return;

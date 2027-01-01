@@ -12,6 +12,7 @@ import { setupBackupSchedule } from './backup-schedule.ts';
 import { setupRuns, renderRun } from './runs.ts';
 import { openAutomation, resetAutomations, setupAgentAutomations, setupAutomations, syncAutomationAccess } from './automations.ts';
 import { setupSystem } from './system.ts';
+import type { PendingProvisioning } from '../../../packages/protocol/provisioning.ts';
 import { setupSidebar } from './sidebar.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
@@ -71,7 +72,7 @@ const deviceList = document.querySelector('#device-list')!;
 const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
 const devicesError = document.querySelector('#devices-error')!;
 const deviceRows = new Map<string, ReturnType<typeof createDeviceRow>>();
-const memberSections = new Set(['devices', 'instructions', 'automations', 'voice', 'notifications']);
+const memberSections = new Set(['devices', 'agents', 'instructions', 'automations', 'voice', 'notifications']);
 const instructionsList = document.querySelector('#instructions-list')!;
 const instructionsTemplate = document.querySelector<HTMLTemplateElement>('#instructions-form')!;
 const instructionsStatus = document.querySelector<HTMLElement>('#instructions-status')!;
@@ -136,6 +137,7 @@ preview.querySelector('button')!.addEventListener('click', () => preview.close()
 let agents: Agent[] = [];
 let grantable = new Set<string>();
 let agentLayout: AgentLayout | undefined;
+let pendingJobs: PendingProvisioning[] = [];
 const getAgentLayout = () => agentLayout;
 let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
 let selected: Chat | undefined;
@@ -143,7 +145,9 @@ let currentDevice: Device | undefined;
 
 let settingsSection: string | undefined;
 let agentSettingsRoute = '';
-let settings: Settings | undefined;
+type AgentModels = Omit<Settings['agents'][number], 'instructions'>;
+type SettingsData = Settings | { agents: AgentModels[] };
+let settings: SettingsData | undefined;
 let loadingSettings = false;
 let savingSettings = false;
 let creatingInvite = false;
@@ -265,7 +269,9 @@ feedbackButton.onclick = () => {
 };
 const agentSettingsButton = document.querySelector<HTMLButtonElement>('#open-agent-settings')!;
 agentSettingsButton.onclick = () => {
-  if (currentDevice?.admin && selected && !conversation.hidden) navigate(agentSettingsPath(selected.id, 'general', selected));
+  if (currentDevice && selected && !conversation.hidden) {
+    navigate(agentSettingsPath(selected.id, currentDevice.admin ? 'general' : 'models', selected));
+  }
 };
 const automationButton = document.querySelector<HTMLButtonElement>('#new-chat-automation')!;
 const automationDialog = document.querySelector<HTMLDialogElement>('#automation-dialog')!;
@@ -802,7 +808,7 @@ function renderMetadata(next: View) {
   if (git.textContent !== (next.gitStatus ?? '')) git.textContent = next.gitStatus ?? '';
   if (next.modelRequired) {
     context.textContent = '';
-    if (currentDevice?.admin && selected) {
+    if (currentDevice && selected) {
       const link = document.createElement('a');
       link.href = agentSettingsPath(selected.id, 'models', selected);
       link.textContent = 'Set model';
@@ -1194,7 +1200,7 @@ function selectChat(agent: Chat | undefined) {
   const previous = selected;
   selected = agent;
   feedbackButton.hidden = !feedbackAgent();
-  agentSettingsButton.hidden = !agent || !currentDevice?.admin;
+  agentSettingsButton.hidden = !agent || !currentDevice;
   automationButton.hidden = !agent;
   appsButton.hidden = !currentDevice || !agent || !/^[a-z0-9-]{1,32}$/.test(agent.id);
   deviceButton.hidden = !agent?.android;
@@ -1254,7 +1260,7 @@ function renderSidebar() {
   const entries = !currentDevice || listState ? agents : agents.map<Agent>(agent =>
     agent.status === 'finished' && (!agent.finishedRunId || localStorage.getItem(readRunPrefix() + agent.id) === agent.finishedRunId)
       ? { ...agent, status: 'idle' } : agent);
-  agentSidebar.render(currentDevice, entries, agentLayout, selected?.id, listState);
+  agentSidebar.render(currentDevice, entries, agentLayout, selected?.id, listState, pendingJobs);
 }
 
 function markFinishedRead() {
@@ -1342,12 +1348,14 @@ function syncRoute() {
       if (previous !== settingsSection || !settings || id && !settings.agents.some(agent => agent.id === id)) void loadSettings(currentDevice!);
     }
     renderAgentSettings(changed);
-    setupProvisioning(syncRoute, getAgentLayout);
+    setupProvisioning(syncRoute, getAgentLayout, currentDevice!.admin);
   } else if (previous === 'agents') {
     agentSettingsRoute = '';
     showAgentNavigation();
-    setupMachine(machine, '', returnToAgents);
-    setupProvisioning(syncRoute, getAgentLayout);
+    if (currentDevice?.admin) {
+      setupMachine(machine, '', returnToAgents);
+      setupProvisioning(syncRoute, getAgentLayout);
+    }
   }
   if (!settingsSection) {
     if (previous) renderAgent();
@@ -1421,6 +1429,8 @@ function showPairing(error = '') {
   agents = [];
   grantable.clear();
   agentLayout = undefined;
+  pendingJobs = [];
+  setupProvisioning(syncRoute, getAgentLayout, false);
   listState = 'connecting';
   settingsSection = undefined;
   agentSettingsRoute = '';
@@ -1466,9 +1476,11 @@ function startSession(profile: Device) {
   document.body.classList.remove('loading', 'pairing');
   openSettings.hidden = false;
   for (const link of settingsNav.querySelectorAll('a')) link.hidden = !sectionAllowed(link.pathname.split('/').at(-1)!, profile);
+  settingsNav.querySelector('a[href="/settings/agents"]')!.textContent = profile.admin ? 'Agents' : 'Models';
+  agentSettingsButton.querySelector('span')!.textContent = profile.admin ? 'Agent settings' : 'Models';
   syncRoute();
   stopDirectory = connect('/agents', data => {
-    const message: { type: 'agents'; agents: Agent[]; grantable?: string[]; completed?: string; message?: string; thread?: string; slug?: string; layout?: AgentLayout } = JSON.parse(data);
+    const message: { type: 'agents'; agents: Agent[]; pending?: PendingProvisioning[]; grantable?: string[]; completed?: string; message?: string; thread?: string; slug?: string; layout?: AgentLayout } = JSON.parse(data);
     if (message.completed) void completionAlert(message.completed, message.message, message.thread, message.slug);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
@@ -1482,6 +1494,7 @@ function startSession(profile: Device) {
       message.agents.some(agent => agent.id === active && agent.status !== 'offline');
     agents = message.agents;
     agentLayout = message.layout;
+    pendingJobs = message.pending ?? [];
     listState = undefined;
     syncAgents();
     if (changed) runs.refreshNames();
@@ -1561,6 +1574,7 @@ function agentSettingsChat(params: URLSearchParams) {
 }
 
 function agentSettingsTab(params: URLSearchParams) {
+  if (!currentDevice?.admin) return 'models';
   // GitHub manifest redirects do not include a tab.
   if (['code', 'state', 'error'].some(key => params.has(key))) return 'workspace';
   const tab = params.get('tab');
@@ -1579,6 +1593,7 @@ function showAgentNavigation(id?: string, tab?: string, name = 'Agent settings',
   if (settingsTitle.textContent !== title) settingsTitle.textContent = title;
   if (!id) return;
   for (const link of agentTabs) {
+    link.hidden = !currentDevice?.admin && link.dataset.tab !== 'models';
     const path = agentSettingsPath(id, link.dataset.tab!, chat);
     if (link.getAttribute('href') !== path) link.href = path;
     setCurrentPage(link, link.dataset.tab === tab);
@@ -1591,7 +1606,7 @@ function returnToAgents() {
   void loadSettings(currentDevice!);
 }
 
-function renderAgentList(next: Settings['agents']) {
+function renderAgentList(next: AgentModels[]) {
   const ids = new Set(next.map(agent => agent.id));
   for (const [id, row] of agentRows) {
     if (ids.has(id)) continue;
@@ -1605,7 +1620,7 @@ function renderAgentList(next: Settings['agents']) {
     if (!row) {
       row = document.createElement('li');
       const link = document.createElement('a');
-      link.href = agentSettingsPath(id, 'general');
+      link.href = agentSettingsPath(id, currentDevice!.admin ? 'general' : 'models');
       row.append(link);
       agentRows.set(id, row);
       agentSettingsList.append(row);
@@ -1616,21 +1631,24 @@ function renderAgentList(next: Settings['agents']) {
   noSettingsAgents.hidden = Boolean(next.length);
 }
 
-function getAgentEditor(agent: Settings['agents'][number]) {
+function getAgentEditor(agent: AgentModels & { instructions?: string }) {
   const { id } = agent;
   let editor = editors.get(id);
   if (!editor) {
     editor = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLElement;
+    if (!currentDevice!.admin) editor.querySelectorAll('[data-agent-tab]:not([data-agent-tab="models"])').forEach(panel => panel.remove());
     for (const form of editor.querySelectorAll<HTMLFormElement>('form[data-scope]')) form.dataset.id = id;
-    const form = editor.querySelector<HTMLFormElement>('[data-scope="agent"]')!;
-    form.querySelector('.preview-button')!.addEventListener('click', () => showPreview(form));
+    const general = editor.querySelector<HTMLFormElement>('[data-scope="agent"]');
+    general?.querySelector('.preview-button')!.addEventListener('click', () => showPreview(general));
     editors.set(id, editor);
     agentEditors.append(editor);
   }
-  const form = editor.querySelector<HTMLFormElement>('[data-scope="agent"]')!;
-  setSettingsField(form.querySelector('input')!, agent.name);
-  setSettingsField(form.querySelector('textarea')!, agent.instructions);
-  updateSettingsSave(form);
+  const form = editor.querySelector<HTMLFormElement>('[data-scope="agent"]');
+  if (form) {
+    setSettingsField(form.querySelector('input')!, agent.name);
+    setSettingsField(form.querySelector('textarea')!, agent.instructions!);
+    updateSettingsSave(form);
+  }
   return editor;
 }
 
@@ -1651,10 +1669,10 @@ function renderAgentSettings(routeChanged = false) {
   agentOverview.hidden = nested;
   settingsAgentNotFound.hidden = !settings || !id || nested;
   showAgentNavigation(nested ? id! : undefined, tab, agent?.name, agentSettingsChat(params));
-  const title = nested ? agentTabs.find(link => link.dataset.tab === tab)!.textContent : 'Agents';
+  const title = nested ? agentTabs.find(link => link.dataset.tab === tab)!.textContent : currentDevice!.admin ? 'Agents' : 'Models';
   if (agentSettingsTitle.textContent !== title) agentSettingsTitle.textContent = title;
   if (focusTitle) agentSettingsTitle.focus({ preventScroll: true });
-  setupMachine(machine, tab === 'vm' ? agent?.id ?? '' : '', returnToAgents);
+  if (currentDevice!.admin) setupMachine(machine, tab === 'vm' ? agent?.id ?? '' : '', returnToAgents);
   const editor = agent && getAgentEditor(agent);
   for (const entry of editors.values()) entry.hidden = entry !== editor;
   if (!editor || !agent) return;
@@ -1667,7 +1685,7 @@ function renderAgentSettings(routeChanged = false) {
         initializedAgentTabs.add(panel);
         form.querySelector<HTMLElement>('.model-catalog-status')!.hidden = true;
         form.querySelector<HTMLElement>('.save-actions')!.hidden = false;
-        modelFields(form, agent, updateSettingsSave);
+        modelFields(form, { instructions: '', ...agent }, updateSettingsSave);
         updateSettingsSave(form);
       }
     } else if (tab === 'backups' || tab === 'automations') {
@@ -1921,7 +1939,8 @@ function setupWorkspace(editor: HTMLElement, agentId: string) {
 }
 
 function showPreview(form: HTMLFormElement) {
-  const layers = [settings!.system, settings!.global, form.querySelector('textarea')!.value];
+  if (!settings || !('global' in settings)) return;
+  const layers = [settings.system, settings.global, form.querySelector('textarea')!.value];
   preview.querySelectorAll('li p').forEach((text, index) => {
     text.textContent = layers[index] || 'None';
   });
@@ -1929,22 +1948,27 @@ function showPreview(form: HTMLFormElement) {
   preview.querySelector('ol')!.scrollTop = 0;
 }
 
-function applySettings(next: Settings) {
+function applySettings(next: SettingsData) {
+  if ('global' in next) {
+    setSettingsField(globalForm.querySelector('textarea')!, next.global);
+    updateSettingsSave(globalForm);
+    globalForm.hidden = false;
+  } else if (memberAgentIds) {
+    next.agents = next.agents.filter(({ id }) => memberAgentIds!.has(id));
+  }
   settings = next;
-  setSettingsField(globalForm.querySelector('textarea')!, next.global);
-  updateSettingsSave(globalForm);
-  globalForm.hidden = false;
   renderAgentList(next.agents);
 }
 
 async function loadSettings(device: Device) {
   if (loadingSettings || savingSettings) return;
   const previous = settings;
+  const grants = memberAgentIds;
   loadingSettings = true;
   settingsStatus.removeAttribute('data-error');
   if (!settings) settingsStatus.textContent = 'Loading settings…';
   try {
-    const next = await api<Settings>('/api/settings');
+    const next = device.admin ? await api<Settings>('/api/settings') : await api<{ agents: AgentModels[] }>('/api/models');
     if (currentDevice !== device || settings !== previous || savingSettings) return;
     applySettings(next);
     settingsStatus.textContent = '';
@@ -1955,10 +1979,14 @@ async function loadSettings(device: Device) {
   } finally {
     if (currentDevice === device) {
       loadingSettings = false;
+      if (!device.admin && grants !== memberAgentIds && settingsSection === 'agents' && !savingSettings) {
+        void loadSettings(device);
+        return;
+      }
       if (settingsSection === 'agents') {
         const wasHidden = agentOverview.hidden;
         renderAgentSettings();
-        if (wasHidden && !agentOverview.hidden) setupProvisioning(syncRoute, getAgentLayout);
+        if (device.admin && wasHidden && !agentOverview.hidden) setupProvisioning(syncRoute, getAgentLayout);
       }
     }
   }
@@ -2271,6 +2299,10 @@ function syncMemberSettings(profile: Device) {
   memberAgentIds = new Set(agents.map(({ id }) => id));
   pruneInstructions(memberAgentIds);
   syncAutomationAccess(agents);
+  if (settings && settings.agents.some(({ id }) => !memberAgentIds!.has(id))) {
+    applySettings({ agents: settings.agents });
+    if (settingsSection === 'agents') renderAgentSettings();
+  }
   if (settingsSection === 'instructions') void loadInstructions(profile);
 }
 
@@ -2318,9 +2350,10 @@ settingsPage.addEventListener('submit', async event => {
   if (!scope) return;
   event.preventDefault();
   const device = currentDevice;
-  if (!device?.admin || savingSettings || settingsSaveButton(form).ariaDisabled === 'true') return;
+  if (!device || (!device.admin && scope !== 'models') || savingSettings || settingsSaveButton(form).ariaDisabled === 'true') return;
   const name = form.querySelector<HTMLInputElement>('input[name="name"]');
   const instructions = form.querySelector('textarea');
+  const grants = memberAgentIds;
   const submittedName = name?.value;
   const submittedInstructions = instructions?.value;
   const choices = changedModelChoices(form);
@@ -2337,13 +2370,21 @@ settingsPage.addEventListener('submit', async event => {
   status.removeAttribute('data-error');
   status.textContent = 'Saving…';
   try {
-    const next = await api<Settings>('/api/settings', body);
-    if (currentDevice !== device) return;
-    const agent = next.agents.find(entry => entry.id === id);
-    if (name) setSettingsField(name, agent!.name, submittedName);
-    if (instructions) setSettingsField(instructions, agent?.instructions ?? next.global, submittedInstructions);
-    saveModelChoices(form, choices);
-    applySettings(next);
+    if (!device.admin) {
+      const saved = await api<AgentModels>(`/api/models/${encodeURIComponent(id!)}`, choices);
+      if (currentDevice !== device || !form.isConnected) return;
+      const agent = settings?.agents.find(entry => entry.id === id);
+      if (agent) Object.assign(agent, saved);
+      saveModelChoices(form, choices);
+    } else {
+      const next = await api<Settings>('/api/settings', body);
+      if (currentDevice !== device) return;
+      const agent = next.agents.find(entry => entry.id === id);
+      if (name) setSettingsField(name, agent!.name, submittedName);
+      if (instructions) setSettingsField(instructions, agent?.instructions ?? next.global, submittedInstructions);
+      saveModelChoices(form, choices);
+      applySettings(next);
+    }
     if (settingsSection === 'agents') renderAgentSettings();
     status.textContent = settingsChanged(form) ? '' : 'Saved';
   } catch (error) {
@@ -2353,6 +2394,7 @@ settingsPage.addEventListener('submit', async event => {
   } finally {
     if (currentDevice === device) {
       savingSettings = false;
+      if (!device.admin && grants !== memberAgentIds && settingsSection === 'agents') void loadSettings(device);
       settingsPage.querySelectorAll<HTMLFormElement>('form[data-scope]').forEach(updateSettingsSave);
     }
   }

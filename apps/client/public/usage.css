@@ -8,7 +8,7 @@
 #usage .usage-header h2 { margin: 0; }
 #usage button[aria-disabled="true"] { opacity: .55; cursor: default; }
 #usage .usage-provider { padding-block: 10px; }
-#usage :is(.usage-groups, .usage-metrics, .usage-issues) { margin: 0; padding: 0; list-style: none; }
+#usage :is(.usage-groups, .usage-agents, .usage-metrics, .usage-issues) { margin: 0; padding: 0; list-style: none; }
 #usage .usage-groups { margin-top: 6px; }
 #usage .usage-group {
   display: grid;
@@ -19,7 +19,18 @@
 }
 #usage .usage-group:last-child { padding-bottom: 2px; }
 #usage .usage-group > .usage-limited { grid-column: 1 / -1; }
-#usage .usage-agents { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+#usage .usage-agents { display: flex; flex-wrap: wrap; gap: 4px; }
+#usage .usage-agent {
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: var(--subtle);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+#usage .usage-agents + .usage-meta { margin-top: 4px; }
 #usage .usage-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));

@@ -6,6 +6,7 @@ import { arch } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import type { KvmCreationStage } from '../packages/protocol/provisioning.ts';
 
 export type KvmConfig = { cpus: number; memory: number; disk: number; arch: 'aarch64' | 'x86_64'; revision: string };
 type Status = 'running' | 'stopped' | 'unknown';
@@ -288,7 +289,8 @@ async function group() {
   return gid;
 }
 
-async function install(id: string, config: KvmConfig, input: string, mode: 'base' | 'clone' | 'restore') {
+async function install(id: string, config: KvmConfig, input: string, mode: 'base' | 'clone' | 'restore',
+    report?: (stage: 'copy-disk' | 'configure-vm') => void) {
   const target = pathFor(id);
   await prepareMachineStorage();
   const existing = await stat(target);
@@ -319,8 +321,10 @@ async function install(id: string, config: KvmConfig, input: string, mode: 'base
   try {
     await mkdir(path, { mode: 0o700 });
     const disk = join(path, 'disk');
+    report?.('copy-disk');
     await image(['convert', '-f', 'qcow2', '-O', 'qcow2', input, disk], 20 * minute);
     if (size < requested) await image(['resize', '-f', 'qcow2', disk, `${config.disk}G`], 2 * minute);
+    report?.('configure-vm');
     await writeFile(join(path, 'port'), `${port}\n`, { mode: 0o640 });
     await makeSeed(id, path, work, mode !== 'base');
     await configure(path, config, gid);
@@ -350,15 +354,15 @@ async function install(id: string, config: KvmConfig, input: string, mode: 'base
   }
 }
 
-export async function createMachine(id: string, config: KvmConfig, source?: string): Promise<void> {
+export async function createMachine(id: string, config: KvmConfig, source: string | undefined, report: (stage: KvmCreationStage) => void): Promise<void> {
   await change(async () => {
     config = checkedConfig(config);
-    if (source === undefined) return install(id, config, join(root, 'base.img'), 'base');
+    if (source === undefined) return install(id, config, join(root, 'base.img'), 'base', report);
     const original = pathFor(source);
     await ownedDirectory(original);
     await readConfig(original);
     await requireStopped(source);
-    await install(id, config, join(original, 'disk'), 'clone');
+    await install(id, config, join(original, 'disk'), 'clone', report);
   });
 }
 
@@ -409,15 +413,18 @@ async function waitForBoot(id: string, check: Awaited<ReturnType<typeof bootChec
   throw new Error(isolated ? 'KVM guest did not complete cloud-init or accept pinned SSH' : 'KVM network isolation could not be verified');
 }
 
-export async function startMachine(id: string): Promise<string> {
+export async function startMachine(id: string, report?: (stage: KvmCreationStage) => void): Promise<string> {
   return change(async () => {
+    report?.('boot-vm');
     if (!await readMachineConfig(id)) throw new Error('Missing VM configuration');
     const check = await bootCheck(id);
     await requireStopped(id);
     try {
       await service('start', id, 2 * minute);
+      report?.('check-guest');
       const first = await waitForBoot(id, check);
       if (!first.reseeded) return first.bootId;
+      report?.('reboot-vm');
       await powerOff(id);
       await service('start', id, 2 * minute);
       const next = await waitForBoot(id, check);

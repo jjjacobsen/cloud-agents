@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { guestBackupSocket } from '../packages/protocol/index.ts';
+import type { CreateVmState, KvmCreationStage } from '../packages/protocol/provisioning.ts';
 import { linuxAvailableMemory, sampleResources } from '../packages/protocol/resources.ts';
 import { maintenanceLimit, revision } from '../packages/protocol/revision.ts';
 import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
@@ -32,7 +33,6 @@ const guestTarget = (id: string) => `ubuntu@${id}`;
 class ActionError extends Error {}
 type Sizes = { cpus: unknown; memory: unknown; disk: unknown };
 type Maintenance = 'update' | 'upgrade';
-type State = { type: 'state'; id: string; status: 'creating' | 'ready' | 'failed' };
 type Manage = { id: string; requestId: string } & ({ action: 'resize' } & Sizes |
   { action: 'start' | 'stop' | 'restart' | 'delete' | 'backup' | 'restore' | 'attach-android' | 'detach-android' | Maintenance });
 type Receipt = { request: string; ready: boolean };
@@ -147,7 +147,7 @@ async function checkIdle(id: string) {
   if (status !== 'idle\n') throw new ActionError('Could not check for active guest work');
 }
 
-let state: State | undefined;
+let state: CreateVmState | undefined;
 let socket: WebSocket;
 let exclusive = false;
 let active: string | undefined;
@@ -297,13 +297,18 @@ async function updateGuest(id: string, action: Maintenance) {
   return action === 'upgrade' && output.split('\n').includes('reboot-required');
 }
 
-async function start(id: string, config: KvmConfig, previousBoot?: string) {
+async function start(id: string, config: KvmConfig, previousBoot?: string, report?: (stage: KvmCreationStage) => void) {
   await dropLink(id);
   try {
-    const currentBoot = await startMachine(id);
+    const currentBoot = await startMachine(id, report);
     if (previousBoot === currentBoot) throw new ActionError('Could not verify a new guest boot');
-    if (config.revision !== revision) await updateGuest(id, 'update');
+    if (config.revision !== revision) {
+      report?.('update-runner');
+      await updateGuest(id, 'update');
+    }
+    report?.('start-runner');
     await ready(id);
+    report?.('finish-setup');
     if (config.revision !== revision) await stampMachineRevision(id, revision);
     await enableMachine(id);
   } catch (cause) {
@@ -331,8 +336,13 @@ async function create(id: string, sizes: Sizes, source?: string) {
   if (exclusive || maintaining.size) return send({ type: 'state', id, status: 'failed' });
   exclusive = true;
   active = id;
-  state = { type: 'state', id, status: 'creating' };
-  send(state);
+  let stage: KvmCreationStage = 'check-request';
+  function report(next: KvmCreationStage) {
+    stage = next;
+    state = { type: 'state', id, status: 'creating', stage };
+    send(state);
+  }
+  report(stage);
   let done = false;
   let bootAttempted = false;
   try {
@@ -347,9 +357,11 @@ async function create(id: string, sizes: Sizes, source?: string) {
       }
       const config = await readMachineConfig(id);
       if (!config) throw new ActionError('Missing VM configuration');
-      if (vm.status === 'stopped') await start(id, config);
-      else if (vm.status === 'running' && vm.isolated) await ready(id);
-      else throw new ActionError('Could not verify the existing VM state');
+      if (vm.status === 'stopped') await start(id, config, undefined, report);
+      else if (vm.status === 'running' && vm.isolated) {
+        report('start-runner');
+        await ready(id);
+      } else throw new ActionError('Could not verify the existing VM state');
       done = true;
       return;
     }
@@ -366,27 +378,34 @@ async function create(id: string, sizes: Sizes, source?: string) {
     }
     // Record ownership before the hypervisor can publish a partial VM. Never link it on a later worker boot.
     await saveReceipt(id, { request, ready: false });
-    await createMachine(id, config, source);
+    await createMachine(id, config, source, report);
     bootAttempted = true;
-    await startMachine(id);
+    await startMachine(id, report);
     if (original) {
+      report('prepare-clone');
       await resetClone(id);
-      if (original.revision !== revision) await updateGuest(id, 'update');
+      if (original.revision !== revision) {
+        report('update-runner');
+        await updateGuest(id, 'update');
+      }
     } else {
+      report('install-runner');
       await ssh(id, guestScript('provision'), 16 * minute, await runnerArchive());
       await ssh(id, guestScript('grant'));
     }
+    report('start-runner');
     await ready(id);
+    report('finish-setup');
     await stampMachineRevision(id, revision);
     await enableMachine(id);
     await saveReceipt(id, { request, ready: true });
     done = true;
   } catch (cause) {
-    console.error(`KVM create ${id}: ${cause instanceof ActionError ? cause.message : 'Could not create the VM'}`);
+    console.error(`KVM create ${id} (${stage}): ${cause instanceof ActionError ? cause.message : 'Could not create the VM'}`);
     if (bootAttempted) await abortBoot(id).catch(() => console.error(`Could not return ${id} to its stopped state`));
   } finally {
     await fresh().catch(logInventoryError);
-    state = { type: 'state', id, status: done ? 'ready' : 'failed' };
+    state = { type: 'state', id, status: done ? 'ready' : 'failed', stage };
     exclusive = false;
     active = undefined;
     send(state);

@@ -614,12 +614,12 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   advanced.className = 'local-provider-advanced';
   summary.textContent = 'Advanced';
   advancedFields.className = 'model-fields';
-  advanced.append(summary, advancedFields);
+  advanced.append(summary, local);
   const modelId = localInput('Model ID (skip discovery)', 'text', advancedFields);
   const fallback = localInput('Fallback context length (tokens)', 'text', advancedFields);
   fallback.inputMode = 'numeric';
   fallback.placeholder = '32768';
-  const clearKey = localInput('Clear saved key', 'checkbox', advanced);
+  const clearKey = localInput('Clear saved key', 'checkbox', local);
   const localActions = document.createElement('div');
   localActions.className = 'provider-login-actions local-provider-actions';
   const saveLocal = button('Save endpoint', () => changeLocal({
@@ -633,8 +633,9 @@ function providerLogin(agentId: string, catalog: ModelCatalog, onCatalog: (catal
   localStatus.className = 'provider-status';
   localStatus.setAttribute('role', 'status');
   localActions.append(saveLocal, removeLocal);
-  local.append(localHeading, localFields, advanced, localActions, localStatus);
-  section.append(local);
+  local.prepend(localHeading, localFields, advancedFields);
+  local.append(localActions, localStatus);
+  section.append(advanced);
   let socket: WebSocket | undefined;
   let refreshing = false;
   let changingLocal = false;

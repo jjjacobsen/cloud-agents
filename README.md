@@ -185,11 +185,13 @@ The runner renews credentials for HTTPS Git and `gh`. VM administrators can acce
 
 Each runner registers with a unique lowercase ID. The standalone default is `atlas`. Use `node server.ts --agent nova` in `apps/runner` to name a runner on another host. Open `/c/nova` to select it by display name
 
-In **Settings → Agents → Models → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Credentials stay in the runner's private `auth.json` file. Saving a key does not verify access to every model
+In **Settings → Agents → Models → Provider connections**, choose a provider and use its OAuth prompts or save an API key. For a remote VM, use a device or copy code when available. If browser login redirects to an unreachable localhost page, paste the full redirect URL into the sign-in prompt. The web server forwards credentials to the selected runner. Use only a trusted HTTPS proxy or local SSH tunnel. Members can use **Settings → Models** for their assigned agents. Connections and model selections are shared, not per member. A new sign-in to the same provider replaces its credentials. Anyone with VM access can use sudo to read API keys and OAuth tokens from the runner's `auth.json`. Saving a key does not verify access to every model
 
 **Settings → Resources** shows administrators CPU, RAM and disk use for the client server, hosts and agent VMs. Readings refresh every 10 seconds. Disk shows the Linux root filesystem or the Mac volume that stores Lima VMs, not separate backup drives or Proxmox storage pools
 
 Administrators can open **Settings → Usage** for Codex and OpenCode Go limits and for OpenRouter account and Vercel AI Gateway team balances. Runners query providers on demand. Matching Codex accounts or identical keys for the same provider share one row. Different keys can draw from the same balance. If the key cannot read credits, the balance is unavailable
+
+For Exa credits, put an [Exa admin key](https://exa.ai/docs/reference/admin/billing) with only **Billing: Read** in `~/.config/cloud-agents/exa-billing-key` (mode `0600`) as the web service user. Refresh Usage. This shows one team balance, not per-agent spending. Keep this key out of agent VMs. The search key cannot read billing
 
 For vLLM or another [OpenAI-compatible endpoint](docs/local-models.md), configure the connection in the agent’s **Models** settings
 

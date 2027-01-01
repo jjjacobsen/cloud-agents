@@ -1,5 +1,7 @@
 import type { Agent, AgentGroup, AgentLayout } from '../../../packages/protocol/index.ts';
+import type { PendingProvisioning } from '../../../packages/protocol/provisioning.ts';
 import { enhanceSelect } from './controls.ts';
+import { provisioningPath } from './provisioning.ts';
 
 type Item = AgentLayout[number];
 type Group = AgentGroup;
@@ -47,6 +49,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
   const mobile = matchMedia('(max-width: 620px)');
   const links = new Map<string, HTMLAnchorElement>();
   let agents = new Map<string, Agent>();
+  let pending = new Map<string, PendingProvisioning>();
   let key = '';
   let admin = false;
   let legacy: AgentLayout = [];
@@ -104,7 +107,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
     const query = search.value.trim().toLowerCase();
     let count = 0;
     for (const [id, link] of links) {
-      link.hidden = Boolean(query) && !agents.get(id)!.name.toLowerCase().includes(query);
+      link.hidden = Boolean(query) && !(pending.get(id) ?? agents.get(id))!.name.toLowerCase().includes(query);
       if (!link.hidden) count++;
     }
     for (const element of navLinks.querySelectorAll<HTMLElement>('.agent-group')) {
@@ -151,7 +154,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
     const active = document.activeElement;
     const activeGroup = active?.parentElement?.dataset.group;
     let focus: HTMLElement | undefined;
-    for (const id of links.keys()) if (!agents.has(id)) links.delete(id);
+    for (const id of links.keys()) if (!agents.has(id) && !pending.has(id)) links.delete(id);
     const agentLink = (id: string) => {
       let link = links.get(id);
       if (!link) {
@@ -191,7 +194,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
       if (activeGroup === entry.id) focus = toggle;
       section.append(toggle, list);
       return section;
-    }));
+    }), ...Array.from(pending.keys()).filter(id => !agents.has(id)).map(agentLink));
     filterNavigation();
     nav.scrollTop = scroll;
     focus?.focus({ preventScroll: true });
@@ -199,16 +202,19 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
 
   function updateLabels(selected: string | undefined, state?: ListState) {
     for (const [id, link] of links) {
-      const agent = agents.get(id)!;
-      const current = state ?? agent.status;
-      link.href = agentPath(agent);
-      link.title = agent.name;
-      link.setAttribute('aria-label', `${agent.name}: ${statusLabels[current]}`);
-      link.setAttribute('aria-current', String(id === selected));
-      const name = shortName(id, shared);
+      const job = pending.get(id);
+      const agent = agents.get(id);
+      const current = job ? 'connecting' : state ?? agent!.status;
+      const label = job?.status === 'creating' ? 'Creating' : statusLabels[current];
+      const name = agent ? shortName(id, shared) : job!.name;
+      const fullName = (job ?? agent)!.name;
+      link.href = job ? provisioningPath(id) : agentPath(agent!);
+      link.title = job ? `View progress for ${fullName}` : fullName;
+      link.setAttribute('aria-label', `${fullName}: ${label}${job ? '. View progress' : ''}`);
+      link.setAttribute('aria-current', String(!job && id === selected));
       link.querySelector('.avatar')!.textContent = name.charAt(0).toUpperCase();
       link.querySelector('strong')!.textContent = name;
-      link.querySelector('.agent-status')!.textContent = statusLabels[current];
+      link.querySelector('.agent-status')!.textContent = job ? `${label}…` : label;
       link.querySelector<HTMLElement>('.dot')!.dataset.state = current;
     }
     const current = selected && agents.get(selected);
@@ -530,7 +536,8 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
 
   return {
     close,
-    render(device: { id: string; admin: boolean } | undefined, entries: Agent[], nextLayout: AgentLayout | undefined, selected: string | undefined, state?: ListState) {
+    render(device: { id: string; admin: boolean } | undefined, entries: Agent[], nextLayout: AgentLayout | undefined, selected: string | undefined,
+        state?: ListState, pendingJobs: PendingProvisioning[] = []) {
       const nextKey = device ? `cloud-agents-sidebar:${device.id}` : '';
       const newDevice = nextKey !== key;
       admin = Boolean(device?.admin);
@@ -564,7 +571,10 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
       const previous = agents;
       const changed = previous.size !== entries.length || entries.some(entry => previous.get(entry.id)?.name !== entry.name);
       agents = new Map(entries.map(agent => [agent.id, agent]));
-      if (newDevice || changed || layoutChanged) renderNavigation();
+      const jobs = admin ? pendingJobs : [];
+      const jobsChanged = pending.size !== jobs.length || jobs.some(job => pending.get(job.id)?.name !== job.name);
+      pending = new Map(jobs.map(job => [job.id, job]));
+      if (newDevice || changed || layoutChanged || jobsChanged) renderNavigation();
       if (changed && dialog.open) {
         for (const group of groups()) group.agents = group.agents.filter(id => agents.has(id));
         layout = layout.filter(item => typeof item !== 'string' || agents.has(item));

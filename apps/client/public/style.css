@@ -435,8 +435,8 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   inset-inline-end: calc(100% + 2px);
   inset-block-end: 5px;
 }
-.queue:not([open]) > summary { justify-content: center; gap: 2px; width: 32px; min-height: 32px; padding: 0; }
-.queue:not([open]) > summary::after { margin-inline: 0; }
+.queue:not([open]) > summary { flex-direction: column-reverse; justify-content: center; gap: 2px; width: 32px; min-height: 32px; padding: 0; font-variant-numeric: tabular-nums; line-height: 1; }
+.queue:not([open]) > summary::after { margin: 0; width: 6px; height: 6px; }
 .queue:not([open]) .queue-title { display: none; }
 .queue[open] { border-start-start-radius: 0; border-start-end-radius: 0; }
 .queue[open] > summary::after { transform: translateY(-1px) rotate(45deg); }
@@ -734,7 +734,7 @@ form.settings-card { display: grid; gap: 12px; }
 .workspace-repositories { margin: 0; padding: 0; list-style: none; }
 .workspace-repositories li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .workspace-repository { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
-:is(.workspace-fields > details, .skills-link) > summary {
+:is(.workspace-fields > details, .skills-link, .local-provider-advanced, .provisioning-dialog details, .automation-help) > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -747,8 +747,8 @@ form.settings-card { display: grid; gap: 12px; }
   list-style: none;
   cursor: pointer;
 }
-:is(.workspace-fields > details, .skills-link) > summary::-webkit-details-marker { display: none; }
-:is(.workspace-fields > details, .skills-link) > summary::before {
+:is(.workspace-fields > details, .skills-link, .local-provider-advanced, .provisioning-dialog details, .automation-help) > summary::-webkit-details-marker { display: none; }
+:is(.workspace-fields > details, .skills-link, .local-provider-advanced, .provisioning-dialog details, .automation-help) > summary::before {
   content: "";
   flex: none;
   width: 6px;
@@ -757,9 +757,9 @@ form.settings-card { display: grid; gap: 12px; }
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(-45deg);
 }
-:is(.workspace-fields > details, .skills-link)[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
-:is(.workspace-fields > details, .skills-link) > summary:is(:hover, :focus-visible) { background: var(--hover); }
-:is(.workspace-fields > details, .skills-link) > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+:is(.workspace-fields > details, .skills-link, .local-provider-advanced, .provisioning-dialog details, .automation-help)[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+:is(.workspace-fields > details, .skills-link, .local-provider-advanced, .provisioning-dialog details, .automation-help) > summary:is(:hover, :focus-visible) { background: var(--hover); }
+:is(.workspace-fields > details, .skills-link, .local-provider-advanced, .provisioning-dialog details, .automation-help) > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
 .workspace-fields details > :not(summary) { margin-top: 8px; }
 .workspace-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
 .workspace-settings .save-status { display: block; block-size: 3em; overflow: auto; overflow-wrap: anywhere; }

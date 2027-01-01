@@ -1,7 +1,9 @@
-#provisioning { margin-block: 12px; }
-.provisioning-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
-.provisioning-toolbar button, .provisioning-jobs button { min-height: 32px; }
-.provisioning-overview > .save-status:not(:empty), .provisioning-jobs:not(:empty) { margin-top: 6px; }
+#provisioning { margin-block: 16px; }
+.provisioning-toolbar { display: flex; }
+.provisioning-toolbar button, .provisioning-job button { min-height: 36px; }
+.provisioning-overview > .save-status:not(:empty), .provisioning-jobs:not(:empty) { margin-block-start: 12px; }
+.provisioning-jobs { display: grid; gap: 8px; }
+.provisioning-job { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .provisioning-jobs, .provisioning-host-status, .provisioning-resources { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .provisioning-jobs [data-error] { color: var(--error); }
 .provisioning-resources { display: block; font-variant-numeric: tabular-nums; }
@@ -13,8 +15,9 @@
 #resize-machine-title:focus-visible { background: none; }
 .provisioning-dialog summary { cursor: pointer; }
 .provisioning-progress { display: grid; justify-items: start; gap: 12px; }
-[data-section="agents"]:has(> #provisioning[data-focused]) > :is(#no-settings-agents, #editor-switcher, #machine, #agent-editors),
-#settings-content:has(> [data-section="agents"]:not([hidden]) > #provisioning[data-focused]) > #settings-status {
+.provisioning-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.provisioning-progress > .save-status { display: block; min-block-size: 2lh; }
+#settings-content:has(> [data-section="agents"]:not([hidden]) #provisioning[data-focused]) > #settings-status {
   display: none;
 }
 .provisioning-dialog {

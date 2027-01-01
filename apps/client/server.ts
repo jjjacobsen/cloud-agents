@@ -15,11 +15,11 @@ import { accessIdentity, authenticateAccess, cloudflare, publicPort } from './cl
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { activeViewer, openViewer, revokeViewers, viewerResponse } from './viewers.ts';
-import { androidHost, hostInventory, installationVmPlan, registerHost, machine, managing, memberGrantAvailable, scheduleBackup, vmBackupBlock } from './provisioning.ts';
-import { agentLayout, machineRecord, managedMachines, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob, updateAgentInstructions } from './settings.ts';
+import { androidHost, hostInventory, installationVmPlan, onProvisioningChange, pendingProvisioning, registerHost, runnerProvisioned, machine, managing, memberGrantAvailable, scheduleBackup, vmBackupBlock } from './provisioning.ts';
+import { agentLayout, machineRecord, managedMachines, registerAgent, settings, catalogs, slugFor, provisionJobs, updateAgentInstructions } from './settings.ts';
 import type { UsageRequest, UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
-import type { ResourceMachine, Resources, WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
+import type { ResourceMachine, Resources, WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, AuthorizationRequest, HistoryPage, ModelCatalog, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
 import { pictureError } from '../../packages/protocol/media.ts';
@@ -163,50 +163,88 @@ function setTyping(peer: WebSocket, agent: string, active: boolean) {
   }
 }
 
-const authorizations = new Map<string, { peer: WebSocket; runner: WebSocket }>();
+function publicCatalog({ provider, defaultModel, models, providers, local, imageModels, classifierModels }: ModelCatalog): ModelCatalog {
+  return {
+    provider, defaultModel,
+    models: models.map(({ provider, id, levels, contextWindow }) => ({ provider, id, levels, contextWindow })),
+    providers: providers.map(({ id, name, apiKey, oauth, connected }) => ({ id, name, apiKey, oauth, connected })),
+    local: local && { baseUrl: local.baseUrl, hasKey: local.hasKey, modelId: local.modelId, contextWindow: local.contextWindow },
+    imageModels: imageModels?.map(({ provider, modelId }) => ({ provider, modelId })),
+    classifierModels: classifierModels?.map(({ provider, modelId }) => ({ provider, modelId })),
+  };
+}
 
-function authorize(peer: WebSocket, runner: WebSocket | undefined) {
-  if (!runner || runner.readyState !== WebSocket.OPEN) return peer.close(4004);
+const authorizations = new Map<string, { peer: WebSocket; runner: WebSocket; agent: string; device: string; check: () => boolean }>();
+
+function closeAuthorization(id: string, code?: number, error?: string) {
+  const pending = authorizations.get(id);
+  if (!pending) return;
+  authorizations.delete(id);
+  if (pending.runner.readyState === WebSocket.OPEN) pending.runner.send(JSON.stringify({ type: 'cancelAuth', id }));
+  if (error && pending.peer.readyState === WebSocket.OPEN) pending.peer.send(JSON.stringify({ status: 'error', error }));
+  if (code !== undefined) pending.peer.close(code);
+}
+
+function authorize(peer: WebSocket, agent: string, device: Device, req: IncomingMessage) {
+  const deny = (error: string) => {
+    peer.send(JSON.stringify({ status: 'error', error }));
+    peer.close(4003);
+  };
+  if (!allowed(device, agent)) return deny('Agent access required');
+  if (managing(agent)) return deny('VM operation in progress');
+  const runner = agents.get(agent)?.runner;
+  if (runner?.readyState !== WebSocket.OPEN) return peer.close(4004);
   const id = randomUUID();
-  authorizations.set(id, { peer, runner });
+  function check() {
+    if (!authorizations.has(id) || peer.readyState !== WebSocket.OPEN) return false;
+    const current = identify(req);
+    if (!current || !allowed(current, agent)) closeAuthorization(id, 4003, 'Agent access required');
+    else if (managing(agent)) closeAuthorization(id, 4003, 'VM operation in progress');
+    else if (agents.get(agent)?.runner !== runner || runner?.readyState !== WebSocket.OPEN) closeAuthorization(id, 4004);
+    else return true;
+    return false;
+  }
+  authorizations.set(id, { peer, runner, agent, device: device.id, check });
   let started = false;
   peer.on('message', data => {
-    if (!clients.has(peer) || !authorizations.has(id) || data.toString().length > 16384) return peer.close(1008);
-    let request;
+    if (!check()) return;
+    if (data.toString().length > 16_384) return closeAuthorization(id, 1008);
+    let input;
     try {
-      request = JSON.parse(data.toString());
+      input = JSON.parse(data.toString());
     } catch {
-      return peer.close(1007);
+      return closeAuthorization(id, 1007);
     }
     if (started) {
-      if (typeof request?.promptId !== 'string' || typeof request.answer !== 'string') return peer.close(1008);
-      runner.send(JSON.stringify({ type: 'authReply', id, promptId: request.promptId, answer: request.answer }));
+      if (typeof input?.promptId !== 'string' || typeof input.answer !== 'string') return closeAuthorization(id, 1008);
+      runner.send(JSON.stringify({ type: 'authReply', id, promptId: input.promptId, answer: input.answer }));
       return;
     }
-    switch (request?.method) {
+    let request: AuthorizationRequest;
+    switch (input?.method) {
       case 'refresh':
       case 'local-remove':
+        request = { method: input.method };
         break;
-      case 'local-save':
-        if (typeof request.baseUrl !== 'string' || (request.modelId !== undefined && typeof request.modelId !== 'string') ||
-            (request.key != null && typeof request.key !== 'string') ||
-            (request.contextWindow !== undefined && typeof request.contextWindow !== 'number')) return peer.close(1008);
+      case 'local-save': {
+        const { baseUrl, modelId, key, contextWindow } = input;
+        if (typeof baseUrl !== 'string' || (modelId !== undefined && typeof modelId !== 'string') ||
+            (key != null && typeof key !== 'string') || (contextWindow !== undefined && typeof contextWindow !== 'number')) return closeAuthorization(id, 1008);
+        request = { method: 'local-save', baseUrl, modelId, key, contextWindow };
         break;
+      }
       case 'oauth':
       case 'api_key':
-        if (typeof request.provider !== 'string' || (request.method === 'api_key' && typeof request.key !== 'string')) return peer.close(1008);
+        if (typeof input.provider !== 'string' || (input.method === 'api_key' && typeof input.key !== 'string')) return closeAuthorization(id, 1008);
+        request = { method: input.method, provider: input.provider, key: input.method === 'api_key' ? input.key : undefined };
         break;
       default:
-        return peer.close(1008);
+        return closeAuthorization(id, 1008);
     }
     started = true;
     runner.send(JSON.stringify({ type: 'authorize', id, request }));
   });
-  peer.on('close', () => {
-    if (authorizations.delete(id) && runner.readyState === WebSocket.OPEN) {
-      runner.send(JSON.stringify({ type: 'cancelAuth', id }));
-    }
-  });
+  peer.on('close', () => closeAuthorization(id));
 }
 
 const terminals = new Map<string, { peer: WebSocket; runner: WebSocket; agent: string; device: string; closing?: boolean }>();
@@ -261,7 +299,7 @@ function sendDirectory(peer: WebSocket, device: Device, completed?: Completion, 
   const alert = agent && { completed: agent.name, slug: agent.slug, message: completed.message, thread: completed.thread };
   entries.sort((a, b) => a.id.localeCompare(b.id));
   const grantable = device.admin ? entries.map(agent => agent.id).filter(memberGrantAvailable) : undefined;
-  peer.send(JSON.stringify({ type: 'agents', ...alert, agents: entries, layout, grantable }));
+  peer.send(JSON.stringify({ type: 'agents', ...alert, agents: entries, layout, grantable, pending: device.admin ? pendingProvisioning() : undefined }));
 }
 
 function publishAgents(completed?: Completion) {
@@ -269,6 +307,8 @@ function publishAgents(completed?: Completion) {
     if (!client.agent && peer.readyState === WebSocket.OPEN) sendDirectory(peer, client.device, completed);
   }
 }
+
+onProvisioningChange(publishAgents);
 
 function syncSettings() {
   const data = settings();
@@ -317,6 +357,11 @@ function revoke(id: string, grants?: string[]) {
   }
   for (const { feedback } of requests.values()) {
     if (feedback?.device === id && !grants?.includes(feedback.agent)) feedback.cancel('Agent access required');
+  }
+  for (const [key, pending] of authorizations) {
+    if (pending.device === id && !grants?.includes(pending.agent)) {
+      closeAuthorization(key, grants === undefined ? 4001 : 4003, 'Agent access required');
+    }
   }
   revokeViewers(id, grants);
   for (const [key, terminal] of terminals) {
@@ -374,6 +419,9 @@ function machineRequest(id: string, command?: Record<string, unknown>) {
 function removeMachine(id: string) {
   agents.delete(id);
   removeAgentAccess(id);
+  for (const [key, pending] of authorizations) {
+    if (pending.agent === id) closeAuthorization(key, 4003, 'Agent access required');
+  }
   checkFeedback(id);
   for (const [key, terminal] of terminals) {
     if (terminal.agent === id) closeTerminal(key, 4003);
@@ -485,7 +533,11 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   const path = req.url!.split('?', 1)[0];
-  if (/^\/apps\/[a-z0-9-]{1,32}\/[a-z][a-z0-9-]{0,47}$/.test(path)) {
+  const app = path.match(/^\/apps\/([a-z0-9-]{1,32})\/[a-z][a-z0-9-]{0,47}$/);
+  if (app) {
+    const device = identify(req);
+    if (!device) return fail(res, 401, 'Pair this device first');
+    if (!allowed(device, app[1])) return fail(res, 403, 'Agent access required');
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(appShell);
   }
@@ -604,18 +656,19 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
     const host = port === 4310 && route === 'host' && !req.headers.origin;
     if (!browser && !runner && !host) return socket.destroy();
 
-    const upgrades = route === 'terminal' || viewer ? interactiveSockets : sockets;
+    const upgrades = route === 'terminal' || route === 'authorize' || viewer ? interactiveSockets : sockets;
     upgrades.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
       if (host || runner) {
         watchPrivateLink(peer);
-        if (host) return registerHost(peer, id, removeMachine, syncSettings);
+        if (host) return registerHost(peer, id, removeMachine, syncSettings, vm => (agents.get(vm)?.latest ?? offline) !== offline);
         return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       }
       const device = identify(req);
       if (!device) return peer.close(4001);
       const identity = accessIdentity(req);
       if (identity) expireAccess(peer, identity.expires);
+      if (route === 'authorize') return authorize(peer, id, device, req);
       if (!list && !allowed(device, id)) return peer.close(4003);
       if (viewer) {
         const record = machineRecord(id);
@@ -631,13 +684,11 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
         return;
       }
       if (route === 'terminal') return openTerminal(peer, id, device);
-      if (route === 'authorize' && (!device.admin || managing(id))) return peer.close(4003);
-      clients.set(peer, { device, agent: route === 'authorize' ? '/authorize' : id, thread });
+      clients.set(peer, { device, agent: id, thread });
       peer.on('close', () => {
         clients.delete(peer);
         if (thread) watchThreads(id);
       });
-      if (route === 'authorize') return authorize(peer, agents.get(id)?.runner);
       if (list) return sendDirectory(peer, device);
       if (!thread) peer.send(agents.get(id)?.latest ?? offline);
       else if (agents.get(id)?.supportsThreads) watchThreads(id);
@@ -737,7 +788,14 @@ function register(peer: WebSocket, id: string) {
     publishAgents();
   }
   peer.on('message', data => {
-    const message = data.toString();
+    try {
+      receive(data.toString());
+    } catch {
+      console.error('Invalid runner message for', id);
+      peer.terminate();
+    }
+  });
+  function receive(message: string) {
     const parsed: ServerMessage = JSON.parse(message);
     if (parsed.type === 'resources') {
       entry.sample = { resources: parsed.resources, at: Date.now() };
@@ -789,9 +847,11 @@ function register(peer: WebSocket, id: string) {
     }
     if (parsed.type === 'authorization') {
       const pending = authorizations.get(parsed.id);
-      if (pending?.runner !== peer) return;
-      if (parsed.event.status === 'done' || parsed.event.status === 'error') authorizations.delete(parsed.id);
-      if (pending.peer.readyState === WebSocket.OPEN) pending.peer.send(JSON.stringify(parsed.event));
+      if (pending?.runner !== peer || !pending.check()) return;
+      const { event } = parsed;
+      if (event.status === 'done' || event.status === 'error') authorizations.delete(parsed.id);
+      pending.peer.send(JSON.stringify(event.status === 'done'
+        ? { status: 'done', catalog: event.catalog && publicCatalog(event.catalog), message: event.message } : event));
       return;
     }
     if (parsed.type === 'terminalReady' || parsed.type === 'terminalOutput' || parsed.type === 'terminalExit') {
@@ -816,7 +876,7 @@ function register(peer: WebSocket, id: string) {
       return;
     }
     if (parsed.type === 'catalog') {
-      catalogs.set(id, parsed.catalog);
+      catalogs.set(id, publicCatalog(parsed.catalog));
       return;
     }
     if (parsed.type === 'ack' || parsed.type === 'error') {
@@ -843,24 +903,24 @@ function register(peer: WebSocket, id: string) {
       entry.modelRequired = parsed.view.modelRequired;
       entry.queued = parsed.view.queue.length > 0;
       entry.compacting = parsed.view.compacting;
-      if (job && job.status !== 'ready') {
-        job.status = 'ready';
-        saveProvisionJob(job);
-      }
       const receipt = parsed.view.messages.findLast(row => row.run?.ended)?.run;
       entry.latest = message;
+      if (job && job.status !== 'ready') {
+        runnerProvisioned(id);
+        job.status = 'ready';
+      }
       const finished = parsed.view.finishedRunId === undefined
         ? receipt?.status === 'finished' ? receipt.id : undefined : parsed.view.finishedRunId;
       setStatus(parsed.view.status, parsed.view.status === 'finished' && finished ? finished : undefined);
     }
     broadcast(message, parsed.type === 'view' ? null : undefined);
-  });
+  }
   peer.on('close', () => {
     for (const pending of requests.values()) {
       if (pending.runner === peer) pending.finish({ error: 'Agent disconnected' });
     }
-    for (const pending of authorizations.values()) {
-      if (pending.runner === peer) pending.peer.close(4004);
+    for (const [key, pending] of authorizations) {
+      if (pending.runner === peer) closeAuthorization(key, 4004);
     }
     for (const [key, terminal] of terminals) {
       if (terminal.runner === peer) closeTerminal(key, 4004);

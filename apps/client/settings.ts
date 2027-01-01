@@ -94,6 +94,46 @@ function optionalChoice(value: unknown, catalog: ModelCatalog, role: 'image' | '
   return { provider: value.provider, modelId: value.modelId };
 }
 
+type ModelChoices = Pick<Settings['agents'][number], 'orchestrator' | 'worker' | 'image' | 'classifier'>;
+const modelRoles = ['orchestrator', 'worker', 'image', 'classifier'] as const;
+
+function updateChoices(id: string, current: string, update: Record<string, unknown>): string | null {
+  const updateText = 'orchestrator' in update && 'worker' in update;
+  const optionalRoles = (['image', 'classifier'] as const).filter(role => role in update);
+  if (!updateText && !optionalRoles.length) return null;
+  const catalog = catalogs.get(id);
+  if (!catalog && (updateText || optionalRoles.some(role => update[role] !== null))) throw new Error('Reconnect the runner before changing models');
+  const next: ModelChoices = JSON.parse(current);
+  if (updateText) {
+    next.orchestrator = choice(update.orchestrator, catalog!);
+    next.worker = choice(update.worker, catalog!, next.orchestrator);
+  }
+  for (const role of optionalRoles) next[role] = optionalChoice(update[role], catalog!, role);
+  return JSON.stringify(next);
+}
+
+function modelSettings({ id, name, choices }: NamedAgent & { choices: string }) {
+  const { orchestrator, worker, image, classifier }: ModelChoices = JSON.parse(choices);
+  return { id, name, orchestrator, worker, image, classifier, catalog: catalogs.get(id) };
+}
+
+export function agentModels(visible: (id: string) => boolean) {
+  const rows = store().prepare('SELECT id, name, choices FROM agents ORDER BY id').all() as (NamedAgent & { choices: string })[];
+  return { agents: rows.filter(({ id }) => visible(id)).map(modelSettings) };
+}
+
+export function updateAgentModels(id: string, update: Record<string, unknown>) {
+  if (Object.keys(update).some(key => !modelRoles.some(role => role === key)) ||
+      ('orchestrator' in update) !== ('worker' in update)) throw new Error('Invalid model settings update');
+  const db = store();
+  const row = db.prepare('SELECT id, name, choices FROM agents WHERE id = ?').get(id) as (NamedAgent & { choices: string }) | undefined;
+  if (!row) throw new Error('Unknown agent');
+  const choices = updateChoices(id, row.choices, update);
+  if (choices === null) throw new Error('No model choices to save');
+  db.prepare('UPDATE agents SET choices = ? WHERE id = ?').run(choices, id);
+  return modelSettings({ ...row, choices });
+}
+
 function store() {
   if (database) return database;
   const dir = join(homedir(), '.local', 'state', 'cloud-agents-client');
@@ -430,20 +470,7 @@ export function updateSettings(body: unknown): Settings {
       const conflict = agentNameConflict(title, id);
       if (conflict) throw new Error(conflict);
     }
-    let choices = null;
-    const updateText = 'orchestrator' in update && 'worker' in update;
-    const optionalRoles = (['image', 'classifier'] as const).filter(role => role in update);
-    if (updateText || optionalRoles.length) {
-      const catalog = catalogs.get(id);
-      if (!catalog && (updateText || optionalRoles.some(role => update[role] !== null))) throw new Error('Reconnect the runner before changing models');
-      const next = JSON.parse(current.choices as string) as Pick<Settings['agents'][number], 'orchestrator' | 'worker' | 'image' | 'classifier'>;
-      if (updateText) {
-        next.orchestrator = choice(update.orchestrator, catalog!);
-        next.worker = choice(update.worker, catalog!, next.orchestrator);
-      }
-      for (const role of optionalRoles) next[role] = optionalChoice(update[role], catalog!, role);
-      choices = JSON.stringify(next);
-    }
+    const choices = updateChoices(id, current.choices as string, update);
     db.prepare('UPDATE agents SET name = ?, instructions = coalesce(?, instructions), choices = coalesce(?, choices) WHERE id = ?')
       .run(title, text, choices, id);
   } else {
