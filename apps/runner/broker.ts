@@ -230,13 +230,15 @@ async function control(identity: BrokerIdentity, action: BrokerAction): Promise<
       const mine = action.action === 'usage' && action.id !== undefined ? [owned(person, action.id).connection]
         : [...connections.values()].filter(item => item.owner === person).map(item => item.connection);
       if (action.action === 'list') return { connections: mine };
+      const today = meter.usageDay(action.timeZone);
+      if (!today) throw new SettingsError('Invalid time zone');
       if (action.id === undefined) {
         const saved = getUsageOrder.get(person);
         const ids: string[] = saved ? JSON.parse(saved.ids as string) : [];
         const positions = new Map(ids.map((id, index) => [id, index]));
         mine.sort((a, b) => (positions.get(a.id) ?? ids.length) - (positions.get(b.id) ?? ids.length));
       }
-      return { connections: mine, usage: await Promise.all(mine.map(connection => meter.usage(connection))) };
+      return { connections: mine, usage: await Promise.all(mine.map(connection => meter.usage(connection, today))) };
     }
     case 'order-usage': {
       const { ids } = action;

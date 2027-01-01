@@ -122,15 +122,29 @@ function resourceStatus() {
   const machines: ResourceMachine[] = [{ kind: 'client', id: 'client', name: hostname(), resources: clientResources }];
   const hosts = hostInventory();
   const owners = new Map(managedMachines().map(vm => [vm.id, vm.host]));
-  const hostIds = new Set(hosts.keys());
-  for (const [id, host] of owners) if (agents.has(id)) hostIds.add(host);
-  for (const id of [...hostIds].sort()) {
-    machines.push({ kind: 'host', id, name: id, resources: hosts.get(id)?.inventory?.resources });
-  }
+  const groups = new Map<string, ResourceMachine[]>([...hosts.keys()].map(id => [id, []]));
+  const unassigned: ResourceMachine[] = [];
   for (const { info: { id, name }, sample } of agents.values()) {
+    const host = owners.get(id);
     const resources = sample && Date.now() - sample.at < 35_000 ? sample.resources : undefined;
-    machines.push({ kind: 'agent', id, name, host: owners.get(id), resources });
+    const agent: ResourceMachine = { kind: 'agent', id, name, host, resources };
+    if (host === undefined) {
+      unassigned.push(agent);
+      continue;
+    }
+    const group = groups.get(host) ?? [];
+    group.push(agent);
+    groups.set(host, group);
+    // The host can report failed isolation after it closes the runner link.
+    const inventory = hosts.get(host)?.inventory;
+    if (inventory?.kind === 'kvm' && inventory.vms.some(vm => vm.id === id && vm.status === 'running' && vm.isolated === false)) {
+      agent.isolationFailed = true;
+    }
   }
+  for (const id of [...groups.keys()].sort()) {
+    machines.push({ kind: 'host', id, name: id, resources: hosts.get(id)?.inventory?.resources }, ...groups.get(id)!);
+  }
+  machines.push(...unassigned);
   return { machines };
 }
 

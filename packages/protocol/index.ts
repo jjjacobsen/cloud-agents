@@ -18,7 +18,7 @@ export type View = {
   firstEntry?: number;
   hasEarlier?: boolean;
   status: 'idle' | 'running' | 'finished' | 'error';
-  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; thread?: AutomationThread; author?: string; images?: ImageRef[]; activity?: WorkerActivity; groupable?: boolean; toolGroup?: { count: number; failed: number; lastEntry: number }; bash?: { command: string; label: string }; truncated?: boolean }[];
+  messages: { id: string; entryId?: number; run?: RunStats; role: 'user' | 'assistant' | 'tool'; text: string; thread?: AutomationThread; author?: string; images?: ImageRef[]; activity?: WorkerActivity; groupable?: boolean; toolGroup?: { count: number; lastEntry: number }; bash?: { command: string; label: string }; truncated?: boolean }[];
   queue: string[];
   queueIds?: (string | null)[];
   compacting?: boolean;
@@ -138,7 +138,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: strin
 
 export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
 export type Resources = { cpu: number | null; memory: { used: number; total: number }; disk: { used: number; total: number } };
-export type ResourceMachine = { id: string; name: string; kind: 'client' | 'host' | 'agent'; host?: string; resources?: Resources };
+export type ResourceMachine = { id: string; name: string; kind: 'client' | 'host' | 'agent'; host?: string; isolationFailed?: boolean; resources?: Resources };
 
 export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'resources'; resources: Resources }

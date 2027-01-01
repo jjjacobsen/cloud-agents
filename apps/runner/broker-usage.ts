@@ -14,11 +14,16 @@ export class LimitError extends Error {
 
 type Totals = { daily: number; monthly: number; missingDay: number };
 type CallTotals = { tokens: number; cost: number };
+type UsageDay = { start: number; at: number; since?: number };
 type WindowRow = { day: string; daily: number; monthly: number; sampled_at: number | null; used_percent: number | null; resets_at: number | null };
 type Snapshot = { sampledAt: number } & ({ provider: UsageProvider; usage: ProviderUsage } | { provider: 'exa'; balance: number | null });
 
 const zero = { daily: 0, monthly: 0, missingDay: 0 };
 const cacheMs = 60_000;
+const minuteMs = 60_000;
+const hourMs = 60 * minuteMs;
+const recentMs = 48 * hourMs;
+const minuteAt = (now: number) => Math.floor(now / minuteMs) * minuteMs;
 const utcDay = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
 const month = (day: string) => day.slice(0, 7);
 const limited = (limits: Limits) => limits.daily !== undefined;
@@ -60,6 +65,13 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
       calls INTEGER NOT NULL, tokens INTEGER NOT NULL, cost REAL NOT NULL, cost_missing INTEGER NOT NULL,
       PRIMARY KEY (connection, day, agent, model)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS broker_usage_recent (
+      connection TEXT NOT NULL, at INTEGER NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL,
+      calls INTEGER NOT NULL, tokens INTEGER NOT NULL, cost REAL NOT NULL,
+      PRIMARY KEY (connection, at, agent, model)
+    ) WITHOUT ROWID, STRICT;
+    CREATE INDEX IF NOT EXISTS broker_usage_recent_at ON broker_usage_recent (at);
+    CREATE TABLE IF NOT EXISTS broker_usage_tracking (started_at INTEGER PRIMARY KEY) STRICT;
     CREATE TABLE IF NOT EXISTS broker_usage_windows (
       connection TEXT NOT NULL, window TEXT NOT NULL, day TEXT NOT NULL,
       daily REAL NOT NULL, monthly REAL NOT NULL, sampled_at INTEGER, used_percent REAL, resets_at INTEGER,
@@ -72,9 +84,28 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
     ON CONFLICT (connection, day, agent, model) DO UPDATE SET calls = calls + excluded.calls,
       tokens = tokens + excluded.tokens, cost = cost + excluded.cost, cost_missing = cost_missing + excluded.cost_missing
   `);
+  // Old UTC totals have no timestamps. Start a separate breakdown without backfilling them.
+  db.prepare(`INSERT INTO broker_usage_tracking SELECT ? WHERE NOT EXISTS (SELECT 1 FROM broker_usage_tracking)`).run(Date.now());
+  const trackedSince = db.prepare('SELECT started_at FROM broker_usage_tracking').get()!.started_at as number;
+  const addRecent = db.prepare(`
+    INSERT INTO broker_usage_recent (connection, at, agent, model, calls, tokens, cost)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (connection, at, agent, model) DO UPDATE SET calls = calls + excluded.calls,
+      tokens = tokens + excluded.tokens, cost = cost + excluded.cost
+  `);
+  const deleteRecent = db.prepare('DELETE FROM broker_usage_recent WHERE at < ?');
+  let nextPrune = 0;
+  function pruneRecent(now: number) {
+    if (now < nextPrune) return;
+    deleteRecent.run(minuteAt(now) - recentMs);
+    nextPrune = now + hourMs;
+  }
+  pruneRecent(Date.now());
+
   const dayRows = db.prepare(`
-    SELECT agent, model, calls, tokens, cost FROM broker_usage_daily
-    WHERE connection = ? AND day = ? AND calls > 0 ORDER BY agent, model
+    SELECT agent, model, SUM(calls) AS calls, SUM(tokens) AS tokens, SUM(cost) AS cost FROM broker_usage_recent
+    WHERE connection = ? AND at BETWEEN ? AND ? AND calls > 0
+    GROUP BY agent, model ORDER BY agent, model
   `);
   const costRows = db.prepare(`
     SELECT agent, SUM(cost) AS monthly,
@@ -93,12 +124,19 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
 
   const live = new Map<string, number>();
 
-  function recordAt(id: string, day: string, agent: string, model: string, calls: number, { tokens, cost }: CallTotals, previousMissing = 0) {
+  function recordAt(id: string, at: number, agent: string, model: string, calls: number, { tokens, cost }: CallTotals, previousMissing = 0) {
+    const now = Date.now();
+    const minute = minuteAt(at);
+    const known = amount(cost);
+    const change = [agent, model, calls, Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : 0, known ? cost : 0];
+    pruneRecent(now);
+    db.exec('BEGIN');
     try {
-      const known = amount(cost);
-      addCall.run(id, day, agent, model, calls, Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : 0,
-        known ? cost : 0, Number(!known) - previousMissing);
+      addCall.run(id, utcDay(at), ...change, Number(!known) - previousMissing);
+      if (minute >= minuteAt(now) - recentMs) addRecent.run(id, minute, ...change);
+      db.exec('COMMIT');
     } catch {
+      db.exec('ROLLBACK');
       throw new Error('Could not record broker usage');
     }
   }
@@ -242,30 +280,51 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
     },
     begin({ id, provider }: Connection, agent: string, model: string) {
       if (subscription(provider)) return (totals?: CallTotals) => {
-        if (totals) recordAt(id, utcDay(), agent, model, 1, totals);
+        if (totals) recordAt(id, Date.now(), agent, model, 1, totals);
       };
-      const day = utcDay();
-      const key = liveKey(id, day, agent);
-      // Commit unknown cost before dispatch. Settlement updates the same UTC bucket.
-      recordAt(id, day, agent, model, 1, { tokens: 0, cost: NaN });
+      const at = Date.now();
+      const key = liveKey(id, utcDay(at), agent);
+      // Commit unknown cost before dispatch. Settlement uses the same day and minute.
+      recordAt(id, at, agent, model, 1, { tokens: 0, cost: NaN });
       live.set(key, (live.get(key) ?? 0) + 1);
       return (totals?: CallTotals) => {
         const count = live.get(key)! - 1;
         if (count) live.set(key, count);
         else live.delete(key);
-        recordAt(id, day, agent, model, totals ? 0 : -1, totals ?? { tokens: 0, cost: 0 }, 1);
+        recordAt(id, at, agent, model, totals ? 0 : -1, totals ?? { tokens: 0, cost: 0 }, 1);
       };
     },
-    async usage(connection: Connection): Promise<ConnectionUsage> {
+    usageDay(timeZone = 'UTC'): UsageDay | undefined {
+      if (typeof timeZone !== 'string') return;
+      const now = Date.now();
+      let date;
+      try { date = new Intl.DateTimeFormat('en', { timeZone, dateStyle: 'short' }); }
+      catch (error) {
+        if (error instanceof RangeError) return;
+        throw error;
+      }
+      pruneRecent(now);
+      // Find the first local minute once per request, not once per agent, model or usage row.
+      const today = date.format(now);
+      let before = minuteAt(now) - recentMs;
+      let start = minuteAt(now);
+      while (start - before > minuteMs) {
+        const mid = minuteAt((start + before) / 2);
+        if (date.format(mid) === today) start = mid;
+        else before = mid;
+      }
+      return { start, at: minuteAt(now), since: trackedSince > start ? trackedSince : undefined };
+    },
+    async usage(connection: Connection, local: UsageDay): Promise<ConnectionUsage> {
       try {
         const { id, provider, grants, limits } = connection;
         const value = usageProvider(provider) || (provider === 'exa' && connection.billing) ? await snapshot(id, provider) : undefined;
         const exaBalance = value && 'balance' in value ? value.balance : undefined;
         const day = utcDay();
         const showCost = provider !== 'exa' || typeof exaBalance === 'number';
-        const today = dayRows.all(id, day) as BrokerMetric[];
+        const today = dayRows.all(id, local.start, local.at) as BrokerMetric[];
         if (!showCost) for (const row of today) row.cost = 0;
-        const view = { id, today, ...(value && 'usage' in value && { usage: value.usage }), ...(exaBalance !== undefined && { exaBalance }) };
+        const view = { id, today, todaySince: local.since, ...(value && 'usage' in value && { usage: value.usage }), ...(exaBalance !== undefined && { exaBalance }) };
         if (subscription(provider) && value) {
           return { ...view, meter: subscriptionMeter(connection, provider, value), agents: {} };
         }

@@ -558,10 +558,9 @@ const toolGroups = new WeakMap<Element, (message: TimelineMessage) => void>();
 function setupToolGroup(content: Element, chat: Chat, previous?: Message) {
   const details = document.createElement('details');
   details.className = 'tool-details';
-  details.innerHTML = '<summary><span class="tool-name"></span><span class="tool-failed"></span><span class="tool-preview"></span></summary><div class="tool-group-items"><span class="tool-loading" role="status" hidden>Loading…</span><button type="button" hidden>Retry loading tool calls</button></div>';
+  details.innerHTML = '<summary><span class="tool-name"></span><span class="tool-preview"></span></summary><div class="tool-group-items"><span class="tool-loading" role="status" hidden>Loading…</span><button type="button" hidden>Retry loading tool calls</button></div>';
   const summary = details.querySelector('summary')!;
   const title = summary.querySelector('.tool-name')!;
-  const failures = summary.querySelector('.tool-failed')!;
   const label = summary.querySelector('.tool-preview')!;
   const items = details.querySelector('.tool-group-items')!;
   const loading = details.querySelector<HTMLElement>('.tool-loading')!;
@@ -666,12 +665,9 @@ function setupToolGroup(content: Element, chat: Chat, previous?: Message) {
     const active = inline.findLast(call => call.entryId === undefined && toolHeading(call).status === 'running') ??
       inline.findLast(call => call.entryId === undefined);
     const count = (message.toolGroup?.count ?? 0) + inline.length;
-    const failed = (message.toolGroup?.failed ?? 0) + inline.filter(call => toolHeading(call).status === 'failed').length;
     const heading = `${count} tool calls`;
-    const errors = failed ? ` · ${failed} failed` : '';
     const activity = active ? `· ${active.bash?.label ?? toolHeading(active).name} · ${toolHeading(active).status}` : '';
     if (title.textContent !== heading) title.textContent = heading;
-    if (failures.textContent !== errors) failures.textContent = errors;
     if (label.textContent !== activity) label.textContent = activity;
 
     // Keep visible live calls in place until their committed details arrive by ID.

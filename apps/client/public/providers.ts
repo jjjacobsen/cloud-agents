@@ -144,7 +144,7 @@ function limitEditor(provider: BrokerProvider, perAgent = false) {
     node.append(field('Subscription window', windowSelect));
     enhanceSelect(windowSelect);
   }
-  node.append(field(`Daily limit (${windowSelect ? 'percentage points' : 'USD'})`, daily));
+  node.append(field(`Daily limit (${windowSelect ? 'percentage points' : 'USD'}, UTC)`, daily));
   return {
     node,
     update(limits: Limits) {
@@ -635,11 +635,9 @@ function usageCard(move: (direction: number) => void) {
   const warnings = element('p', 'broker-warning');
   const agents = element('ul', 'broker-usage-agents');
   const details = disclosure('Details');
-  const totals = element('ul', 'broker-metrics');
-  const agentTotals = element('ul', 'broker-usage-rows');
   const breakdown = element('h4', 'broker-usage-breakdown');
   const rows = element('ul', 'broker-usage-rows');
-  details.node.append(totals, agentTotals, breakdown, rows);
+  details.node.append(breakdown, rows);
   node.append(heading, provider, metrics, warnings, agents, details.node);
 
   function update(connection: Connection, data: ConnectionUsage | undefined, agentNames: Map<string, string>) {
@@ -684,15 +682,7 @@ function usageCard(move: (direction: number) => void) {
     metrics.replaceChildren(...items);
     warnings.textContent = notes.join(' · ');
 
-    const stats: HTMLElement[] = [];
-    if (cost && data) stats.push(usageMetric('Estimated spend today', spendUsd(data.meter.daily)), usageMetric('Estimated spend this month', spendUsd(data.meter.monthly)));
-    if (data && connection.limits.window) {
-      stats.push(usageMetric('Points used today', number.format(data.meter.daily)), usageMetric('Points used this month', number.format(data.meter.monthly)));
-    }
-    totals.replaceChildren(...stats);
-
     const chips: HTMLElement[] = [];
-    const byAgent: HTMLElement[] = [];
     for (const { agent } of connection.grants) {
       const name = label(agent);
       const meter = data?.agents[agent];
@@ -700,17 +690,11 @@ function usageCard(move: (direction: number) => void) {
       row.append(element('span', 'broker-agent', name));
       if (meter?.blocked) row.append(element('span', 'broker-warning', meter.blocked));
       chips.push(row);
-      if (cost && meter) {
-        const total = element('li');
-        total.append(element('span', 'broker-agent', name),
-          element('span', 'broker-note', `Today ${spendUsd(meter.daily)} · This month ${spendUsd(meter.monthly)}`));
-        byAgent.push(total);
-      }
     }
     agents.replaceChildren(...chips);
-    agentTotals.replaceChildren(...byAgent);
 
-    breakdown.textContent = exa ? 'Today by operation' : 'Today by model';
+    const since = data?.todaySince ? ' · Since ' + new Date(data.todaySince).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    breakdown.textContent = (exa ? 'Today by operation' : 'Today by model') + since;
     const showCost = cost && costAvailable;
     const modelRows = (data?.today ?? []).map(metric => {
       const row = element('li');
@@ -806,7 +790,7 @@ function mountUsage(section: HTMLElement): Mount {
     refresh.ariaDisabled = 'true';
     results.setAttribute('aria-busy', 'true');
     try {
-      const result = await request({ action: 'usage' }, signal);
+      const result = await request({ action: 'usage', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, signal);
       if (signal.aborted) return;
       const connections = result.connections!;
       const scrollTop = scroller?.scrollTop ?? 0;

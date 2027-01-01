@@ -162,13 +162,12 @@ function chatRow(entry: EntryRecord): ChatRow | undefined {
   if (message?.role !== 'toolResult') return;
   const { toolName, isError } = message;
   if (!groupable(toolName) || (isError && brokerMessage(contentText(message.content)))) return { entry };
-  return { entry, tools: { count: 1, failed: Number(isError), lastEntry: entry.id } };
+  return { entry, tools: { count: 1, lastEntry: entry.id } };
 }
 
 function mergeTools(first: ChatRow | undefined, last: ChatRow | undefined): ChatRow | undefined {
   if (!first?.tools || !last?.tools) return;
-  return { entry: first.entry, tools: { count: first.tools.count + last.tools.count,
-    failed: first.tools.failed + last.tools.failed, lastEntry: last.tools.lastEntry } };
+  return { entry: first.entry, tools: { count: first.tools.count + last.tools.count, lastEntry: last.tools.lastEntry } };
 }
 
 function rowMessage({ entry, text, tools }: ChatRow, calls: BashCalls): Message {
@@ -181,8 +180,7 @@ function rowMessage({ entry, text, tools }: ChatRow, calls: BashCalls): Message 
   if (message.role !== 'toolResult') throw new Error('Invalid chat row');
   const id = `tool:${message.toolCallId}`;
   if (tools && tools.count > 1) {
-    const { count, failed } = tools;
-    return { id, entryId, role: 'tool', text: `${count} tool calls${failed ? ` · ${failed} failed` : ''}`, toolGroup: tools };
+    return { id, entryId, role: 'tool', text: `${tools.count} tool calls`, toolGroup: tools };
   }
   let activity = message.toolName === subagentName ? workerActivity(message.details) : undefined;
   if (activity?.status === 'running' && message.isError) {

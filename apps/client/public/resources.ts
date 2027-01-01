@@ -17,11 +17,13 @@ function setText(element: Element, text: string) {
   if (element.textContent !== text) element.textContent = text;
 }
 
-function setMetric(metric: Element, amount: string, percent = 0) {
+function setMetric(metric: Element, amount: string, percent = 0, capacity = false) {
   setText(metric.querySelector('.resource-value')!, amount);
   const meter = metric.querySelector('meter')!;
   const value = Math.max(0, Math.min(100, percent));
   if (meter.value !== value) meter.value = value;
+  const level = capacity && value >= 90 ? 'critical' : capacity && value >= 80 ? 'warning' : '';
+  if (meter.dataset.level !== level) meter.dataset.level = level;
 }
 
 function setCapacity(metric: Element, capacity?: Resources['memory']) {
@@ -30,13 +32,15 @@ function setCapacity(metric: Element, capacity?: Resources['memory']) {
   const current = bytes(used);
   const limit = bytes(total);
   const unit = current.unit === limit.unit ? '' : ` ${current.unit}`;
-  setMetric(metric, `${current.amount}${unit} / ${limit.amount} ${limit.unit}`, total > 0 ? used / total * 100 : 0);
+  setMetric(metric, `${current.amount}${unit} / ${limit.amount} ${limit.unit}`, total > 0 ? used / total * 100 : 0, true);
 }
 
-function updateCard(card: HTMLElement, { name, kind, host, resources }: Machine) {
+function updateCard(card: HTMLElement, { name, kind, host, resources, isolationFailed }: Machine) {
   const heading = card.querySelector('h3')!;
   const detail = card.querySelector<HTMLParagraphElement>('header p')!;
-  const description = [kinds[kind], !resources && 'Unavailable', host].filter(Boolean).join(' · ');
+  card.toggleAttribute('data-hosted', host !== undefined);
+  detail.toggleAttribute('data-isolation-failed', Boolean(isolationFailed));
+  const description = isolationFailed ? 'KVM isolation not verified' : [kinds[kind], !resources && 'Unavailable', host].filter(Boolean).join(' · ');
   setText(heading, name);
   setText(detail, description);
   if (heading.title !== name) heading.title = name;
@@ -72,6 +76,7 @@ export function setupResources() {
       let card = cards.get(id);
       if (!card) {
         card = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
+        card.dataset.kind = machine.kind;
         cards.set(id, card);
       }
       updateCard(card, machine);
