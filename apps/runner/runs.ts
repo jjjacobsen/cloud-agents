@@ -5,7 +5,7 @@ import {
   CompactionTask, configure, defineDoc, defineDocFamily, defineEntry, defineExtension, GenerationTask, hook, InboxDoc, LiveDoc, UsageDoc,
   type Conversation, type ConversationId, type Cursor, type EntryId, type EntryRecord, type Harness, type SubmissionId, type TaskId, type UserInput, type UsageState,
 } from '@earendil-works/pi-durable';
-import type { Handoff, RunAction, ThreadSpec } from '../../packages/protocol/index.ts';
+import { manualThreadSource, type Handoff, type RunAction, type ThreadSpec } from '../../packages/protocol/index.ts';
 import type { ImageRef } from '../../packages/protocol/media.ts';
 import { validateOptions, type AutomationNotification, type RunOptions, type RunStats } from '../../packages/protocol/runs.ts';
 import { canSendHandoff, makeHandoffs, type HandoffSend } from './handoffs.ts';
@@ -261,7 +261,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
     const { alert } = settled;
     settled = undefined;
     if (!alert || active.notification === 'off' || (active.notification === 'agent' && !active.notice)) return;
-    if (active.notification === undefined) return () => alert();
+    if (active.notification === undefined) return () => alert(undefined, active.target?.thread);
     return () => alert(active.notice?.message, active.target?.thread);
   }
 
@@ -455,16 +455,16 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
     async submit(id: string, author: string, prepare: () => Promise<Pick<Pending, 'content' | 'images'>>, options: RunOptions = {}, handoff?: Handoff, threadId?: string, fresh?: ThreadSpec, adminGrant?: string, notification?: AutomationNotification) {
       const checked = validateOptions(options)!;
       if (notification !== undefined && (handoff || adminGrant || (threadId !== undefined && !fresh)
-          || (notification !== 'off' && !canNotify(notification)))) {
+          || fresh?.automation === manualThreadSource || (notification !== 'off' && !canNotify(notification)))) {
         throw new Error('Invalid automation notification mode');
       }
       if (fresh !== undefined && (!fresh || typeof fresh.automation !== 'string' || !fresh.automation.trim()
           || typeof fresh.name !== 'string' || !fresh.name.trim() || (threadId !== undefined && threadId !== id))) {
-        throw new Error('Invalid fresh automation thread');
+        throw new Error('Invalid fresh thread');
       }
       const destination = fresh ? id : threadId;
-      if (destination !== undefined && (typeof destination !== 'string' || !threadIdPattern.test(destination) || handoff)) {
-        throw new Error('Invalid automation thread');
+      if (destination !== undefined && (typeof destination !== 'string' || !threadIdPattern.test(destination) || handoff || adminGrant)) {
+        throw new Error('Invalid thread');
       }
       await serialize(async () => {
         const existing = await harness.snapshot(ThreadRequest, root.id, id, context);
@@ -479,7 +479,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
           return;
         }
         const known = destination && !fresh ? await thread(destination) : undefined;
-        if (!fresh && destination !== undefined && !known) throw new Error('Unknown automation thread');
+        if (!fresh && destination !== undefined && !known) throw new Error('Unknown thread');
         const { content, images } = await prepare();
         await root.commit(async tx => {
           let target: Target | undefined;

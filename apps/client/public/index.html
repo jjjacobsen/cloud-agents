@@ -129,7 +129,7 @@
     <main id="conversation" hidden>
       <header class="column" id="thread-header" hidden>
         <a id="thread-back" href="/">← Back to agent</a>
-        <h1>Automation thread</h1>
+        <h1>Thread</h1>
         <time hidden></time>
       </header>
       <div class="timeline" id="timeline">
@@ -203,6 +203,11 @@
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
                   <rect x="4.5" y="1.5" width="11" height="17" rx="2"/><path d="M9 15.5h2"/>
                 </svg>Android
+              </button>
+              <button type="button" id="new-chat-thread" hidden>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 3H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h1v2l3-2h6a2 2 0 0 0 2-2V9M14 2v6m-3-3h6"/>
+                </svg>New thread
               </button>
               <button type="button" id="new-chat-automation" aria-haspopup="dialog" aria-controls="automation-dialog" hidden>
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
@@ -291,6 +296,7 @@
         <nav id="agent-settings-nav" aria-label="Agent settings" hidden>
           <a data-tab="general">General</a>
           <a data-tab="models">Models</a>
+          <a data-tab="threads">Threads</a>
           <a data-tab="automations">Automations</a>
           <a data-tab="environment">Environment</a>
           <a data-tab="skills">Skills</a>
@@ -521,6 +527,9 @@
                 <p class="model-catalog-status" role="status">Connect the runner to load models</p>
                 <div class="save-actions" hidden><button type="submit">Save</button><p class="save-status" role="status"></p></div>
               </form>
+              <section class="settings-card automation-history manual-threads" data-agent-tab="threads" aria-labelledby="agents-title" hidden>
+                <ul></ul><p class="save-status" role="status"></p>
+              </section>
               <section class="automation-settings" data-agent-tab="automations" aria-labelledby="agents-title" hidden></section>
               <section class="settings-card environment-settings" data-agent-tab="environment" hidden></section>
               <section class="settings-card skills-settings" data-agent-tab="skills" hidden></section>

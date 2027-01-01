@@ -17,12 +17,12 @@ function setText(element: Element, text: string) {
   if (element.textContent !== text) element.textContent = text;
 }
 
-function setMetric(metric: Element, amount: string, percent = 0, capacity = false) {
+function setMetric(metric: Element, amount: string, percent = 0) {
   setText(metric.querySelector('.resource-value')!, amount);
   const meter = metric.querySelector('meter')!;
   const value = Math.max(0, Math.min(100, percent));
   if (meter.value !== value) meter.value = value;
-  const level = capacity && value >= 90 ? 'critical' : capacity && value >= 80 ? 'warning' : '';
+  const level = value >= 90 ? 'critical' : value >= 80 ? 'warning' : '';
   if (meter.dataset.level !== level) meter.dataset.level = level;
 }
 
@@ -32,10 +32,10 @@ function setCapacity(metric: Element, capacity?: Resources['memory']) {
   const current = bytes(used);
   const limit = bytes(total);
   const unit = current.unit === limit.unit ? '' : ` ${current.unit}`;
-  setMetric(metric, `${current.amount}${unit} / ${limit.amount} ${limit.unit}`, total > 0 ? used / total * 100 : 0, true);
+  setMetric(metric, `${current.amount}${unit} / ${limit.amount} ${limit.unit}`, total > 0 ? used / total * 100 : 0);
 }
 
-function updateCard(card: HTMLElement, { name, kind, host, resources, isolationFailed }: Machine) {
+function updateCard(card: HTMLElement, { name, kind, host, resources, isolationFailed, recommendation }: Machine) {
   const heading = card.querySelector('h3')!;
   const detail = card.querySelector<HTMLParagraphElement>('header p')!;
   card.toggleAttribute('data-hosted', host !== undefined);
@@ -50,6 +50,14 @@ function updateCard(card: HTMLElement, { name, kind, host, resources, isolationF
   setMetric(cpu, usage == null ? '—' : `${number.format(usage)}%`, usage ?? 0);
   setCapacity(ram, resources?.memory);
   setCapacity(disk, resources?.disk);
+  if (kind === 'agent') {
+    const sizing = card.querySelector('.resource-recommendation')!;
+    sizing.toggleAttribute('hidden', !recommendation);
+    if (recommendation) {
+      const { cpus, memory, disk } = recommendation;
+      setText(sizing.querySelector('p')!, `CPU: ${number.format(cpus)} · RAM: ${number.format(memory)} GiB · Disk: ${number.format(disk)} GiB`);
+    }
+  }
 }
 
 export function setupResources() {
@@ -77,6 +85,9 @@ export function setupResources() {
       if (!card) {
         card = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
         card.dataset.kind = machine.kind;
+        if (machine.kind === 'agent') {
+          card.insertAdjacentHTML('beforeend', '<details class="resource-recommendation" hidden><summary>Recommended size</summary><p></p></details>');
+        }
         cards.set(id, card);
       }
       updateCard(card, machine);

@@ -7,7 +7,7 @@ export type ThreadRecord = { thread: AutomationThread; conversation: Conversatio
 export const Thread = defineDocFamily<ThreadRecord, ThreadRecord | null>({
   kind: 'cloud.automation-thread', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', family: true,
   initial(record) {
-    if (!record) throw new Error('Unknown automation thread');
+    if (!record) throw new Error('Unknown thread');
     return record;
   },
   checkpointWhen: () => true,

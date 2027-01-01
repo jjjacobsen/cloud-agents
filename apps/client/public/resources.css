@@ -61,6 +61,34 @@
 .resource-metric meter::-webkit-meter-bar { border: 0; border-radius: 4px; background: var(--subtle); }
 .resource-metric meter::-webkit-meter-optimum-value { border-radius: 4px; background: var(--resource-fill, var(--accent)); }
 .resource-metric meter::-moz-meter-bar { border-radius: 4px; background: var(--resource-fill, var(--accent)); }
+.resource-recommendation { grid-column: 1 / -1; }
+.resource-recommendation > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 650;
+  list-style: none;
+  cursor: pointer;
+}
+.resource-recommendation > summary::-webkit-details-marker { display: none; }
+.resource-recommendation > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.resource-recommendation[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+.resource-recommendation > summary:is(:hover, :focus-visible) { background: var(--hover); }
+.resource-recommendation > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+.resource-recommendation > p { padding-inline-start: 8px; color: var(--muted); font-size: 12px; }
 @container (max-width: 40rem) {
   .resource-card { grid-template-columns: minmax(0, 1fr); }
 }

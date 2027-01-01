@@ -256,7 +256,7 @@ function connect() {
         const threads = await session.threads(automation);
         send(connection, { type: 'threads', id, result: { threads } });
       } catch {
-        send(connection, { type: 'threads', id, result: { error: 'Could not load automation history' } });
+        send(connection, { type: 'threads', id, result: { error: 'Could not load thread history' } });
       }
       return;
     }
@@ -364,8 +364,7 @@ function connect() {
     if (invalid) return send(connection, { type: 'error', id, message: invalid });
     if (!text.trim() && !images?.length) return;
     reviewing?.controller.abort();
-    if (view.modelRequired) return send(connection, { type: 'error', id, message: 'Select available models in agent settings first' });
-    if (cloning) return send(connection, { type: 'error', id, message: 'Wait for the workspace change to finish' });
+
     if (handoff !== undefined && (!handoff || typeof handoff.name !== 'string' || !handoff.name.trim()
         || !Number.isInteger(handoff.step) || handoff.step < 0 || handoff.step > 2 * handoffLimit)) {
       return send(connection, { type: 'error', id, message: 'Invalid handoff recipient' });
@@ -375,13 +374,19 @@ function connect() {
       return send(connection, { type: 'error', id, message: 'Invalid admin permission' });
     }
     submitting++;
+    let blocked: string | undefined;
     try {
-      await session.submit(id, author, text, images, options, handoff, message.thread, message.fresh, adminGrant, message.notification);
+      await session.submit(id, author, text, images, options, handoff, message.thread, message.fresh, adminGrant, message.notification, () => {
+        // Check only new submissions. A replay must acknowledge durable acceptance even when the model is unavailable.
+        if (view.modelRequired) blocked = 'Select available models in agent settings first';
+        else if (cloning) blocked = 'Wait for the workspace change to finish';
+        if (blocked) throw new Error(blocked);
+      });
       send(connection, { type: 'ack', id });
     } catch {
       const files = images?.some(picture => picture.mimeType === 'application/octet-stream');
-      const message = files ? guest ? 'Could not submit attachments' : 'Files require an agent VM'
-        : images?.length ? 'Could not submit images. Use PNG, JPEG or WebP with a vision model' : 'Could not submit prompt';
+      const message = blocked ?? (files ? guest ? 'Could not submit attachments' : 'Files require an agent VM'
+        : images?.length ? 'Could not submit images. Use PNG, JPEG or WebP with a vision model' : 'Could not submit prompt');
       send(connection, { type: 'error', id, message });
     } finally {
       submitting--;

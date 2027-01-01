@@ -693,8 +693,7 @@ function usageCard(move: (direction: number) => void) {
     }
     agents.replaceChildren(...chips);
 
-    const since = data?.todaySince ? ' · Since ' + new Date(data.todaySince).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
-    breakdown.textContent = (exa ? 'Today by operation' : 'Today by model') + since;
+    breakdown.textContent = exa ? 'Today by operation' : 'Today by model';
     const showCost = cost && costAvailable;
     const modelRows = (data?.today ?? []).map(metric => {
       const row = element('li');

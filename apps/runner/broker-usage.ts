@@ -14,7 +14,7 @@ export class LimitError extends Error {
 
 type Totals = { daily: number; monthly: number; missingDay: number };
 type CallTotals = { tokens: number; cost: number };
-type UsageDay = { start: number; at: number; since?: number };
+type UsageDay = { start: number; at: number };
 type WindowRow = { day: string; daily: number; monthly: number; sampled_at: number | null; used_percent: number | null; resets_at: number | null };
 type Snapshot = { sampledAt: number } & ({ provider: UsageProvider; usage: ProviderUsage } | { provider: 'exa'; balance: number | null });
 
@@ -71,7 +71,6 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
       PRIMARY KEY (connection, at, agent, model)
     ) WITHOUT ROWID, STRICT;
     CREATE INDEX IF NOT EXISTS broker_usage_recent_at ON broker_usage_recent (at);
-    CREATE TABLE IF NOT EXISTS broker_usage_tracking (started_at INTEGER PRIMARY KEY) STRICT;
     CREATE TABLE IF NOT EXISTS broker_usage_windows (
       connection TEXT NOT NULL, window TEXT NOT NULL, day TEXT NOT NULL,
       daily REAL NOT NULL, monthly REAL NOT NULL, sampled_at INTEGER, used_percent REAL, resets_at INTEGER,
@@ -85,8 +84,6 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
       tokens = tokens + excluded.tokens, cost = cost + excluded.cost, cost_missing = cost_missing + excluded.cost_missing
   `);
   // Old UTC totals have no timestamps. Start a separate breakdown without backfilling them.
-  db.prepare(`INSERT INTO broker_usage_tracking SELECT ? WHERE NOT EXISTS (SELECT 1 FROM broker_usage_tracking)`).run(Date.now());
-  const trackedSince = db.prepare('SELECT started_at FROM broker_usage_tracking').get()!.started_at as number;
   const addRecent = db.prepare(`
     INSERT INTO broker_usage_recent (connection, at, agent, model, calls, tokens, cost)
     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -313,7 +310,7 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
         if (date.format(mid) === today) start = mid;
         else before = mid;
       }
-      return { start, at: minuteAt(now), since: trackedSince > start ? trackedSince : undefined };
+      return { start, at: minuteAt(now) };
     },
     async usage(connection: Connection, local: UsageDay): Promise<ConnectionUsage> {
       try {
@@ -324,7 +321,7 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
         const showCost = provider !== 'exa' || typeof exaBalance === 'number';
         const today = dayRows.all(id, local.start, local.at) as BrokerMetric[];
         if (!showCost) for (const row of today) row.cost = 0;
-        const view = { id, today, todaySince: local.since, ...(value && 'usage' in value && { usage: value.usage }), ...(exaBalance !== undefined && { exaBalance }) };
+        const view = { id, today, ...(value && 'usage' in value && { usage: value.usage }), ...(exaBalance !== undefined && { exaBalance }) };
         if (subscription(provider) && value) {
           return { ...view, meter: subscriptionMeter(connection, provider, value), agents: {} };
         }

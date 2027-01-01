@@ -125,7 +125,7 @@ function mountEditor(form: HTMLFormElement, headingId: string, saved: (result: A
       <label data-once>Date and time (${browserZone})<input type="datetime-local" name="once"></label>
       <p class="save-status" data-hook-note>Save to get the webhook URL and secret</p>
       <label>Notifications<select name="notification"></select></label>
-      <label class="choice"><input type="checkbox" name="fresh">Start each turn with fresh context</label>
+      <label class="choice"><input type="checkbox" name="fresh">Create thread with fresh context</label>
       <div class="automation-run-fields"></div>
       <p class="save-status" data-form-status role="status"></p>
       <div class="save-actions">
@@ -341,8 +341,15 @@ function mountChatAutomation(dialog: HTMLDialogElement) {
   };
 }
 
-function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, automation: string) {
-  const summary = details.querySelector('summary')!;
+const manualHistory = new WeakMap<HTMLElement, (slug: string) => void>();
+
+export function setupManualThreads(panel: HTMLElement, agent: AutomationAgent) {
+  if (!manualHistory.has(panel)) manualHistory.set(panel, mountHistory(panel, agent));
+  manualHistory.get(panel)!(agent.slug);
+}
+
+function mountHistory(details: HTMLElement, agent: AutomationAgent, automation?: string) {
+  const summary = details.querySelector('summary');
   const status = details.querySelector<HTMLElement>('.save-status')!;
   const list = details.querySelector('ul')!;
   const links = new Map<string, HTMLAnchorElement>();
@@ -357,7 +364,8 @@ function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, autom
     if (loading) return;
     loading = true;
     try {
-      const response = await fetch(`/api/threads/${encodeURIComponent(agent.id)}?automation=${encodeURIComponent(automation)}`);
+      const query = automation ? '?automation=' + encodeURIComponent(automation) : '';
+      const response = await fetch(`/api/threads/${encodeURIComponent(agent.id)}${query}`);
       const result: { threads: AutomationThread[] } | { error: string } = await response.json();
       if ('error' in result) throw new Error(result.error);
       if (!response.ok) throw new Error('Could not load history');
@@ -367,12 +375,17 @@ function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, autom
         link.parentElement!.remove();
         links.delete(id);
       }
-      result.threads.forEach(({ id, started, status }, index) => {
+      result.threads.forEach(({ id, name, started, status }, index) => {
         let link = links.get(id);
         if (!link) {
           const item = document.createElement('li');
           item.innerHTML = '<a><time></time> <span></span></a>';
           link = item.querySelector('a')!;
+          if (!automation) {
+            const title = document.createElement('strong');
+            title.textContent = name;
+            link.prepend(title);
+          }
           link.href = threadPath(id);
           links.set(id, link);
         }
@@ -387,7 +400,7 @@ function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, autom
         const item = link.parentElement!;
         if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
       });
-      setStatus(status, result.threads.length ? '' : 'No automation threads');
+      setStatus(status, result.threads.length ? '' : automation ? 'No automation threads' : 'No manual threads');
     } catch (error) {
       setStatus(status, (error as Error).message, true);
     } finally {
@@ -396,8 +409,8 @@ function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, autom
     }
   }
 
-  summary.addEventListener('click', async event => {
-    if (details.open) return;
+  summary?.addEventListener('click', async event => {
+    if (details.hasAttribute('open')) return;
     if (ready) {
       void load();
       return;
@@ -408,7 +421,7 @@ function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, autom
     summary.setAttribute('aria-busy', 'true');
     await load();
     summary.removeAttribute('aria-busy');
-    details.open = true;
+    details.setAttribute('open', '');
   });
 
   return (nextSlug: string) => {
@@ -416,7 +429,7 @@ function mountHistory(details: HTMLDetailsElement, agent: AutomationAgent, autom
       slug = nextSlug;
       for (const [id, link] of links) link.href = threadPath(id);
     }
-    if (details.open) void load();
+    if (!summary || details.hasAttribute('open')) void load();
   };
 }
 

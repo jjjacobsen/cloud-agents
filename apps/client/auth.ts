@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { downloadVoice, prepareVoice, transcribe, voiceState } from './voice.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
+import { manualThreadSource } from '../../packages/protocol/index.ts';
 import type { WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, AutomationThread, HistoryPage, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import { isSkillAction, type SkillRequest, type SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
@@ -517,12 +518,12 @@ export async function api(
   if (device && threads) {
     if (!allowed(device, threads)) return fail(res, 403, 'Agent access required');
     const automation = new URLSearchParams(req.url!.split('?')[1]).get('automation');
-    if (!automation || !/^[a-f0-9-]{36}$/.test(automation)) return fail(res, 400, 'Invalid automation');
-    if (!device.admin && !hasAutomation(threads, automation)) return fail(res, 404, 'Unknown automation');
-    const result = await requestRunner(threads, { type: 'threads', automation });
+    if (automation !== null && !/^[a-f0-9-]{36}$/.test(automation)) return fail(res, 400, 'Invalid automation');
+    if (automation && !device.admin && !hasAutomation(threads, automation)) return fail(res, 404, 'Unknown automation');
+    const result = await requestRunner(threads, { type: 'threads', automation: automation ?? manualThreadSource });
     const current = identify(req);
     if (!current || !allowed(current, threads)) return fail(res, 403, 'Agent access required');
-    if (!current.admin && !hasAutomation(threads, automation)) return fail(res, 404, 'Unknown automation');
+    if (automation && !current.admin && !hasAutomation(threads, automation)) return fail(res, 404, 'Unknown automation');
     return json(res, 'error' in result ? 503 : 200, result);
   }
   if (device && (instructions || automations || renameDevice)) {

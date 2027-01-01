@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { hostname } from 'node:os';
+import { recordResources, recommendedResources } from './resource-history.ts';
 import { sampleResources } from '../../packages/protocol/resources.ts';
 import { stripTypeScriptTypes } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -19,6 +20,7 @@ import { activeViewer, openViewer, revokeViewers, viewerResponse } from './viewe
 import { androidHost, hostInventory, installationVmPlan, onProvisioningChange, pendingProvisioning, registerHost, runnerProvisioned, machine, managing, memberGrantAvailable, scheduleBackup, vmBackupBlock } from './provisioning.ts';
 import { agentLayout, machineRecord, managedMachines, registerAgent, settings, setCatalog, slugFor, provisionJobs, updateAgentInstructions } from './settings.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
+import { manualThreadSource } from '../../packages/protocol/index.ts';
 import type { ResourceMachine, Resources, WebAppRequest, WebAppResult, FeedbackRequest, FeedbackResult, Agent, AgentLayout, AutomationThread, HistoryPage, RunnerConfig, ServerMessage, TerminalEvent, TerminalRequest, WorkspaceInfo, WorkspaceRequest } from '../../packages/protocol/index.ts';
 import type { SkillRequest, SkillResult } from '../../packages/protocol/skills.ts';
 import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packages/protocol/media.ts';
@@ -121,22 +123,24 @@ setInterval(sampleClient, 10_000).unref();
 function resourceStatus() {
   const machines: ResourceMachine[] = [{ kind: 'client', id: 'client', name: hostname(), resources: clientResources }];
   const hosts = hostInventory();
-  const owners = new Map(managedMachines().map(vm => [vm.id, vm.host]));
+  const owners = new Map(managedMachines().map(vm => [vm.id, vm]));
   const groups = new Map<string, ResourceMachine[]>([...hosts.keys()].map(id => [id, []]));
   const unassigned: ResourceMachine[] = [];
   for (const { info: { id, name }, sample } of agents.values()) {
-    const host = owners.get(id);
+    const vm = owners.get(id);
+    const host = vm?.host;
     const resources = sample && Date.now() - sample.at < 35_000 ? sample.resources : undefined;
     const agent: ResourceMachine = { kind: 'agent', id, name, host, resources };
-    if (host === undefined) {
+    if (!vm) {
       unassigned.push(agent);
       continue;
     }
-    const group = groups.get(host) ?? [];
+    agent.recommendation = recommendedResources(id, vm);
+    const group = groups.get(vm.host) ?? [];
     group.push(agent);
-    groups.set(host, group);
+    groups.set(vm.host, group);
     // The host can report failed isolation after it closes the runner link.
-    const inventory = hosts.get(host)?.inventory;
+    const inventory = hosts.get(vm.host)?.inventory;
     if (inventory?.kind === 'kvm' && inventory.vms.some(vm => vm.id === id && vm.status === 'running' && vm.isolated === false)) {
       agent.isolationFailed = true;
     }
@@ -644,7 +648,9 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
         }
         if (request?.type !== 'submit') return peer.close(1008);
         setTyping(peer, id, false);
-        if (thread && !agents.get(id)?.supportsThreads) return peer.send(offline);
+        const newThread = request.newThread === true;
+        if (newThread && thread) return peer.close(1008);
+        if ((thread || newThread) && !agents.get(id)?.supportsThreads) return peer.send(offline);
         if (managing(id)) {
           return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'VM operation in progress' }));
         }
@@ -664,16 +670,17 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
           }
           const current = lookupDevice(device.id);
           if (!current || !allowed(current, id)) return;
+          const destination = newThread ? request.id : thread;
           let handoff;
           if (request.recipient !== undefined) {
             const recipient = agents.get(request.recipient);
-            if (thread || !recipient || !authorizeHandoff(id, request.id, recipient.info.id, device.id)) {
+            if (destination || !recipient || !authorizeHandoff(id, request.id, recipient.info.id, device.id)) {
               return peer.send(JSON.stringify({ type: 'error', id: request.id, message: 'Handoff access denied' }));
             }
             handoff = { name: recipient.info.name, step: 0 };
           }
           let adminGrant;
-          if (!thread && !handoff) {
+          if (!destination && !handoff) {
             const now = Date.now();
             for (const [runId, turn] of entry.adminTurns) if (turn.expires <= now) entry.adminTurns.delete(runId);
             const previous = entry.adminTurns.get(request.id);
@@ -685,8 +692,14 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
             entry.adminTurns.set(request.id, turn);
             adminGrant = turn.grant;
           }
+          const fresh = newThread ? {
+            automation: manualThreadSource,
+            name: text.trim().replace(/\s+/g, ' ').replace(/^(.{56}).+/u, (_match, start) => start.trimEnd() + '…') || 'Attachments',
+          } : undefined;
           entry.submitting.add(request.id);
-          target.send(JSON.stringify({ type: 'submit', id: request.id, author: chatAuthor(current), text, images, options, handoff, thread, adminGrant }));
+          target.send(JSON.stringify({
+            type: 'submit', id: request.id, author: chatAuthor(current), text, images, options, handoff, thread: destination, fresh, adminGrant,
+          }));
         }
       });
     });
@@ -702,6 +715,7 @@ function register(peer: WebSocket, id: string) {
   }
   const entry = agents.get(id)!;
   entry.runner = peer;
+  let resourceVm = machineRecord(id);
   entry.config = undefined;
   syncSettings();
 
@@ -728,6 +742,8 @@ function register(peer: WebSocket, id: string) {
     const parsed: ServerMessage = JSON.parse(message);
     if (parsed.type === 'resources') {
       entry.sample = { resources: parsed.resources, at: Date.now() };
+      if (!resourceVm && job) resourceVm = machineRecord(id);
+      if (resourceVm && !resourceVm.retired) recordResources(id, parsed.resources, resourceVm);
       return;
     }
     if (parsed.type === 'viewerFrame' || parsed.type === 'viewerExit') {

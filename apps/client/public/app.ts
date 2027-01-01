@@ -11,7 +11,7 @@ import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { closeBackups, setupBackups } from './backups.ts';
 import { setupBackupSchedule } from './backup-schedule.ts';
 import { setupRuns, renderRun } from './runs.ts';
-import { openAutomation, resetAutomations, setupAgentAutomations, setupAutomations, syncAutomationAccess } from './automations.ts';
+import { openAutomation, resetAutomations, setupAgentAutomations, setupAutomations, setupManualThreads, syncAutomationAccess } from './automations.ts';
 import { setupSystem } from './system.ts';
 import type { PendingProvisioning } from '../../../packages/protocol/provisioning.ts';
 import { setupSidebar } from './sidebar.ts';
@@ -31,8 +31,8 @@ type Device = UserDevice & { person: string; admin: boolean; agents: string[]; p
 type AgentInstructions = { id: string; name: string; instructions: string };
 type Chat = Agent & { thread?: string };
 type ChatLocation = Pick<Chat, 'slug' | 'thread'>;
-type Submission = Omit<ClientMessage, 'author' | 'images'> & { feedback?: true; recipient?: string; images?: DraftImage[] };
-type Outbox = { recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
+type Submission = Omit<ClientMessage, 'author' | 'images'> & { feedback?: true; newThread?: true; recipient?: string; images?: DraftImage[] };
+type Outbox = { newThread?: true; recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
 type TimelineMessage = Message & { toolCalls?: Message[] };
 
@@ -277,6 +277,16 @@ agentSettingsButton.onclick = () => {
     navigate(agentSettingsPath(selected.id, currentDevice.admin ? 'general' : 'models', selected));
   }
 };
+const newThreadButton = document.querySelector<HTMLButtonElement>('#new-chat-thread')!;
+newThreadButton.onclick = () => {
+  if (!selected || conversation.hidden) return;
+  const agent = { ...selected, thread: crypto.randomUUID() };
+  const state = loadOutbox(agent);
+  state.newThread = true;
+  saveOutbox(agent, state);
+  navigate(chatPath(agent));
+  if (matchMedia('(pointer: fine)').matches) prompt.focus({ preventScroll: true });
+};
 const automationButton = document.querySelector<HTMLButtonElement>('#new-chat-automation')!;
 const automationDialog = document.querySelector<HTMLDialogElement>('#automation-dialog')!;
 automationButton.onclick = () => {
@@ -327,8 +337,8 @@ function chatPath(chat: ChatLocation) {
   return agentPath(chat) + (chat.thread ? `?thread=${encodeURIComponent(chat.thread)}` : '');
 }
 
-function livePath(chat: Chat) {
-  return `/live/${encodeURIComponent(chat.id)}` + (chat.thread ? `?thread=${encodeURIComponent(chat.thread)}` : '');
+function livePath(chat: Chat, state: Outbox) {
+  return `/live/${encodeURIComponent(chat.id)}` + (chat.thread && !state.newThread ? `?thread=${encodeURIComponent(chat.thread)}` : '');
 }
 
 function historyPath(chat: Chat, before: number, tools?: number) {
@@ -355,7 +365,7 @@ function loadOutbox(chat?: Chat): Outbox {
 function saveOutbox(agent = selected!, state = outbox) {
   if (state === outbox) state.draft = prompt.value;
   const key = outboxKey(agent);
-  if (state.recipient || state.options || state.draft || state.images.length || state.pending.length || state.error) {
+  if (state.newThread || state.recipient || state.options || state.draft || state.images.length || state.pending.length || state.error) {
     sessionStorage.setItem(key, JSON.stringify(state));
   }
   else sessionStorage.removeItem(key);
@@ -419,7 +429,7 @@ function updateThreadTime(time: HTMLTimeElement, started: number) {
 
 function renderThreadHeader(thread?: AutomationThread) {
   threadHeader.hidden = !selected?.thread;
-  threadTitle.textContent = thread?.name ?? 'Automation thread';
+  threadTitle.textContent = thread?.name ?? (outbox.newThread ? 'New thread' : 'Thread');
   threadTitle.title = threadTitle.textContent;
   threadTime.hidden = !thread;
   if (thread) updateThreadTime(threadTime, thread.started);
@@ -459,7 +469,8 @@ function updateSend() {
   feedbackButton.disabled = !connected || voiceBusy;
   updateAttachments(prompt.disabled || voiceBusy || preparing, preparing);
   send.disabled = !connected || !stop &&
-    ((!voice.recording && (!draft || voiceBusy)) || view?.modelRequired || preparing || Boolean(imageLimit(outbox.images)));
+    ((!voice.recording && (!draft || voiceBusy)) || view?.modelRequired || preparing ||
+      Boolean(outbox.newThread && outbox.pending.length) || Boolean(imageLimit(outbox.images)));
 }
 
 function renderFeedback() {
@@ -1086,7 +1097,7 @@ function stopTyping() {
 }
 
 function updateTyping() {
-  if (!prompt.value.trim() || live?.readyState !== WebSocket.OPEN) return stopTyping();
+  if (outbox.newThread || !prompt.value.trim() || live?.readyState !== WebSocket.OPEN) return stopTyping();
   const now = performance.now();
   if (now - lastTyping > 2000) {
     live.send(JSON.stringify({ type: 'typing', active: true }));
@@ -1112,12 +1123,22 @@ function completeSubmission(id: string, error?: string, agent = selected!, state
         prompt.value = state.draft;
         runs.restore(state.options, state.recipient);
       }
+    } else if (request.newThread && request.text) {
+      const prefix = request.text + '\n\n';
+      if (state === outbox) prompt.setRangeText(prefix, 0, 0, 'preserve');
+      state.draft = prefix + state.draft;
     }
     state.images.unshift(...request.images ?? []);
     state.error = error;
-  } else void deleteImages(request.images ?? []);
+  } else {
+    if (request.newThread) state.newThread = undefined;
+    void deleteImages(request.images ?? []);
+  }
   saveOutbox(agent, state);
-  if (state === outbox) updateDraftImages();
+  if (state === outbox) {
+    if (request.newThread && error === undefined) connectChat(selected!);
+    updateDraftImages();
+  }
 }
 
 function sendSubmission(request: Submission, socket: WebSocket, agent = selected!, state = outbox) {
@@ -1150,17 +1171,27 @@ function disconnectLive() {
   updateSend();
 }
 
+function chatView(message: Extract<ServerMessage, { type: 'view' }>, agent: Chat, state: Outbox): View | undefined {
+  if (!state.newThread) return message.view.thread?.id === agent.thread ? message.view : undefined;
+  if (!message.supportsThreads || message.view.thread) return;
+  // An unsent thread has no runner view. Only borrow readiness and model settings from the agent.
+  const { modelRequired, context, gitStatus } = message.view;
+  return { status: 'idle', messages: [], queue: [], modelRequired, context: context && { ...context, usedTokens: 0 }, gitStatus };
+}
+
 function receiveLive(data: string, socket: WebSocket) {
   const message: ServerMessage | { type: 'typing'; names: string[] } = JSON.parse(data);
   switch (message.type) {
     case 'typing': {
+      if (outbox.newThread) return;
       const names = message.names;
       typing.textContent = !names.length ? '' : names.length === 1 ? `${names[0]} is typing…`
         : names.length === 2 ? `${names[0]} and ${names[1]} are typing…` : `${names.length} devices are typing…`;
       break;
     }
     case 'view': {
-      if (message.view.thread?.id !== selected?.thread) return;
+      const next = chatView(message, selected!, outbox);
+      if (!next) return;
       const retry = !live;
       live = socket;
       threadError.hidden = true;
@@ -1168,7 +1199,7 @@ function receiveLive(data: string, socket: WebSocket) {
         earlier.disabled = false;
         earlier.textContent = 'Load earlier messages';
       }
-      scheduleView(message.view);
+      scheduleView(next);
       if (retry) for (const request of outbox.pending) sendSubmission(request, socket);
       break;
     }
@@ -1200,6 +1231,7 @@ function selectChat(agent: Chat | undefined) {
   const previous = selected;
   selected = agent;
   feedbackButton.hidden = !feedbackAgent();
+  newThreadButton.hidden = !agent;
   agentSettingsButton.hidden = !agent || !currentDevice;
   automationButton.hidden = !agent;
   appsButton.hidden = !currentDevice || !agent || !/^[a-z0-9-]{1,32}$/.test(agent.id);
@@ -1226,7 +1258,6 @@ function selectChat(agent: Chat | undefined) {
   view = undefined;
   timelineMessages = [];
   earlier.hidden = threadError.hidden = true;
-  renderThreadHeader();
   scroll.followResponse(null, true);
   git.textContent = context.textContent = modelInfo.textContent = '';
   messages.replaceChildren();
@@ -1234,22 +1265,27 @@ function selectChat(agent: Chat | undefined) {
   queue.open = false;
   compacting.hidden = queue.hidden = empty.hidden = true;
   outbox = loadOutbox(agent);
+  renderThreadHeader();
   runs.restore(outbox.options, outbox.recipient);
   prompt.value = outbox.draft;
   prompt.disabled = !agent;
   renderAgent();
   updateDraftImages();
-  if (agent) {
-    stopLive = connect(livePath(agent), receiveLive, code => {
-      if (code === 4003) {
-        agents = agents.filter(item => item.id !== agent.id);
-        syncAgents();
-        if (currentDevice && !currentDevice.admin) syncMemberSettings(currentDevice);
-        return;
-      }
-      disconnectLive();
-    });
-  }
+  if (agent) connectChat(agent);
+}
+
+function connectChat(agent: Chat) {
+  stopLive?.();
+  disconnectLive();
+  stopLive = connect(livePath(agent, outbox), receiveLive, code => {
+    if (code === 4003) {
+      agents = agents.filter(item => item.id !== agent.id);
+      syncAgents();
+      if (currentDevice && !currentDevice.admin) syncMemberSettings(currentDevice);
+      return;
+    }
+    disconnectLive();
+  });
 }
 
 function readRunPrefix() {
@@ -1596,7 +1632,7 @@ function agentSettingsChat(params: URLSearchParams) {
 }
 
 function agentSettingsTab(params: URLSearchParams) {
-  if (!currentDevice?.admin) return 'models';
+  if (!currentDevice?.admin) return params.get('tab') === 'threads' ? 'threads' : 'models';
   // GitHub manifest redirects do not include a tab.
   if (['code', 'state', 'error'].some(key => params.has(key))) return 'workspace';
   const tab = params.get('tab');
@@ -1615,7 +1651,7 @@ function showAgentNavigation(id?: string, tab?: string, name = 'Agent settings',
   if (settingsTitle.textContent !== title) settingsTitle.textContent = title;
   if (!id) return;
   for (const link of agentTabs) {
-    link.hidden = !currentDevice?.admin && link.dataset.tab !== 'models';
+    link.hidden = !currentDevice?.admin && link.dataset.tab !== 'models' && link.dataset.tab !== 'threads';
     const path = agentSettingsPath(id, link.dataset.tab!, chat);
     if (link.getAttribute('href') !== path) link.href = path;
     setCurrentPage(link, link.dataset.tab === tab);
@@ -1658,7 +1694,7 @@ function getAgentEditor(agent: AgentModels & { instructions?: string }) {
   let editor = editors.get(id);
   if (!editor) {
     editor = agentEditor.content.firstElementChild!.cloneNode(true) as HTMLElement;
-    if (!currentDevice!.admin) editor.querySelectorAll('[data-agent-tab]:not([data-agent-tab="models"])').forEach(panel => panel.remove());
+    if (!currentDevice!.admin) editor.querySelectorAll('[data-agent-tab]:not([data-agent-tab="models"], [data-agent-tab="threads"])').forEach(panel => panel.remove());
     for (const form of editor.querySelectorAll<HTMLFormElement>('form[data-scope]')) form.dataset.id = id;
     const general = editor.querySelector<HTMLFormElement>('[data-scope="agent"]');
     general?.querySelector('.preview-button')!.addEventListener('click', () => showPreview(general));
@@ -1709,6 +1745,12 @@ function renderAgentSettings(routeChanged = false) {
       form.querySelector<HTMLElement>('.save-actions')!.hidden = !ready;
       modelFields(form, agent);
       updateSettingsSave(form);
+    } else if (tab === 'threads') {
+      const current = agents.find(item => item.id === agent.id);
+      if (current && (routeChanged || !initializedAgentTabs.has(panel))) {
+        initializedAgentTabs.add(panel);
+        setupManualThreads(panel, current);
+      }
     } else if (tab === 'backups' || tab === 'automations') {
       if (routeChanged || !initializedAgentTabs.has(panel)) {
         initializedAgentTabs.add(panel);
@@ -2568,10 +2610,13 @@ composer.addEventListener('submit', event => {
 });
 
 function submitDraft(agent: Chat, state: Outbox) {
-  if (attaching.has(state) || imageLimit(state.images)) return;
+  if (attaching.has(state) || imageLimit(state.images) || state.newThread && state.pending.length) return;
   const text = state.draft.trim();
   if (!text && !state.images.length) return;
-  const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, options: state.options, recipient: state.recipient };
+  const request: Submission = {
+    type: 'submit', id: state.newThread ? agent.thread! : crypto.randomUUID(),
+    text, newThread: state.newThread, options: state.options, recipient: state.recipient,
+  };
   state.recipient = undefined;
   state.options = undefined;
   if (state.images.length) request.images = state.images;
@@ -2590,10 +2635,10 @@ function submitDraft(agent: Chat, state: Outbox) {
 
   // A voice send can finish after navigation. Deliver it only to the original chat.
   let sent = false;
-  const close = connect(livePath(agent), (data, socket) => {
+  const close = connect(livePath(agent, state), (data, socket) => {
     const message: ServerMessage = JSON.parse(data);
     if (outboxes.get(chatKey(agent)) !== state || !state.pending.includes(request)) return close();
-    if (message.type === 'view' && message.view.thread?.id === agent.thread && !sent) {
+    if (message.type === 'view' && chatView(message, agent, state) && !sent) {
       sent = true;
       sendSubmission(request, socket, agent, state);
     } else if (message.type === 'threadError' && message.thread === agent.thread) {

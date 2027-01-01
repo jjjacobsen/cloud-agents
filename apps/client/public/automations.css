@@ -63,6 +63,11 @@
 .automation-history a:is(:hover, :focus-visible) time { text-decoration: underline; }
 .automation-history a span { color: var(--muted); text-transform: capitalize; }
 .automation-history p { margin: 4px 0 0 22px; }
+.manual-threads :is(ul, p) { margin: 0; }
+.manual-threads a { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) auto auto; gap: 3px 8px; }
+.manual-threads a strong { grid-column: 1 / 3; overflow-wrap: anywhere; }
+.manual-threads a::after { grid-column: 3; grid-row: 1 / 3; }
+.manual-threads time { color: var(--muted); }
 .automation-receipt { border-color: var(--accent); }
 .automation-settings > [data-new], .automation-receipt > button, .automation-retry { justify-self: start; }
 .automation-delete.secondary:not(:disabled) { color: var(--error); }

@@ -20,8 +20,6 @@ export type Meter = { daily: number; monthly: number; blocked?: string };
 export type ConnectionUsage = {
   id: string; usage?: ProviderUsage; exaBalance?: number | null; meter: Meter; agents: Record<string, Meter>;
   today: BrokerMetric[];
-  /** Timestamp when timed tracking began, if it began during the requested local day. */
-  todaySince?: number;
 };
 export type BrokerResult = { connections?: Connection[]; usage?: ConnectionUsage[]; login?: string; events?: ProviderEvent[]; error?: string };
 export type BrokerIdentity = { person: string; device: string; agents: string[] };

@@ -611,13 +611,13 @@ export async function openSession(path: string, publish: (view: View, thread?: s
             try {
               const record = await lookupThread(id);
               if (wanted !== requested || closing) return;
-              if (!record) return threadError?.(id, 'Unknown automation thread');
+              if (!record) return threadError?.(id, 'Unknown thread');
               const watcher = await track(await runs.conversation(record.conversation), record);
               if (wanted !== requested || closing) return await watcher.stop();
               watched.set(id, watcher);
               watcher.emit();
             } catch {
-              if (wanted === requested && !closing) threadError?.(id, 'Could not load automation thread');
+              if (wanted === requested && !closing) threadError?.(id, 'Could not load thread');
             }
           }));
         });
@@ -627,7 +627,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
       threads: (automation: string) => runs.threads(automation),
       async history(before: number, tools?: number, thread?: string): Promise<HistoryPage> {
         const record = thread === undefined ? undefined : await lookupThread(thread);
-        if (thread !== undefined && !record) throw new Error('Unknown automation thread');
+        if (thread !== undefined && !record) throw new Error('Unknown thread');
         const conversation = record ? await runs.conversation(record.conversation) : root;
         const { rows, hasEarlier } = await readRows(conversation, (before - 1) as EntryId, tools as EntryId | undefined);
         const calls: BashCalls = new Map();
@@ -651,11 +651,12 @@ export async function openSession(path: string, publish: (view: View, thread?: s
         if (!guest) return { error: 'Skills require an agent VM' };
         return manageSkills(request);
       },
-      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec, adminGrant?: string, notification?: AutomationNotification) {
+      async submit(id: string, author: string, text: string, pictures: Picture[] = [], options?: RunOptions, handoff?: Handoff, thread?: string, fresh?: ThreadSpec, adminGrant?: string, notification?: AutomationNotification, check?: () => void) {
         const files = pictures.filter(picture => picture.mimeType === 'application/octet-stream');
         if (files.length && !guest) throw new Error('Files require an agent VM');
         if (files.some(file => file.fileName === undefined)) throw new Error('A file name is required');
         await runs.submit(id, author, async () => {
+          check?.();
           const visual = pictures.filter(picture => picture.mimeType !== 'application/octet-stream');
           const selected = runConfig.orchestrator.model!;
           if (visual.length && !models.getModel(selected.provider, selected.modelId)?.input.includes('image')) {

@@ -1,3 +1,4 @@
+import type { VmSize } from './provisioning.ts';
 import type { ViewerRequest, ViewerResponse } from './viewer.ts';
 import type { ImageModel, Picture, ImageRef, EnvironmentRequest, EnvironmentResult } from './media.ts';
 
@@ -8,6 +9,7 @@ import type { AdminToolRequest, AdminToolResult } from './admin-tools.ts';
 
 export type HistoryPage = { messages: View['messages']; firstEntry?: number; hasEarlier: boolean };
 
+export const manualThreadSource = 'manual';
 export type ThreadSpec = { automation: string; name: string };
 export type AutomationThread = ThreadSpec & { id: string; started: number; status: RunStats['status'] };
 export type View = {
@@ -138,7 +140,7 @@ export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: strin
 
 export type ClientMessage = { type: 'submit'; id: string; options?: RunOptions; author: string; text: string; images?: Picture[] };
 export type Resources = { cpu: number | null; memory: { used: number; total: number }; disk: { used: number; total: number } };
-export type ResourceMachine = { id: string; name: string; kind: 'client' | 'host' | 'agent'; host?: string; isolationFailed?: boolean; resources?: Resources };
+export type ResourceMachine = { id: string; name: string; kind: 'client' | 'host' | 'agent'; host?: string; isolationFailed?: boolean; recommendation?: VmSize; resources?: Resources };
 
 export type ServerMessage = TerminalResponse | ViewerResponse
   | { type: 'resources'; resources: Resources }
