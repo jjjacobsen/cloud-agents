@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
-import { checkedTar } from '../../packages/protocol/archive.ts';
+import { checkedTar, metadataLimit } from '../../packages/protocol/archive.ts';
+import { validKvmId, validVmArch, type VmArch } from '../../packages/protocol/provisioning.ts';
 import {
   backupDirectory, backupStorageStatus, backupVersion, encryptedFilename, encryptedLabel, installationFilename,
   missingBackup, openDestination, publishBackup, storageError, validFilename, vmFilename,
@@ -15,13 +16,12 @@ import {
 export type BackupMetadata = {
   version: 1; vmVersion?: string; id: string; host: string; created: string; name: string; instructions: string;
   choices: string; cpus: number; memory: number; disk: number;
-};
+} & ({ kind?: undefined; arch?: undefined } | { kind: 'kvm'; arch: VmArch });
 
 const slug = /^(?=[a-z0-9-]{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const uuid = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}';
 const requestIdPattern = new RegExp(`^${uuid}$`);
 const route = new RegExp(`^/transfer/(${uuid})(/metadata)?$`);
-const maxMetadata = 1024 * 1024;
 const tarName = Buffer.alloc(100);
 tarName.write('agent.json');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -42,13 +42,16 @@ export function backupUploadActive() {
 }
 
 function parseMetadata(bytes: Buffer): BackupMetadata {
-  if (!bytes.length || bytes.length > maxMetadata) throw new InvalidArchive();
+  if (!bytes.length || bytes.length > metadataLimit) throw new InvalidArchive();
   let data, choices;
   try {
     data = JSON.parse(utf8.decode(bytes));
     if (typeof data?.choices === 'string') choices = JSON.parse(data.choices);
   } catch { throw new InvalidArchive(); }
-  if (!data || Object.keys(data).length !== (data.vmVersion === undefined ? 10 : 11) ||
+  const kvm = data?.kind === 'kvm';
+  if (!data || Object.keys(data).length !== 10 + Number(data.vmVersion !== undefined) + (kvm ? 2 : 0) ||
+    (kvm ? !validKvmId(data.id) || !validVmArch(data.arch) || !Number.isInteger(data.memory) || !Number.isInteger(data.disk)
+      : data.kind !== undefined || data.arch !== undefined) ||
     (data.vmVersion !== undefined && (typeof data.vmVersion !== 'string' || !/^v\d+\.\d+\.\d+$/.test(data.vmVersion))) || data.version !== 1 ||
     typeof data.id !== 'string' || !slug.test(data.id) || typeof data.host !== 'string' || !slug.test(data.host) ||
     typeof data.name !== 'string' || data.name.length > 131 || !/[\p{L}\p{N}]/u.test(data.name) ||
@@ -79,7 +82,7 @@ function entrySize(header: Buffer) {
   const size = octal(124, 136);
   if (!header.subarray(0, 100).equals(tarName) || header.toString('latin1', 257, 265) !== 'ustar\0' + '00' ||
     (header[156] !== 48 && header[156] !== 0) || header[345] !== 0 || octal(148, 156) !== checksum ||
-    !(size > 0 && size <= maxMetadata)) throw new InvalidArchive();
+    !(size > 0 && size <= metadataLimit)) throw new InvalidArchive();
   return size;
 }
 

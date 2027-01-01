@@ -1,17 +1,18 @@
 import { spawn } from 'node:child_process';
-import { lstat, readFile, unlink } from 'node:fs/promises';
+import { lstat, open, readFile, unlink } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 
-import { blockSize, checkedTar, checksum, metadataLimit, metadataName, optional, required } from '../packages/protocol/archive.ts';
+import { archiveFiles, blockSize, checkedTar, checksum, kvmConfigLimit, metadataLimit, metadataName, type ArchiveFormat } from '../packages/protocol/archive.ts';
 
 const transferTimeout = 24 * 60 * 60_000;
-const tarOptions = ['--no-acls', '--no-xattrs', '--no-fflags', '--no-mac-metadata'];
+const linux = process.platform === 'linux';
+const tarOptions = ['--no-acls', '--no-xattrs', ...(linux ? ['--no-selinux'] : ['--no-fflags', '--no-mac-metadata'])];
 
 function transferUrl(requestId: string) {
-  return `http://127.0.0.1:4311/transfer/${requestId}`;
+  return `http://127.0.0.1:${process.env.CLOUD_KVM_LOCAL === '1' ? 4310 : 4311}/transfer/${requestId}`;
 }
 
 async function get(url: string, signal: AbortSignal) {
@@ -44,7 +45,7 @@ export async function backupMetadata(requestId: string, id: string, host: string
 
 function tar(args: string[], direction: 'read' | 'write', signal: AbortSignal) {
   const child = spawn('/usr/bin/tar', args, {
-    env: { ...process.env, COPYFILE_DISABLE: '1' }, signal,
+    env: { ...process.env, COPYFILE_DISABLE: '1', TAR_OPTIONS: '' }, signal,
     stdio: [direction === 'write' ? 'pipe' : 'ignore', direction === 'read' ? 'pipe' : 'ignore', 'ignore'],
   });
   const done = new Promise<void>((resolve, reject) => {
@@ -74,20 +75,43 @@ async function* prependMetadata(metadata: Buffer, entries: AsyncIterable<Buffer>
   yield* entries;
 }
 
-export async function uploadArchive(requestId: string, instance: string, metadata: Buffer) {
-  if (!(await lstat(instance)).isDirectory()) throw new Error('Invalid Lima directory');
+async function checkKvmFiles(instance: string) {
+  const config = join(instance, 'kvm.json');
+  if ((await lstat(config)).size > kvmConfigLimit) throw new Error('Invalid KVM configuration size');
+  const data = JSON.parse(await readFile(config, 'utf8'));
+  const { cpus, memory, disk: size, arch, revision } = data;
+  if (Object.keys(data).length !== 5 || ![cpus, memory, size].every(Number.isInteger) ||
+      cpus < 1 || cpus > 64 || memory < 1 || memory > 512 || size < 8 || size > 4096 ||
+      (arch !== 'aarch64' && arch !== 'x86_64') || typeof revision !== 'string' ||
+      !/^(?:unknown|[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error('Invalid KVM configuration');
+
+
+  await using disk = await open(join(instance, 'disk'));
+  const header = Buffer.alloc(104);
+  const { bytesRead } = await disk.read(header);
+  const version = header.readUInt32BE(4);
+  // Reject a qcow2 backing file or external data file before QEMU opens it.
+  if (header.readUInt32BE(0) !== 0x514649fb || (version !== 2 && version !== 3) ||
+      bytesRead < (version === 2 ? 72 : 104) || header.readBigUInt64BE(8) !== 0n ||
+      (version === 3 && (header.readBigUInt64BE(72) & 4n) !== 0n)) throw new Error('Expected a standalone qcow2 disk');
+}
+
+export async function uploadArchive(requestId: string, instance: string, metadata: Buffer, format: ArchiveFormat = 'lima') {
+  if (!(await lstat(instance)).isDirectory()) throw new Error('Invalid VM directory');
+  const { required, optional } = archiveFiles[format];
   const files = [];
   for (const name of [...required, ...optional]) {
     try {
-      if (!(await lstat(join(instance, name))).isFile()) throw new Error('Invalid Lima file');
+      if (!(await lstat(join(instance, name))).isFile()) throw new Error('Invalid VM file');
       files.push(name);
     } catch (error) {
       if (!optional.includes(name) || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
+  if (format === 'kvm') await checkKvmFiles(instance);
   const abort = new AbortController();
   const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(transferTimeout)]);
-  const { child, done } = tar(['-cf', '-', '--format=gnutar', ...tarOptions, '-C', instance, ...files], 'read', signal);
+  const { child, done } = tar(['-cf', '-', linux ? '--format=gnu' : '--format=gnutar', ...tarOptions, '-C', instance, ...files], 'read', signal);
   const upload = request(transferUrl(requestId), { method: 'PUT', signal, headers: { 'Content-Type': 'application/gzip' } });
   const response = new Promise<void>((resolve, reject) => {
     upload.on('error', reject);
@@ -98,7 +122,7 @@ export async function uploadArchive(requestId: string, instance: string, metadat
       else reject(new Error('Backup upload rejected'));
     });
   });
-  const sent = pipeline(prependMetadata(metadata, child.stdout!), checkedTar, createGzip({ level: 1, chunkSize: 256 * 1024 }), upload, { signal });
+  const sent = pipeline(prependMetadata(metadata, child.stdout!), source => checkedTar(source, { format }), createGzip({ level: 1, chunkSize: 256 * 1024 }), upload, { signal });
   try {
     await Promise.all([sent, done, response]);
   } finally {
@@ -107,12 +131,12 @@ export async function uploadArchive(requestId: string, instance: string, metadat
   }
 }
 
-export async function extractArchive(requestId: string, destination: string, id: string, host: string) {
+export async function extractArchive(requestId: string, destination: string, id: string, host: string, format: ArchiveFormat = 'lima') {
   const abort = new AbortController();
   const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(transferTimeout)]);
   const response = await get(transferUrl(requestId), signal);
   const { child, done } = tar(['-xSf', '-', '--no-same-owner', '--no-same-permissions', ...tarOptions, '-C', destination], 'write', signal);
-  const extracted = pipeline(response, createGunzip({ chunkSize: 256 * 1024 }), checkedTar, child.stdin!, { signal });
+  const extracted = pipeline(response, createGunzip({ chunkSize: 256 * 1024 }), source => checkedTar(source, { format }), child.stdin!, { signal });
   try {
     await Promise.all([extracted, done]);
   } finally {
@@ -121,5 +145,6 @@ export async function extractArchive(requestId: string, destination: string, id:
   }
   const metadata = join(destination, metadataName);
   checkMetadata(await readFile(metadata), id, host);
+  if (format === 'kvm') await checkKvmFiles(destination);
   await unlink(metadata);
 }

@@ -1,0 +1,32 @@
+[Unit]
+Description=Cloud Agents KVM guest %i
+BindsTo=cloud-agents-kvm-network.service
+After=cloud-agents-kvm-network.service
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=vm-%i
+Group=cloud-kvm
+SupplementaryGroups=kvm
+RuntimeDirectory=cloud-agents-vm-%i
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStartPre=+/usr/local/lib/cloud-agents-kvm/current/ops/kvm-network.sh check
+ExecStart=/usr/local/lib/cloud-agents-kvm/current/ops/kvm-vm.sh start %i
+ExecStop=+/usr/local/lib/cloud-agents-kvm/current/ops/kvm-vm.sh stop %i
+TimeoutStopSec=145
+ProtectHome=yes
+ProtectSystem=strict
+TemporaryFileSystem=/var/lib/cloud-agents-kvm:ro
+BindReadOnlyPaths=/var/lib/cloud-agents-kvm/vms/%i
+BindPaths=/var/lib/cloud-agents-kvm/vms/%i/disk
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/3 ::/0
+IPAddressAllow=127.0.0.2/32
+
+[Install]
+WantedBy=multi-user.target

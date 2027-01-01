@@ -2,22 +2,27 @@
 
 In **Settings → Backups**, select **Back up everything** and confirm. This requests one new archive. Use **Full backup schedule** for a weekday or an interval of 1 to 365 days, a time and an IANA time zone. A recurring backup can replace one rolling archive or keep a separate archive for each run. Plaintext names are `installation-rolling.tar` and `installation-<uuid>.tar`. Manual backups always have a unique name. No other archive is replaced or pruned. The Backups page lists published files, not staging files
 
+Full backups cover managed Lima and Linux KVM VMs. They are unavailable when the installation manages Proxmox VMs. Use [native Proxmox backups](proxmox.md#maintain-and-back-up) instead
+
 Close terminals and viewers. A backup waits for active work, pending managed-agent deliveries, provisioning and maintenance. All known managed VMs must be available on their registered hosts. A running guest must have an idle runner. Guests are backed up one at a time. Each running guest stops and restarts. Each stopped guest stays stopped. New web-dispatched work and VM management wait until the installation backup ends. Do not manually change VMs or run host maintenance out of band during a backup. If a host disconnects, check the guest state before retrying. A failed scheduled backup retries once after an hour. A queued manual request does not survive a web restart
 
 ## Contents and storage
 
-- `manifest.json`: Format version, web revision, capture start time, and each VM's ID, original host ID, architecture, prior power state and archive path
+- `manifest.json`: Format version, web revision, capture start time, and each VM's ID, original host ID, host type (`lima` or `kvm`), architecture, prior power state and archive path. Older manifests omit host type and contain only Lima VMs
 - `web/*.sqlite`: Native SQLite snapshots of settings, device access, automations, handoffs and notifications. A database not yet created is absent. Each database is consistent on its own. The databases and VM disks are not one atomic snapshot. The web snapshots come first, then the VM disks. Web metadata can change independently of the guest backups
 - `web/config/`: A copy of the generated user service unit and `deploy.json`, when these files exist on the web host. Treat them as reference on recovery. An operator's `deploy.json` on another machine is not here
-- `vms/*.tar.gz`: The validated whole-disk archives for managed Lima VMs, with guest credentials, workspaces, history, Lima configuration and VM identity. Standalone runners, Lima host keys and host-wide configuration, Android state, external mounts and disks, other web host configuration, proxy settings, voice models, deployed code, and previous backups are not included
+- `vms/*.tar.gz`: Validated VM disk archives with guest credentials, workspaces and history. Lima includes VM configuration and identity. KVM contains `agent.json`, `kvm.json` and a standalone qcow2 `disk`. It excludes the worker's SSH keys, seed, base image and network setup
+- Standalone runners, host-wide configuration and SSH keys, Android state, external mounts and disks, other web host configuration, proxy settings, voice models, deployed code, and previous backups are not included
 
-The web service publishes to all selected [backup destinations](backup-storage.md). The default is `~/.local/share/cloud-agents-client/backups`. Keep a separate copy of the archive, any required recovery secret and each Mac's Lima user key pair. See step 3 for recovery without the original keys. The web databases can contain webhook secrets, push credentials and device credential hashes. VM disks can contain API tokens, browser sessions and signing or SSH keys. Do not expose an archive or its contents through a web endpoint or shared directory
+The web service publishes to all selected [backup destinations](backup-storage.md). The default is `~/.local/share/cloud-agents-client/backups`. Keep a separate copy of the archive, any required recovery secret and each Mac's Lima user key pair. For KVM, keep a private record of each host ID and architecture so you can register a replacement. The web databases can contain webhook secrets, push credentials and device credential hashes. VM disks can contain API tokens, browser sessions and signing or SSH keys. Do not expose an archive or its contents through a web endpoint or shared directory
 
 The web host needs private free space under `~/.local/state/cloud-agents-client` for the collected VM files and the assembled tar, plus space for publication. Staging files are plaintext. Use encrypted disks when needed. A hard stop can leave an `installation-backup-*` directory in that state directory. Stop the web service and confirm the backup is not running before removing **only** those temporary directories, not the published files
 
-## Recover onto a clean web host and Mac
+<a id="recover-onto-a-clean-web-host-and-mac"></a>
 
-Use a trusted copy of the archive and the trusted release shown in `manifest.json`, or a compatible newer release. Do not restore an untrusted archive or restore over a running installation. Disconnect the old web host and Mac tunnels before connecting the replacement. Never run the old and restored copy of a guest at the same time. A backup does not undo external actions such as prior messages, pushes or scheduled calls
+## Recover onto a clean installation
+
+Use a trusted copy of the archive and the trusted release shown in `manifest.json`, or a compatible newer release. Do not restore an untrusted archive or restore over a running installation. Disconnect the old web host and worker tunnels before connecting the replacement. Never run the old and restored copy of a guest at the same time. A backup does not undo external actions such as prior messages, pushes or scheduled calls
 
 ### 1. Extract and inspect
 
@@ -35,7 +40,7 @@ recovery=$(mktemp -d "$RECOVERY_ROOT/cloud-agents-recovery.XXXXXXXX")
 tar --no-same-owner --no-same-permissions -xf "$TAR" -C "$recovery"
 ```
 
-Keep the `recovery` path for later steps. Verify the manifest format version is `1`, all listed VM files are present and the replacement Macs have enough CPU, RAM and disk space. Do not put the VM archives in the live backup directory. That restore UI expects the original host and can replace an existing guest
+Keep the `recovery` path for later steps. Verify the manifest format version is `1`, all listed VM files are present and the replacement hosts have enough CPU, RAM and disk space. Keep these files private. Do not expose them to the restore UI of the source installation
 
 ### 2. Prepare and restore the Linux web service offline
 
@@ -80,7 +85,7 @@ mise exec -- node --input-type=module -e '
 ' -- "$state"
 ```
 
-If a Mac uses a different host ID, remap it now. Keep every VM ID unchanged. For each one-to-one host rename, set `OLD_HOST` and `NEW_HOST` to the IDs from the manifest and the new registration. The destination ID must not be in use. Also update the operator's `deploy.json` and reconfigure the new web service, proxy and tunnels with the actual replacement paths and addresses. Do not install the saved systemd unit verbatim
+If a replacement Mac uses a different host ID, remap it now. Skip this for KVM. The KVM restore check requires the original host ID in the archive. Keep every VM ID unchanged. For each one-to-one host rename, set `OLD_HOST` and `NEW_HOST` to the IDs from the manifest and the new registration. The destination ID must not be in use. Also update the operator's `deploy.json` and reconfigure the new web service, proxy and tunnels with the actual replacement paths and addresses. Do not install the saved systemd unit verbatim
 
 ```bash
 mise exec -- node --input-type=module -e '
@@ -99,7 +104,7 @@ mise exec -- node --input-type=module -e '
 ' -- "$state/settings.sqlite" "$OLD_HOST" "$NEW_HOST"
 ```
 
-### 3. Stage each Mac and its stopped VMs
+### 3. Stage Lima guests, if any
 
 Use Apple silicon with Apple Virtualization Framework, compatible macOS and Lima 2.3 or later, and the same Lima short account name as the source. Use ARM64 Linux `vz` guests from the manifest. Cross-architecture recovery, QEMU and external guest disks are not supported by this procedure. Keep the original Lima user SSH key and public key (`~/.lima/_config/user` and `user.pub`) in a separate secure backup. This key authenticates SSH, not disk decryption. It can grant access to unrelated guests in the same Lima home, so full backups exclude it. Do not overwrite another installation's keys. Configure a new authorized Mac-to-web SSH identity and verify the web host key separately. Do not restore the old Mac launch agents or SSH trust without checking them
 
@@ -139,4 +144,17 @@ The VM must be stopped. Keep the staged files for inspection on failure.
 
 **If the Lima key is lost:** Before connecting to the client, test one isolated, disposable copy with the source offline and guest networking restricted. [Lima 2.3 generates cloud-init data](https://github.com/lima-vm/lima/blob/v2.3.0/pkg/cidata/cidata.TEMPLATE.d/user-data) with the replacement public key. If Ubuntu still processes that data, starting the copy can restore login. Verify the guest SSH host key and run `limactl shell "$VM" -- id`. Stop the copy before continuing. This path has not been verified on replacement hardware. If login fails, use a Linux rescue VM to mount a working copy of the disk without formatting it. Recover files read-only or add only the new public key to the original Lima user’s `~/.ssh/authorized_keys` on the copy. A new key does not revoke the old one. Remove the old public key if compromised and verify access before reconnecting
 
-**Resume managed recovery:** Do not enable autostart or manually start a conflicting guest. Repeat for the remaining VMs. On Linux, run `systemctl --user start cloud-agents-client.service`. Check the host IDs and restored agents in **Settings → System** over a private browser tunnel. Keep formerly stopped VMs stopped. Start the other VMs one at a time from **Settings → Agents → Virtual machine**. Managed start refreshes the runner and scoped tunnel. Check conversation history, workspace, grants, and guest authentication. In **Settings → Backups**, mount and re-add external destinations to record their new directory identity. Verify the selection and keep the old recovery secrets. Back up the replacement before you enable recurring backups. Rotate secrets if the source or archive was exposed. Only then reconnect proxy access and senders, and enable the schedules and automations you want
+Repeat for the remaining Lima VMs. Do not enable autostart or start them manually
+
+### 4. Restore Linux KVM guests, if any
+
+1. [Register a clean worker](linux-kvm.md#prepare-and-register) for each KVM host. Use its original host ID and CPU architecture. Point it at the replacement web host and set up a new SSH tunnel if remote. Do not copy old worker files or edit archive metadata to change ownership
+2. On the replacement web host, run `systemctl --user start cloud-agents-client.service`. Keep all production ingress disconnected. Use the private browser tunnel and pair an administrator if needed. Check the workers in **Settings → Hosts**
+3. As the web service user, copy only the `kvm` archives listed in the manifest to a private directory (mode `0700`). Add that directory in **Settings → Backups**. Restore the `.tar.gz` files one at a time. Verify the agent name and confirm each restore. The worker validates and installs the disk, makes new managed SSH and machine identities, and the client starts the VM. Stop each VM that was stopped in the manifest after restore and verification
+4. Remove the staging directory from the backup destinations when finished. Keep the trusted archive offline
+
+### 5. Verify and reconnect
+
+Start the replacement web service if it is not already running. Check the host IDs and guests in **Settings → System** over a private browser tunnel. From **Settings → Agents → Virtual machine**, start each Lima VM that was running in the manifest. Leave the other Lima VMs stopped. Managed start refreshes the runner and scoped tunnel
+
+Check conversation history, workspaces, grants, guest authentication, and KVM network policy before sharing. In **Settings → Backups**, mount and re-add external destinations to record their new directory identity. Verify the selection and keep the old recovery secrets. Back up the replacement before you enable recurring backups. Rotate secrets if the source or archive was exposed. Only then reconnect proxy access and senders, and enable the schedules and automations you want

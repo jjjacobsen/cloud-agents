@@ -23,6 +23,10 @@ mise run setup
 
 Setup installs the web dependencies with the pinned Node version, enables and restarts `cloud-agents-client.service`, and enables lingering so the service can start at boot without a login. If the host requires an administrator to enable lingering, follow the command that setup prints, then rerun setup. Reruns keep the service's stored data and device grants. Check status with `systemctl --user status cloud-agents-client`
 
+## Register a VM host
+
+Use [Linux KVM](docs/linux-kvm.md) on Debian or Ubuntu ARM64 or x86-64. [Lima on Apple silicon](docs/arm64.md) and [Proxmox VE](docs/proxmox.md) are also supported. New member grants require a running Linux KVM VM with verified network isolation. Existing agents and grants do not migrate automatically
+
 ## Maintain an installation
 
 Run from a trusted Linux checkout. For development, deploy the current commit:
@@ -31,10 +35,10 @@ Run from a trusted Linux checkout. For development, deploy the current commit:
 mise run update
 ```
 
-By default the web service is local. For remote installations, save SSH destinations in `~/.config/cloud-agents/deploy.json` on the operator machine, outside the checkout. Omit `web` for a local service. Map each Lima host ID to its owner’s SSH destination. For AMD64 VMs, [register a Proxmox VE worker](docs/proxmox.md) per node and add it to `proxmoxHosts`. SSH must work without prompts
+Save deployment destinations in `~/.config/cloud-agents/deploy.json` on the operator machine, outside the checkout. Omit `web` for a local web service. Use `hosts` for Lima, `kvmHosts` for Linux KVM, and `proxmoxHosts` for Proxmox VE. Host IDs must be unique across all three lists. SSH must work without prompts. For a KVM worker on the operator machine, use `local` as its destination
 
 ```json
-{ "web": "web-server", "hosts": { "build-mac": "mac-worker" } }
+{ "web": "web-server", "hosts": { "build-mac": "mac-worker" }, "kvmHosts": { "compute-1": "compute-ssh" } }
 ```
 
 **Update** deploys committed HEAD, not working tree edits. It refreshes the web service, configured host templates and idle runners without rebooting VMs. Rerun for busy agents. Stopped VMs take the new code at the next managed start. See **Settings → System** for revisions
@@ -45,7 +49,7 @@ Upgrade includes deployment. It also patches Ubuntu, enables unattended security
 
 Deployment pauses scheduled backups. If a forced shutdown leaves a `deploying` directory, first confirm that no deployment is running. Then run `rmdir ~/.local/state/cloud-agents-client/deploying` on the web host as the service user
 
-In **Settings → Backups**, make or schedule a [full backup](docs/installation-backups.md) of the client and all managed Lima VMs. If you manage Proxmox VMs, use [native backups](docs/proxmox.md#maintain-and-back-up) instead. This page also configures [destinations and encryption](docs/backup-storage.md). To schedule a [whole-VM backup](docs/arm64.md#back-up-and-restore), select the agent in **Settings → Agents**, then open **Backups**. A running VM stops during each backup and restarts afterward. Backups wait for idle time
+In **Settings → Backups**, make or schedule a [full backup](docs/installation-backups.md) of the client and all managed Lima and Linux KVM VMs. Full backups are unavailable if the installation manages Proxmox VMs. Use [native backups](docs/proxmox.md#maintain-and-back-up) for them. Use this page to configure [destinations and encryption](docs/backup-storage.md). To schedule a whole-VM backup for Lima or KVM, select the agent in **Settings → Agents**, then open **Backups**. Backups wait for idle time. A running VM stops during its backup and restarts afterward
 
 ## Connect a runner
 
@@ -64,7 +68,7 @@ If no admin device is paired, run `mise exec -- node ~/.local/share/cloud-agents
 
 **Grant access only to people you trust with the entire VM.** Managed agents have passwordless sudo and can read all credentials in their VM
 
-Use the pencil button in **Settings → Devices** to rename your browser. Administrators can rename any browser, invite other browsers, select agents, or revoke access. Select **Edit access** to change a member's agents without pairing again. Clearing every agent keeps the device paired. Administrators always have access to all agents. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
+Use the pencil button in **Settings → Devices** to rename your browser. Administrators can rename any browser, invite other browsers, select agents, or revoke access. A new member grant requires a running [Linux KVM VM](docs/linux-kvm.md#network-policy-and-sharing) with verified isolation. This check applies at invitation, pairing and when you add an agent with **Edit access**. Existing grants are not revoked by this rule. Clearing every agent keeps the device paired. Administrators always have access to all agents. Invitations work once and expire after 10 minutes. QR codes require `qrencode` on the web host
 
 For optional email sign-in on a public subdomain, see [Share through Cloudflare Access](docs/cloudflare.md). Private installations need no Cloudflare account or configuration
 
@@ -110,7 +114,7 @@ Use **+ → Agent settings** to open the current agent’s settings. To request 
 
 Under **Models**, connect a provider with classifier support to show **Classifier**. Select a model and save to let the agent and its workers use structured judgments through Code Mode. Use provider credentials here, not shell environment variables. Classifier calls use the selected provider’s account
 
-In **Settings → Agents**, create an agent or select one to open its settings. Choose a display name under **General**. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Members can edit their assigned agents’ instructions in **Settings → Agent instructions**. Only administrators can edit global instructions. Changes apply on the next turn or after an offline runner reconnects
+In **Settings → Agents**, create an agent or select one to open its settings. New VMs default to 2 CPUs, 3 GiB RAM and 24 GiB disk. Choose a display name under **General**. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Members can edit their assigned agents’ instructions in **Settings → Agent instructions**. Only administrators can edit global instructions. Changes apply on the next turn or after an offline runner reconnects
 
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
 
@@ -128,7 +132,7 @@ Use **+ → Attach files**, drop files on the composer or paste them. Attach up 
 
 The agent gets a file path for every attachment under `/home/agent/.cloud-agents-attachments` in its VM. Select **Original** on a resized or converted photo to save the file as supplied by the picker instead. The model still sees the optimized preview. Both versions count toward the transfer limit but use one attachment slot. Unchanged photos need no toggle. If the browser cannot decode HEIC, the file is marked **Original** and sent without a vision preview. Canceling a prompt does not remove uploaded files. To generate images, connect a provider with image models and save a separate selection under **Image generation**. Generated files go into the workspace. Open or download the chat copies from the conversation
 
-For mobile projects, see [Optional Android testing on a Mac worker](docs/android.md)
+Android is only available on Lima. For mobile projects, see [Optional Android testing on a Mac worker](docs/android.md)
 
 Open **Settings → Agents → Workspace** and save the Git name and email under **Git identity**. Agents make local commits for completed work unless your instructions or repository rules say otherwise. Pushes require an explicit request
 

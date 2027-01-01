@@ -3,8 +3,8 @@
 Proposed design. Start with one web client, one agent server per VM, and no central service shared across installations
 
 ```text
-Phone or desktop ── HTTPS/WSS ──► Web client ◄── outbound WSS ── Agent VM A
-                                     ▲       ◄── outbound WSS ── Agent VM B
+Phone or desktop ── HTTPS/WSS ──► Web client ◄── scoped runner link ── Agent VM A
+                                     ▲       ◄── scoped runner link ── Agent VM B
                                      │
                               More browsers
 ```
@@ -14,8 +14,8 @@ The **web client** is a self-hosted web server and browser UI. It pairs devices 
 ## What runs inside a VM
 
 ```text
-Mac host
-└── Lima (Apple Virtualization Framework)
+VM host
+└── Linux KVM, Lima or Proxmox VE
     └── Linux VM
         ├── cloud-runner.service (cloud-runner user)
         │   └── Node.js runner
@@ -26,7 +26,7 @@ Mac host
             └── Workspace, shell, Git and file tools
 ```
 
-Code Mode runs JavaScript in QuickJS under the tool account. Main agents and temporary workers share the tool account's permissions. Managed VMs grant passwordless sudo by default. Every agent user and worker can access the entire VM, including runner credentials. Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. Lima manages the guest on macOS. The runner uses Linux services, not a macOS API
+Code Mode runs JavaScript in QuickJS under the tool account. Main agents and temporary workers share the tool account's permissions. Managed VMs grant passwordless sudo by default. Every agent user and worker can access the entire VM, including runner credentials. Restarting the runner restarts the application and its tool daemon, not the VM. The runner reopens the conversation and loads the current model configuration. The runner uses Linux services on all supported VM hosts
 
 ## First milestone
 
@@ -71,12 +71,14 @@ Networking determines which devices can reach the host. HTTPS authenticates the 
 
 [Proxmox VE](proxmox.md) uses a separate privileged worker per node, a local AMD64 template and a per-VM SSH identity. The worker verifies ownership before VM operations. It uses the same scoped runner link as Lima. Proxmox backups stay outside the client
 
-The Mac forwards only the WebSocket upgrade for each VM's own runner ID through its guest socket. A Mac provisioning worker uses the private tunnel directly. The host controller and its locally staged template stay outside the guest VMs. Only an administrator can request creation. The worker accepts a generated VM ID and resource sizes for creation, not shell commands, paths or an image URL. It reports capacity and manages only VMs registered with a Cloud Agents tunnel. An administrator can delete only a stopped VM after confirming its name. The web host retires the ID after the worker reports success. The web process has no VM host SSH keys
+[Linux KVM](linux-kvm.md) uses a privileged worker and native QEMU guests on ARM64 or x86-64. QEMU runs under a dedicated unprivileged account. User-mode NAT and host egress filtering limit guest routes without a shared bridge. The worker checks the installed policy and QEMU process, and uses a pinned per-VM SSH identity before opening the runner link. This is not a guarantee of total isolation. The default Lima configuration does not block all LAN or VPN destinations
+
+The VM host forwards only the WebSocket upgrade for each VM's own runner ID through its guest socket. Host workers use the trusted loopback listener directly or through a private SSH tunnel. The host controller and its staged template stay outside the guest VMs. Only an administrator can request creation, and the worker accepts a generated VM ID and resource sizes, not shell commands, paths or an image URL. An administrator can delete only a stopped VM after confirming its name. The web host retires the ID after success. The web process does not need VM host SSH keys. Ownership is tied to host ID and type. There is no automatic migration or failover
 
 Each installation has its own trust records. No central login, organization directory, or private network required. Before internet access:
 
-1. Bootstrap the owner from the web server console. Pair each agent with a short-lived, single-use code and verify its identity. The VM opens an authenticated outbound connection over TLS. No public VM port is required
-2. Pair a browser by QR code or link. Exchange the invitation for a revocable device credential. Grant access to specific agents, not the whole installation. Keep administration separate from chat. Revocation must close active subscriptions too
+1. Bootstrap the owner from the web server console with a short-lived, single-use code. Managed runners connect through their own scoped links. No public VM port is required
+2. Pair a browser by QR code or link. Exchange the invitation for a revocable device credential. Grant access to specific agents, not the whole installation. New member grants require fresh inventory showing a running Linux KVM VM with verified isolation. The client checks at invitation, pairing and access additions. Existing member grants and administrator access do not change. Revocation closes active subscriptions too
 3. Check grants on every history request, subscription, and command. Keep provider keys and tool credentials inside the VM. Never send raw credentials to browsers. Treat prompts, replies, tool output, and audio as sensitive. Keep them out of application logs
 
 For GitHub CLI, the admin browser returns a one-time app registration code through the web client. The runner exchanges it with GitHub and keeps the app key private. GitHub CLI and HTTPS Git use a short-lived installation token for the repositories selected on GitHub. Use a separate private app per agent, even without a primary repository. SSH clones use the default agent key or a dedicated deploy key. VM administrators can also read the app key. The VM does not need an inbound webhook or a public callback address
@@ -103,9 +105,9 @@ Private proxies and webhooks continue to work. The public hostname requires Acce
 
 Keep the replaceable OS and tools separate from the persistent workspace, conversation store, identity, credentials, and agent configuration. The web client combines the installed system instructions with global and agent instructions from its private settings database. Each runner caches its own configuration. Active work keeps the instructions and tools it started with. Keep longer procedures and reference material in agent-specific skills or documents. Change model selection between turns without rebuilding the VM
 
-The [operator commands](../README.md#maintain-an-installation) deploy committed source over SSH from a trusted checkout. Each Mac retains its own VM administration keys. The web service exposes maintenance only through its private local socket. It uses each host connection to update or upgrade up to three different VMs at a time. Other VM operations remain exclusive per host. Only upgrade reboots a guest when required and checks for a new boot ID. The same busy checks protect manual and automated work
+The [operator commands](../README.md#maintain-an-installation) deploy committed source from a trusted checkout. Each worker retains its own VM administration keys. The web service exposes maintenance only through its private local socket. It uses each host connection to update or upgrade up to three different VMs at a time. Other VM operations remain exclusive per host. Only upgrade reboots a guest when required and checks for a new boot ID. The same busy checks protect manual and automated work
 
-The web app and hosts report their Git revision. The host records each guest revision after provisioning or refresh. A stopped guest with an older or unknown revision receives the installed runner before its tunnel starts. No release service or coordinated rollback is required. Optional [installation backups](installation-backups.md) combine web snapshots and managed VM disks for offline recovery
+The web app and hosts report their Git revision. The host records each guest revision after provisioning or refresh. A stopped guest with an older or unknown revision receives the installed runner before its tunnel starts. No release service or coordinated rollback is required. Optional [installation backups](installation-backups.md) combine web snapshots and managed Lima and KVM disks for recovery without production traffic
 
 ## Build order
 

@@ -857,6 +857,7 @@ form.settings-card { display: grid; gap: 12px; }
 #invite-agents { width: 100%; min-width: 0; margin: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .choice { display: flex; align-items: center; gap: 6px; min-height: 32px; overflow-wrap: anywhere; }
 .choice input { flex: none; accent-color: var(--accent); }
+.choice:has(input[aria-disabled="true"]) { color: var(--muted); }
 .choice:has(input:focus-visible) { background: var(--hover); }
 #invite-result, #invite-code-field { display: grid; gap: 6px; }
 #invite-result { margin-top: 14px; }

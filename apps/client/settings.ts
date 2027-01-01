@@ -267,8 +267,9 @@ export function machineRecord(id: string) {
 
 export function rememberMachine(host: string, vm: VmSize & { id: string }, kind: Machine['kind'] = 'lima') {
   store().prepare(`INSERT INTO machines (id, host, cpus, memory, disk, kind) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET cpus = excluded.cpus, memory = excluded.memory, disk = excluded.disk, kind = excluded.kind
-    WHERE host = excluded.host AND retired = 0 AND (cpus <> excluded.cpus OR memory <> excluded.memory OR disk <> excluded.disk OR kind <> excluded.kind)`)
+    ON CONFLICT(id) DO UPDATE SET cpus = excluded.cpus, memory = excluded.memory, disk = excluded.disk
+    WHERE host = excluded.host AND kind = excluded.kind AND retired = 0
+      AND (cpus <> excluded.cpus OR memory <> excluded.memory OR disk <> excluded.disk)`)
     .run(vm.id, host, vm.cpus, vm.memory, vm.disk, kind);
 }
 
@@ -293,9 +294,10 @@ export function restoreAgent(data: BackupMetadata) {
   const db = store();
   db.exec('BEGIN IMMEDIATE');
   try {
-    rememberMachine(data.host, data);
-    db.prepare('UPDATE machines SET retired = 0, cpus = ?, memory = ?, disk = ? WHERE id = ? AND host = ?')
-      .run(data.cpus, data.memory, data.disk, data.id, data.host);
+    const kind = data.kind ?? 'lima';
+    rememberMachine(data.host, data, kind);
+    db.prepare('UPDATE machines SET retired = 0, cpus = ?, memory = ?, disk = ? WHERE id = ? AND host = ? AND kind = ?')
+      .run(data.cpus, data.memory, data.disk, data.id, data.host, kind);
     db.prepare(`INSERT INTO agents (id, name, instructions, choices) VALUES (?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET instructions = excluded.instructions, choices = excluded.choices`)
       .run(data.id, data.name, data.instructions, data.choices);

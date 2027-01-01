@@ -19,7 +19,7 @@ import { automationList, hasAutomation, manageAutomation } from './automations.t
 import { allowInvite } from './access-group.ts';
 import { accessIdentity, cloudflare } from './cloudflare.ts';
 import { systemStatus } from './system.ts';
-import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
+import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, memberGrantAvailable, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
 import { agentInstructions, saveAgentLayout, settings, updateAgentInstructions, updateSettings } from './settings.ts';
 
 const publicOrigin = cloudflare && `https://${cloudflare.hostname}`;
@@ -115,6 +115,17 @@ export function allowed(device: Device, id: string): boolean {
   return device.admin || device.agents.includes(id);
 }
 
+function memberGrantError(agents: string[], existing: string[] = []) {
+  const additions = agents.filter(id => !existing.includes(id));
+  if (!additions.length) return;
+  const names = new Map(settings().agents.map(({ id, name }) => [id, name]));
+  for (const id of additions) {
+    const name = names.get(id);
+    if (!name) return 'Unknown agent';
+    if (!memberGrantAvailable(id)) return `New member access to “${name}” requires a running Linux KVM VM with verified isolation`;
+  }
+}
+
 function invite(db: DatabaseSync, admin: boolean, agents: string[], email: string | null = null) {
   const code = randomBytes(18).toString('base64url');
   const now = Date.now();
@@ -134,9 +145,16 @@ function pair(code: string, name: string, email: string | null) {
   const db = store();
   return transaction(db, () => {
     const lastActive = Date.now();
-    const grant = db.prepare('DELETE FROM invites WHERE code_hash = ? AND expires > ? AND email IS ? RETURNING admin, agents, email')
-      .get(hash(code), lastActive, email);
+    const codeHash = hash(code);
+    const grant = db.prepare('SELECT admin, agents, email FROM invites WHERE code_hash = ? AND expires > ? AND email IS ?')
+      .get(codeHash, lastActive, email);
     if (!grant) return;
+    if (grant.admin !== 1) {
+      const agents: string[] = JSON.parse(grant.agents as string);
+      const error = !agents.length ? 'No agent access remains on this invite' : memberGrantError(agents);
+      if (error) return error;
+    }
+    db.prepare('DELETE FROM invites WHERE code_hash = ?').run(codeHash);
     const id = randomUUID();
     const token = randomBytes(32).toString('base64url');
     db.prepare('INSERT INTO devices (id, name, admin, agents, last_active, token_hash, email) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -452,6 +470,7 @@ export async function api(
     }
     const paired = pair(code, name, identity?.email ?? null);
     if (!paired) return fail(res, 403, 'Invalid or expired code');
+    if (typeof paired === 'string') return fail(res, 403, paired);
     const secure = req.headers.origin?.startsWith('https://') ? '; Secure' : '';
     res.setHeader('Set-Cookie', `cloud_agents_device=${paired.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000${secure}`);
     console.info('Device paired', paired.device.id, paired.device.admin ? 'admin' : 'member', paired.device.email ? 'public' : 'private');
@@ -531,9 +550,10 @@ export async function api(
   }
   if (path === '/api/backups') {
     try {
-      await restoreBackup(body, machine, () => Boolean(db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1').get(device.id)));
+      await restoreBackup(body, machine, () => identify(req)?.admin === true);
       return json(res, 202, { ok: true });
     } catch (error) {
+      if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
       return fail(res, 400, error instanceof Error && !('code' in error) ? error.message : 'Could not read the backup');
     }
   }
@@ -578,6 +598,10 @@ export async function api(
       || agents.some(id => typeof id !== 'string' || !slug.test(id))) {
       return fail(res, 400, 'Invalid admin flag or agent list');
     }
+    if (!admin) {
+      const error = memberGrantError(agents);
+      if (error) return fail(res, 400, error);
+    }
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : null;
     if (body.email !== undefined || identity) {
       if (!publicOrigin || !email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -589,6 +613,10 @@ export async function api(
         return fail(res, 503, (error as Error).message);
       }
       if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
+      if (!admin) {
+        const error = memberGrantError(agents);
+        if (error) return fail(res, 400, error);
+      }
     }
     const invitation = invite(db, admin, agents, email);
     console.info('Device invite created by', device.id, admin ? 'admin' : 'member', email ? 'public' : 'private');
@@ -602,13 +630,14 @@ export async function api(
     if (!Array.isArray(agents) || agents.some(id => typeof id !== 'string' || !slug.test(id))) {
       return fail(res, 400, 'Invalid agent list');
     }
-    const available = new Set(settings().agents.map(agent => agent.id));
-    if (agents.some(id => !available.has(id))) return fail(res, 400, 'Unknown agent');
-    const row = db.prepare(`UPDATE devices SET agents = ? WHERE id = ? AND admin = 0
-      RETURNING id, name, admin, agents, last_active, email`).get(JSON.stringify([...new Set(agents)]), id);
-    if (!row) return db.prepare('SELECT 1 FROM devices WHERE id = ?').get(id)
-      ? fail(res, 403, 'Cannot edit admin access') : fail(res, 404, 'Device not found');
-    const updated = toDevice(row);
+    const previous = lookupDevice(id);
+    if (!previous) return fail(res, 404, 'Device not found');
+    if (previous.admin) return fail(res, 403, 'Cannot edit admin access');
+    const next = [...new Set(agents)];
+    const error = memberGrantError(next, previous.agents);
+    if (error) return fail(res, 400, error);
+    db.prepare('UPDATE devices SET agents = ? WHERE id = ?').run(JSON.stringify(next), id);
+    const updated = { ...previous, agents: next };
     console.info('Device grants updated', updated.id, 'by', device.id);
     revoke(id, updated.agents);
     return json(res, 200, updated);

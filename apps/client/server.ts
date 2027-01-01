@@ -15,7 +15,7 @@ import { accessIdentity, authenticateAccess, cloudflare, publicPort } from './cl
 import { listenOperator } from './system.ts';
 import { transfer } from './backups.ts';
 import { activeViewer, openViewer, revokeViewers, viewerResponse } from './viewers.ts';
-import { androidHost, hostInventory, installationVmPlan, registerHost, machine, managing, scheduleBackup, vmBackupBlock } from './provisioning.ts';
+import { androidHost, hostInventory, installationVmPlan, registerHost, machine, managing, memberGrantAvailable, scheduleBackup, vmBackupBlock } from './provisioning.ts';
 import { agentLayout, machineRecord, managedMachines, registerAgent, settings, catalogs, slugFor, provisionJobs, saveProvisionJob, updateAgentInstructions } from './settings.ts';
 import type { UsageRequest, UsageResult } from '../../packages/protocol/usage.ts';
 import type { McpRequest, McpResult } from '../../packages/protocol/mcp.ts';
@@ -259,7 +259,9 @@ function sendDirectory(peer: WebSocket, device: Device, completed?: Completion, 
   }
   const agent = completed && entries.find(entry => entry.id === completed.agent);
   const alert = agent && { completed: agent.name, slug: agent.slug, message: completed.message, thread: completed.thread };
-  peer.send(JSON.stringify({ type: 'agents', ...alert, agents: entries.sort((a, b) => a.id.localeCompare(b.id)), layout }));
+  entries.sort((a, b) => a.id.localeCompare(b.id));
+  const grantable = device.admin ? entries.map(agent => agent.id).filter(memberGrantAvailable) : undefined;
+  peer.send(JSON.stringify({ type: 'agents', ...alert, agents: entries, layout, grantable }));
 }
 
 function publishAgents(completed?: Completion) {
@@ -619,7 +621,7 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
         const record = machineRecord(id);
         if (!record || record.retired || managing(id)) return peer.close(4003, 'VM unavailable');
         const browserView = route === 'viewer/browser';
-        if (!browserView && record.kind === 'proxmox') return peer.close(4004, 'Android devices require a Lima host');
+        if (!browserView && record.kind !== 'lima') return peer.close(4004, 'Android devices require a Lima host');
         const source = browserView ? agents.get(id)?.runner : androidHost(id);
         if (source?.readyState !== WebSocket.OPEN) return peer.close(4004, browserView ? 'Agent offline' : 'Android unavailable');
         viewerPeers.set(peer, id);

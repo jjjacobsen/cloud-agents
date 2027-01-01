@@ -9,19 +9,23 @@ if (process.platform !== 'linux' || (action !== 'update' && action !== 'upgrade'
 }
 
 const path = join(homedir(), '.config/cloud-agents/deploy.json');
-const { web, hosts = {}, proxmoxHosts = {} }: { web?: string; hosts?: Record<string, string>; proxmoxHosts?: Record<string, string> } =
+type Hosts = Record<string, string>;
+const { web, hosts = {}, proxmoxHosts = {}, kvmHosts = {} }: { web?: string; hosts?: Hosts; proxmoxHosts?: Hosts; kvmHosts?: Hosts } =
   existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-if (Object.keys(proxmoxHosts).some(id => Object.hasOwn(hosts, id))) throw new Error('Each host ID can belong to only one worker');
+const workers = [...Object.entries(hosts).map(([id, host]) => ({ id, host, installer: 'enable-mac.sh' })),
+  ...Object.entries(proxmoxHosts).map(([id, host]) => ({ id, host, installer: 'enable-proxmox.sh' })),
+  ...Object.entries(kvmHosts).map(([id, host]) => ({ id, host: host === 'local' ? undefined : host, installer: 'enable-kvm.sh' }))];
+if (new Set(workers.map(({ id }) => id)).size !== workers.length) throw new Error('Each host ID can belong to only one worker');
 
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
-function run(host: string | undefined, script: string, args: string[], input?: Buffer) {
+function run(host: string | undefined, script: string, args: string[], input?: Buffer, timeout?: number) {
   const command = ['bash', '-c', script, '--', ...args];
   const [program, ...params] = host === undefined ? command : [
     'ssh', '-T', '-a', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
     '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
     '--', host, command.map(quote).join(' '),
   ];
-  const result = spawnSync(program, params, { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
+  const result = spawnSync(program, params, { input, timeout, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${program} failed: ${result.status ?? result.signal}`);
 }
@@ -76,8 +80,6 @@ function deploy() {
   });
   const deployWeb = execFileSync('git', ['show', `${revision}:ops/deploy-web.sh`], { encoding: 'utf8' });
   run(web, deployWeb, [revision], archive('apps/client', 'packages/protocol', 'ops', 'mise.toml'));
-  const workers = [...Object.entries(hosts).map(([id, host]) => ({ id, host, installer: 'enable-mac.sh' })),
-    ...Object.entries(proxmoxHosts).map(([id, host]) => ({ id, host, installer: 'enable-proxmox.sh' }))];
   if (workers.length) {
     const source = archive('ops', 'apps/runner', 'images/base', 'packages/protocol', 'mise.toml');
     for (const { id, host, installer } of workers) {
@@ -88,8 +90,12 @@ function deploy() {
         tar -xf - -C "$stage"
         cd "$stage"
         printf '%s\n' "$1" > packages/protocol/REVISION
-        bash "ops/$3" --refresh-host "$2"
-      `, [revision, id, installer], source);
+        if [[ $3 == enable-kvm.sh && $EUID != 0 ]]; then
+          sudo -n -- /bin/bash "$PWD/ops/$3" --refresh-host "$2"
+        else
+          bash "ops/$3" --refresh-host "$2"
+        fi
+      `, [revision, id, installer], source, installer === 'enable-kvm.sh' ? 10 * 60_000 : undefined);
     }
   }
 }

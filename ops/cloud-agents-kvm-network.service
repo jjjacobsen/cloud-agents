@@ -1,0 +1,17 @@
+[Unit]
+Description=Cloud Agents KVM outbound network policy
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+RuntimeDirectory=cloud-agents-kvm-network
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/lib/cloud-agents-kvm/current/ops/kvm-network.sh own
+ExecStartPost=/usr/local/lib/cloud-agents-kvm/current/ops/kvm-network.sh setup
+ExecReload=/usr/local/lib/cloud-agents-kvm/current/ops/kvm-network.sh setup
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

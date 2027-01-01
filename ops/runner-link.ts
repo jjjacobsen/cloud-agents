@@ -17,7 +17,7 @@ server.on('upgrade', (req, guest, head) => {
   const key = req.headers['sec-websocket-key'];
   if (req.url !== path || !key || head.length) return guest.destroy();
   const upstream = request({
-    host: '127.0.0.1', port: 4311, path, agent: false,
+    host: '127.0.0.1', port: process.env.CLOUD_KVM_LOCAL === '1' ? 4310 : 4311, path, agent: false,
     headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': key },
   });
   guest.on('error', () => guest.destroy());

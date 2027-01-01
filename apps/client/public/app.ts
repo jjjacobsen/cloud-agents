@@ -134,6 +134,7 @@ const preview = document.querySelector<HTMLDialogElement>('.instruction-preview'
 preview.querySelector('button')!.addEventListener('click', () => preview.close());
 
 let agents: Agent[] = [];
+let grantable = new Set<string>();
 let agentLayout: AgentLayout | undefined;
 const getAgentLayout = () => agentLayout;
 let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
@@ -1418,6 +1419,7 @@ function showPairing(error = '') {
   outboxes.clear();
   readingPositions.clear();
   agents = [];
+  grantable.clear();
   agentLayout = undefined;
   listState = 'connecting';
   settingsSection = undefined;
@@ -1466,10 +1468,13 @@ function startSession(profile: Device) {
   for (const link of settingsNav.querySelectorAll('a')) link.hidden = !sectionAllowed(link.pathname.split('/').at(-1)!, profile);
   syncRoute();
   stopDirectory = connect('/agents', data => {
-    const message: { type: 'agents'; agents: Agent[]; completed?: string; message?: string; thread?: string; slug?: string; layout?: AgentLayout } = JSON.parse(data);
+    const message: { type: 'agents'; agents: Agent[]; grantable?: string[]; completed?: string; message?: string; thread?: string; slug?: string; layout?: AgentLayout } = JSON.parse(data);
     if (message.completed) void completionAlert(message.completed, message.message, message.thread, message.slug);
     const changed = agents.length !== message.agents.length || message.agents.some((agent, i) =>
       agent.id !== agents[i].id || agent.name !== agents[i].name);
+    const nextGrants = new Set(message.grantable);
+    const grantsChanged = nextGrants.size !== grantable.size || [...nextGrants].some(id => !grantable.has(id));
+    grantable = nextGrants;
     const wasLoading = Boolean(listState);
     if (wasLoading) accessSignIn.hidden = true;
     const active = settingsSection === 'agents' ? new URLSearchParams(location.search).get('agent') : null;
@@ -1480,13 +1485,8 @@ function startSession(profile: Device) {
     listState = undefined;
     syncAgents();
     if (changed) runs.refreshNames();
-    if (changed || wasLoading) {
-      if (!profile.admin) syncMemberSettings(profile);
-      else if (settingsSection === 'devices') {
-        renderInviteAgents();
-        for (const { refresh } of deviceRows.values()) refresh();
-      }
-    }
+    if (!profile.admin && (changed || wasLoading)) syncMemberSettings(profile);
+    if (profile.admin && settingsSection === 'devices' && (changed || wasLoading || grantsChanged)) syncGrantChoices();
     if ((settingsSection === 'agents' || settingsSection === 'global') && changed && settings &&
         (agents.length !== settings.agents.length || agents.some(agent => !settings!.agents.some(entry => entry.id === agent.id && entry.name === agent.name)))) {
       void loadSettings(profile);
@@ -1496,6 +1496,10 @@ function startSession(profile: Device) {
     if (reconnected) retryWorkspace();
   }, code => {
     listState = 'reconnecting';
+    if (grantable.size) {
+      grantable.clear();
+      if (settingsSection === 'devices') syncGrantChoices();
+    }
     syncAgents();
     if (code === 1006 && publicSession(profile) && accessSignIn.hidden) {
       // A failed upgrade does not expose the Access login redirect to JavaScript.
@@ -2002,7 +2006,7 @@ function createDeviceRow(entry: Device, profile: Device) {
     edit.hidden = entry.admin;
     edit.setAttribute('aria-label', `Edit access for ${entry.name}`);
     revoke.setAttribute('aria-label', `Revoke ${entry.name}`);
-    if (!form.hidden) renderGrantChoices(grantList);
+    if (!form.hidden) renderGrantChoices(grantList, entry.agents);
   }
 
   function closeRename() {
@@ -2057,7 +2061,7 @@ function createDeviceRow(entry: Device, profile: Device) {
   if (profile.admin) {
     revoke.hidden = self;
     edit.addEventListener('click', () => {
-      renderGrantChoices(grantList, entry.agents);
+      renderGrantChoices(grantList, entry.agents, entry.agents);
       grantError.textContent = '';
       actions.hidden = true;
       form.hidden = false;
@@ -2069,6 +2073,7 @@ function createDeviceRow(entry: Device, profile: Device) {
       edit.focus();
     }
     form.querySelector('.cancel-grants')!.addEventListener('click', closeEditor);
+    grantList.addEventListener('change', () => renderGrantChoices(grantList, entry.agents));
     form.addEventListener('submit', async event => {
       event.preventDefault();
       fields.disabled = true;
@@ -2138,7 +2143,7 @@ function updateInvite() {
   inviteSubmit.ariaDisabled = String(creatingInvite || inviteSubmit.disabled);
 }
 
-function renderGrantChoices(list: Element, checked = selectedGrants(list)) {
+function renderGrantChoices(list: Element, existing: string[] = [], checked = selectedGrants(list)) {
   const focused = list.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
   const labels = new Map(Array.from(list.querySelectorAll('input'), input => [input.value, input.parentElement!]));
   for (const [id, label] of labels) if (!agents.some(agent => agent.id === id)) label.remove();
@@ -2149,11 +2154,18 @@ function renderGrantChoices(list: Element, checked = selectedGrants(list)) {
       label.className = 'choice';
       input.type = 'checkbox';
       input.value = agent.id;
+      input.addEventListener('click', event => { if (input.ariaDisabled === 'true') event.preventDefault(); });
       label.append(input, agent.name);
     }
     const input = label.querySelector('input')!;
     input.checked = checked.includes(agent.id);
-    if (label.lastChild!.textContent !== agent.name) label.lastChild!.textContent = agent.name;
+    const available = grantable.has(agent.id);
+    const granted = existing.includes(agent.id);
+    const blocked = !available && !granted && !input.checked;
+    input.ariaDisabled = String(blocked);
+    input.tabIndex = blocked ? -1 : 0;
+    const name = available ? agent.name : `${agent.name} · ${granted ? 'Existing access' : 'New access unavailable'}`;
+    if (label.lastChild!.textContent !== name) label.lastChild!.textContent = name;
     if (list.children[index] !== label) list.insertBefore(label, list.children[index] ?? null);
   });
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
@@ -2163,6 +2175,11 @@ function renderInviteAgents() {
   renderGrantChoices(inviteAgentList);
   noInviteAgents.hidden = agents.length > 0;
   updateInvite();
+}
+
+function syncGrantChoices() {
+  renderInviteAgents();
+  for (const { refresh } of deviceRows.values()) refresh();
 }
 
 pairForm.addEventListener('submit', async event => {
@@ -2341,7 +2358,7 @@ settingsPage.addEventListener('submit', async event => {
   }
 });
 
-inviteForm.addEventListener('change', updateInvite);
+inviteForm.addEventListener('change', renderInviteAgents);
 inviteForm.addEventListener('submit', async event => {
   event.preventDefault();
   const profile = currentDevice;
