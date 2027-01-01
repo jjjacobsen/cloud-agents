@@ -7,7 +7,6 @@ import { CACHE_RETENTIONS, THINKING_LEVELS } from '@earendil-works/pi-ai/provide
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex';
 import { opencodeGoProvider } from '@earendil-works/pi-ai/providers/opencode-go';
 import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter';
-import { typesafeProvider } from '@earendil-works/pi-ai/providers/typesafe';
 import { vercelAIGatewayProvider } from '@earendil-works/pi-ai/providers/vercel-ai-gateway';
 import type { BrokerCall, BrokerProvider } from '../../packages/protocol/broker.ts';
 import type { ProviderRequest } from '../../packages/protocol/index.ts';
@@ -18,7 +17,6 @@ const factories = {
   'openai-codex': openaiCodexProvider,
   'opencode-go': opencodeGoProvider,
   'openrouter': openrouterProvider,
-  'typesafe': typesafeProvider,
   'vercel-ai-gateway': vercelAIGatewayProvider,
 };
 
@@ -88,12 +86,6 @@ function chatContext(input: unknown, model: Model<Api>): Context {
 function meter(model: AnyModel, started: boolean, complete = false, usage?: Usage) {
   const tokens = Math.max(0, finite(usage?.totalTokens) ?? 0);
   const total = finite(usage?.cost.total);
-  // Pi's Jev catalog has zero rates. TypeSafe bills all input, including cached tokens, not output.
-  // https://docs.typesafe.ai/models
-  if (model.provider === 'typesafe' && model.id === 'jev-latest' && usage && !usage.cost.totalFromProvider && total === 0) {
-    const input = usage.input + usage.cacheRead + usage.cacheWrite;
-    if (input > 0) return { tokens, cost: input * 0.042 / 1_000_000 };
-  }
   // Pi initializes usage to zero and substitutes zero for unknown catalog rates.
   // Only upstream billing or a known free model can confirm a zero-cost request.
   const free = model.provider === 'openrouter' && model.id.endsWith(':free');

@@ -11,7 +11,7 @@ import { subscriptionWindows } from '../../packages/protocol/usage.ts';
 import { connections, credentialStore, db, persist, state, type Stored } from './broker-store.ts';
 import { makeBrokerPi } from './broker-pi.ts';
 import { listenStreams } from './broker-stream.ts';
-import { makeMeter } from './broker-usage.ts';
+import { LimitError, makeMeter } from './broker-usage.ts';
 import { brokerExa } from './broker-exa.ts';
 
 class SettingsError extends Error {}
@@ -84,7 +84,7 @@ function catalog(agent: string) {
   });
 }
 
-async function run(agent: string, call: BrokerCall, emit: (data: unknown) => void, signal: AbortSignal) {
+async function run(agent: string, call: BrokerCall, emit: (data: unknown) => void, signal: AbortSignal, settled: (blocked?: LimitError) => void) {
   const item = connections.get(call.id);
   if (!item || !authorized(item, agent)) throw new Error('Connection unavailable');
   const { connection } = item;
@@ -96,24 +96,29 @@ async function run(agent: string, call: BrokerCall, emit: (data: unknown) => voi
     signal.throwIfAborted();
     if (connections.get(call.id) !== item || connection !== item.connection || !authorized(item, agent)) throw new Error('Connection changed');
   };
-  const waiting = meter.lock(connection, agent, signal);
-  const release = waiting && await waiting;
   try {
-    if (release) verify();
     await meter.check(connection, agent);
-    verify();
-    const settle = release && meter.begin(connection, agent, call.model);
-    let totals;
-    try {
-      totals = connection.provider === 'exa' ? await brokerExa(item.credential, call, emit, signal)
-        : await engine(item).invoke(call, emit, signal);
-    } finally {
-      // Adapters return unknown cost after dispatch failures. A throw means no request was sent.
-      settle?.(totals);
+  } catch (error) {
+    if (error instanceof LimitError && error.scope) {
+      verify();
+      settled(error);
     }
-    if (!settle) meter.record(connection, agent, call.model, totals);
+    throw error;
+  }
+  verify();
+  const settle = meter.begin(connection, agent, call.model);
+  let totals;
+  try {
+    totals = connection.provider === 'exa' ? await brokerExa(item.credential, call, emit, signal)
+      : await engine(item).invoke(call, emit, signal);
   } finally {
-    release?.();
+    try {
+      // Adapters return unknown cost after dispatch failures. A throw means no request was sent.
+      settle(totals);
+    } finally {
+      const current = connections.get(call.id)?.connection;
+      settled(current && meter.dollarBlock(current, agent));
+    }
   }
 }
 

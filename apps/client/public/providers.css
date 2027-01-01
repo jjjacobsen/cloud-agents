@@ -70,7 +70,8 @@
 .broker-usage-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .broker-usage-heading h3 { font-size: 16px; }
 #provider-usage .broker-order-actions { display: flex; flex: none; align-items: center; gap: 4px; }
-#provider-usage .broker-order-edit { inline-size: 3.25rem; min-height: 24px; padding: 0; justify-content: center; }
+#provider-usage .broker-usage-heading .broker-order-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+#provider-usage .broker-usage-heading button { justify-content: center; }
 #provider-usage .broker-usage-card-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
 #provider-usage .broker-usage-card-heading button { inline-size: 24px; min-height: 24px; padding: 0; justify-content: center; }
 #provider-usage button[aria-disabled="true"] { opacity: .55; cursor: default; }
@@ -85,6 +86,8 @@
 }
 #provider-usage .broker-metric { display: grid; align-content: start; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 #provider-usage .broker-amount { font-size: 17px; font-variant-numeric: tabular-nums; }
+#provider-usage .broker-amount[data-tone="warning"] { color: var(--warning); }
+#provider-usage .broker-amount[data-tone="error"] { color: var(--error); }
 #provider-usage .broker-usage-agents { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 #provider-usage :is(.broker-usage-agents, .broker-usage-rows) > li { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; overflow-wrap: anywhere; }
 #provider-usage .broker-usage-rows > li { padding-block: 3px; border-top: 1px solid var(--line); font-size: 13px; }

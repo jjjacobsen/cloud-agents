@@ -7,7 +7,9 @@ import { toToolDeclaration } from '@earendil-works/pi-ai/utils/transcript';
 import type { BrokerCall, BrokerCatalog } from '../../packages/protocol/broker.ts';
 import { brokerCall, brokerOffline } from './broker-link.ts';
 
-export { isBrokerProvider } from '../../packages/protocol/index.ts';
+import { isBrokerProvider } from '../../packages/protocol/index.ts';
+
+export { isBrokerProvider };
 
 const limitPrefix = 'Credential broker limit: ';
 const requestFailed = 'Credential broker request failed. Check the connection in settings';
@@ -48,6 +50,10 @@ export async function brokerResult<T>(call: BrokerCall, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (result === undefined) throw new Error(requestFailed);
   return result;
+}
+
+export function displayProvider(id: string) {
+  return granted.find(item => 'broker-' + item.id === id)?.provider ?? (isBrokerProvider(id) ? 'Disconnected' : id);
 }
 
 export function brokerExa() {

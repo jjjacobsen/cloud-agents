@@ -39,7 +39,7 @@ export function setupPeople(
         </div>
       </div>
       <form class="people-fields" method="post">
-        <input name="code" placeholder="Code from your other device" aria-label="Code from your other device" required autocomplete="off" autocapitalize="none" spellcheck="false">
+        <input name="code" placeholder="4-digit code" aria-label="4-digit code from your other device" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off">
         <button type="submit">Link this device</button>
       </form>
       <p class="save-status people-status" role="status"></p>

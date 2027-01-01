@@ -3,7 +3,7 @@ import { AssistantEntry, configure, defineExtension, defineTool, LiveDoc, type A
 
 import type { ImageRef } from '../../packages/protocol/media.ts';
 import type { WorkerActivity } from '../../packages/protocol/index.ts';
-import { brokerMessage, isBrokerProvider } from './broker-models.ts';
+import { displayProvider, brokerMessage, isBrokerProvider } from './broker-models.ts';
 
 export const subagentName = 'subagent';
 const maxSummary = 4000;
@@ -121,7 +121,7 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
         const { model, thinkingLevel } = await conversation.agent(ctx);
         const activity = {
           ...identity,
-          ...(model && { model: { provider: model.provider, modelId: model.modelId, thinking: thinkingLevel } }),
+          ...(model && { model: { provider: displayProvider(model.provider), modelId: model.modelId, thinking: thinkingLevel } }),
         };
         const worker = (await api.conversation(id, ctx))!;
         const watch = await conversation.watch(ctx);

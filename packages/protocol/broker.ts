@@ -1,7 +1,7 @@
 import type { ProviderEvent } from './index.ts';
 import type { ProviderUsage, UsageWindow } from './usage.ts';
 
-export const brokerProviders = ['openrouter', 'vercel-ai-gateway', 'openai-codex', 'opencode-go', 'typesafe', 'exa'] as const;
+export const brokerProviders = ['openrouter', 'vercel-ai-gateway', 'openai-codex', 'opencode-go', 'exa'] as const;
 export type BrokerProvider = typeof brokerProviders[number];
 export type Limits = { daily?: number; window?: UsageWindow['window'] };
 export type Grant = { agent: string; limits: Limits };

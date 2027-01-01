@@ -1,6 +1,6 @@
 import { brokerRequest, recheckBroker } from './broker.ts';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
@@ -29,6 +29,7 @@ export type FeedbackSession = { signal: AbortSignal; device: string; authorized:
 
 const authDir = join(homedir(), '.local', 'state', 'cloud-agents-client');
 const authPath = join(authDir, 'auth.sqlite');
+const linkCodeLifetime = 300_000;
 let database: DatabaseSync | undefined;
 
 function store() {
@@ -51,6 +52,9 @@ function store() {
       CREATE TABLE IF NOT EXISTS person_links (
         person TEXT PRIMARY KEY, issuer TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
         code_hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS person_link_failures (
+        device TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, attempted INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS broker_people (person TEXT PRIMARY KEY);
     `);
@@ -257,34 +261,50 @@ async function peopleRequest(req: IncomingMessage, res: ServerResponse, device: 
     db.prepare('UPDATE people SET name = ? WHERE person = ?').run(name, current.person);
     return json(res, 200, { name });
   }
-  const now = Date.now();
   if (body.action === 'issue') {
-    const code = randomBytes(32).toString('base64url');
-    const expires = now + 300_000;
-    db.prepare('DELETE FROM person_links WHERE expires <= ?').run(now);
-    db.prepare(`INSERT INTO person_links (person, issuer, code_hash, expires) VALUES (?, ?, ?, ?)
-      ON CONFLICT(person) DO UPDATE SET issuer = excluded.issuer, code_hash = excluded.code_hash, expires = excluded.expires`)
-      .run(current.person, current.id, hash(code), expires);
-    return json(res, 200, { code, expires });
+    const result = transaction(db, () => {
+      const now = Date.now();
+      const expires = now + linkCodeLifetime;
+      db.prepare('DELETE FROM person_links WHERE expires <= ?').run(now);
+      const active = db.prepare('SELECT 1 FROM person_links WHERE code_hash = ?');
+      const save = db.prepare(`INSERT INTO person_links (person, issuer, code_hash, expires) VALUES (?, ?, ?, ?)
+        ON CONFLICT(person) DO UPDATE SET issuer = excluded.issuer, code_hash = excluded.code_hash, expires = excluded.expires`);
+      for (let attempt = 0; attempt < 32; attempt++) {
+        const code = String(randomInt(10_000)).padStart(4, '0');
+        const codeHash = hash(code);
+        if (active.get(codeHash)) continue;
+        save.run(current.person, current.id, codeHash, expires);
+        return { code, expires };
+      }
+    });
+    if (!result) return fail(res, 503, 'Could not create a link code. Try again');
+    return json(res, 200, result);
   }
   if (body.action === 'link') {
     const { code } = body;
-    if (typeof code !== 'string' || !/^[\w-]{43}$/.test(code)) return fail(res, 400, 'Invalid link code');
+    if (typeof code !== 'string' || !/^\d{4}$/.test(code)) return fail(res, 400, 'Invalid link code');
     const error = transaction(db, () => {
+      if (db.prepare('SELECT 1 FROM devices WHERE person = ? AND id <> ?').get(current.person, current.id) ||
+          db.prepare('SELECT 1 FROM broker_people WHERE person = ?').get(current.person)) {
+        return { status: 409, message: 'This device already has linked devices or owns provider connections' };
+      }
+      const now = Date.now();
+      db.prepare('DELETE FROM person_link_failures WHERE attempted <= ?').run(now - linkCodeLifetime);
+      const { count } = db.prepare('SELECT count(*) AS count FROM person_link_failures WHERE device = ?').get(current.id)!;
+      if (Number(count) >= 5) return { status: 429, message: 'Too many link attempts. Try again later' };
       const link = db.prepare(`
         SELECT link.person FROM person_links AS link
         JOIN devices AS issuer ON issuer.id = link.issuer AND issuer.person = link.person
         WHERE link.code_hash = ? AND link.expires > ? AND issuer.email IS ? AND issuer.id <> ? AND issuer.admin = ?
       `).get(hash(code), now, current.email ?? null, current.id, Number(current.admin));
-      if (!link || link.person === current.person) return 'Invalid or expired link code';
-      if (db.prepare('SELECT 1 FROM devices WHERE person = ? AND id <> ?').get(current.person, current.id) ||
-          db.prepare('SELECT 1 FROM broker_people WHERE person = ?').get(current.person)) {
-        return 'This device already has linked devices or owns provider connections';
+      if (!link || link.person === current.person) {
+        db.prepare('INSERT INTO person_link_failures (device, attempted) VALUES (?, ?)').run(current.id, now);
+        return { status: 409, message: 'Invalid or expired link code' };
       }
       db.prepare('UPDATE devices SET person = ? WHERE id = ?').run(link.person, current.id);
       db.prepare('DELETE FROM person_links WHERE person IN (?, ?)').run(link.person, current.person);
     });
-    if (error) return fail(res, 409, error);
+    if (error) return fail(res, error.status, error.message);
     recheckBroker();
     return json(res, 200, people(lookupDevice(current.id)!));
   }

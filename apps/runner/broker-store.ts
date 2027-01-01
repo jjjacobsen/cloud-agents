@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Credential, CredentialStore } from '@earendil-works/pi-ai';
-import type { Connection } from '../../packages/protocol/broker.ts';
+import { brokerProviders, type Connection } from '../../packages/protocol/broker.ts';
 
 export const state = join(homedir(), '.local/state/cloud-agents-client');
 const config = join(homedir(), '.config/cloud-agents');
@@ -34,7 +34,8 @@ for (const { id, owner, data } of db.prepare('SELECT * FROM connections').all() 
   cipher.setAAD(Buffer.from(JSON.stringify([id, owner])));
   cipher.setAuthTag(data.subarray(-16));
   const plaintext = Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()]);
-  connections.set(id, JSON.parse(plaintext.toString()));
+  const item: Stored = JSON.parse(plaintext.toString());
+  if (brokerProviders.includes(item.connection.provider)) connections.set(id, item);
 }
 
 // A login writes to a private draft. Only publish it after Pi finishes and the device is still authorized.

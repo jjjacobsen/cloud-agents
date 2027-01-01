@@ -5,6 +5,7 @@ import type { BrokerCall, BrokerCatalog } from '../../packages/protocol/broker.t
 import { LimitError } from './broker-usage.ts';
 
 const failed = 'Credential broker request failed';
+const limitMessage = (error: LimitError) => `Credential broker limit: ${error.message}`;
 const grace = 60_000;
 const replayLimit = 64 * 1024 * 1024;
 const callLimit = 32;
@@ -14,6 +15,8 @@ type Stream = {
   seq: number;
   ack: number;
   done: boolean;
+  settled: boolean;
+  finish: (error?: string) => void;
   frames: Map<number, { text: string; bytes: number }>;
 };
 type Link = { peer?: WebSocket; expiry?: NodeJS.Timeout; streams: Map<string, Stream>; bytes: number };
@@ -26,8 +29,8 @@ function validCall(call: BrokerCall | undefined): call is BrokerCall {
     && (call.sessionId === undefined || (call.op === 'chat' && validId(call.sessionId))));
 }
 
-export function listenStreams(server: Server, run: (agent: string, call: BrokerCall, emit: (value: unknown) => void, signal: AbortSignal) => Promise<void>,
-    allowed: (agent: string, id: string) => boolean, catalog: (agent: string) => BrokerCatalog[]) {
+export function listenStreams(server: Server, run: (agent: string, call: BrokerCall, emit: (value: unknown) => void, signal: AbortSignal,
+    settled: (blocked?: LimitError) => void) => Promise<void>, allowed: (agent: string, id: string) => boolean, catalog: (agent: string) => BrokerCatalog[]) {
   const sockets = new WebSocketServer({ noServer: true });
   const links = new Map<string, Link>();
 
@@ -63,7 +66,7 @@ export function listenStreams(server: Server, run: (agent: string, call: BrokerC
 
   function start(agent: string, link: Link, id: string, call: BrokerCall) {
     const controller = new AbortController();
-    const stream: Stream = { connection: call.id, controller, seq: 0, ack: 0, done: false, frames: new Map() };
+    const stream: Stream = { connection: call.id, controller, seq: 0, ack: 0, done: false, settled: false, finish, frames: new Map() };
     link.streams.set(id, stream);
     function push(text: string, bytes: number) {
       stream.frames.set(++stream.seq, { text, bytes });
@@ -75,6 +78,19 @@ export function listenStreams(server: Server, run: (agent: string, call: BrokerC
       stream.done = true;
       const text = JSON.stringify({ type: 'end', id, seq: stream.seq + 1, error });
       push(text, Buffer.byteLength(text));
+    }
+    function settled(blocked?: LimitError) {
+      // The provider call is complete even if its end frame has not been sent yet.
+      stream.settled = true;
+      if (!blocked) return;
+      for (const [otherAgent, otherLink] of links) {
+        if (blocked.scope === 'agent' && otherAgent !== agent) continue;
+        for (const other of otherLink.streams.values()) {
+          if (other.settled || other.done || other.connection !== call.id) continue;
+          other.finish(limitMessage(blocked));
+          other.controller.abort(blocked);
+        }
+      }
     }
     void (async () => {
       try {
@@ -90,10 +106,10 @@ export function listenStreams(server: Server, run: (agent: string, call: BrokerC
             return;
           }
           push(text, bytes);
-        }, controller.signal);
+        }, controller.signal, settled);
         finish();
       } catch (error) {
-        finish(error instanceof LimitError ? `Credential broker limit: ${error.message}` : failed);
+        finish(error instanceof LimitError ? limitMessage(error) : failed);
       }
     })();
   }

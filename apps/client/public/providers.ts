@@ -1,17 +1,17 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
 import type { BrokerAction, BrokerProvider, BrokerResult, Connection, ConnectionUsage, Grant, Limits, Meter } from '../../../packages/protocol/broker.ts';
 import type { ProviderEvent } from '../../../packages/protocol/index.ts';
-import type { UsageWindow } from '../../../packages/protocol/usage.ts';
+import type { Subscription, UsageWindow } from '../../../packages/protocol/usage.ts';
 
 const names: Record<BrokerProvider, string> = {
   openrouter: 'OpenRouter',
   'vercel-ai-gateway': 'Vercel AI Gateway',
   'openai-codex': 'OpenAI Codex',
   'opencode-go': 'OpenCode Go',
-  typesafe: 'TypeSafe',
   exa: 'Exa',
 };
-const windowNames = { primary: 'Window 1', secondary: 'Window 2', rolling: 'Rolling (5h)', weekly: 'Weekly', monthly: 'Monthly' };
+const subscriptionWindows = { 'openai-codex': ['primary', 'secondary'], 'opencode-go': ['rolling', 'weekly', 'monthly'] } as const;
+const windowNames = { primary: 'Primary (duration unknown)', secondary: 'Secondary (duration unknown)', rolling: 'Rolling (5h)', weekly: 'Weekly', monthly: 'Monthly' };
 const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const resetDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -112,8 +112,12 @@ function wrapError(error: unknown, message: string) {
   return error instanceof Error && error.message ? `${message}: ${error.message}` : message;
 }
 
+function isSubscription(provider: BrokerProvider): provider is Subscription {
+  return provider === 'openai-codex' || provider === 'opencode-go';
+}
+
 function hasCostLimits(connection: Connection) {
-  return connection.provider === 'typesafe' || connection.provider === 'openrouter' || connection.provider === 'vercel-ai-gateway' || connection.provider === 'exa' && connection.billing;
+  return connection.provider === 'openrouter' || connection.provider === 'vercel-ai-gateway' || connection.provider === 'exa' && connection.billing;
 }
 
 function windowName({ window, durationSeconds }: Pick<UsageWindow, 'window' | 'durationSeconds'>) {
@@ -128,13 +132,15 @@ function windowName({ window, durationSeconds }: Pick<UsageWindow, 'window' | 'd
 function limitEditor(provider: BrokerProvider, perAgent = false) {
   const node = element('div', 'broker-fields');
   const daily = input('number');
-  const choices = provider === 'openai-codex' ? (['primary', 'secondary'] as const) : (['rolling', 'weekly', 'monthly'] as const);
-  const quota = !perAgent && (provider === 'openai-codex' || provider === 'opencode-go');
   daily.min = '0';
   daily.step = 'any';
   daily.placeholder = 'No limit';
-  const windowSelect = quota ? select(choices.map(key => [key, windowNames[key]])) : undefined;
+  const chooseWindow = 'Select a window';
+  const windowSelect = !perAgent && isSubscription(provider) ? select([
+    ['', chooseWindow], ...subscriptionWindows[provider].map<[string, string]>(key => [key, windowNames[key]]),
+  ]) : undefined;
   if (windowSelect) {
+    for (const option of windowSelect.options) option.hidden = true;
     node.append(field('Subscription window', windowSelect));
     enhanceSelect(windowSelect);
   }
@@ -144,22 +150,28 @@ function limitEditor(provider: BrokerProvider, perAgent = false) {
     update(limits: Limits) {
       daily.value = limits.daily?.toString() ?? '';
       if (windowSelect) {
-        windowSelect.value = limits.window ?? choices[0];
+        windowSelect.value = limits.window ?? '';
         refreshSelect(windowSelect);
       }
     },
     updateWindows(windows: UsageWindow[]) {
       if (!windowSelect) return;
+      const reported = new Map<string, string>(windows.filter(window => !window.feature).map(window => [window.window, windowName(window)]));
       let changed = false;
+      // Hide unreported choices without replacing the current value.
       for (const option of windowSelect.options) {
-        const window = windows.find(window => !window.feature && window.window === option.value);
-        if (!window) continue;
-        const label = windowName(window);
-        if (option.text === label) continue;
-        option.text = label;
+        const label = reported.get(option.value);
+        const text = label ?? (option.value ? 'Window unavailable' : reported.size ? chooseWindow : 'No windows reported');
+        if (option.hidden === !label && option.text === text) continue;
+        option.text = text;
+        option.hidden = !label;
         changed = true;
       }
       if (changed) refreshSelect(windowSelect);
+    },
+    needsWindow(saved: Limits) {
+      const option = windowSelect?.selectedOptions[0];
+      return Boolean(daily.value && option && (!option.value || option.hidden && option.value !== saved.window));
     },
     show(visible: boolean) {
       node.hidden = daily.disabled = !visible;
@@ -431,7 +443,7 @@ function connectionCard(initial: Connection, lifetime: AbortSignal, reload: () =
       name.value = connection.name;
       limits.update(connection.limits);
     }
-    limits.show(hasCostLimits(connection) || connection.provider === 'openai-codex' || connection.provider === 'opencode-go');
+    limits.show(hasCostLimits(connection) || isSubscription(connection.provider));
     exaHint.hidden = connection.provider !== 'exa' || connection.billing;
     const existing = new Map(connection.grants.map(grant => [grant.agent, grant.limits]));
     const visible = new Map(available.map(agent => [agent.id, agent.name]));
@@ -503,12 +515,11 @@ function connectionCard(initial: Connection, lifetime: AbortSignal, reload: () =
     }
   }
 
-  if (initial.provider === 'openai-codex') node.addEventListener('toggle', () => {
+  if (isSubscription(initial.provider)) node.addEventListener('toggle', () => {
     if (!node.open) return;
-    // Labels are optional when provider usage is unavailable. Do not reset the editor.
     void request({ action: 'usage', id: initial.id }, lifetime).then(({ usage }) => {
       const value = usage?.[0]?.usage;
-      if (value?.status === 'ok' && value.provider === 'openai-codex') limits.updateWindows(value.windows);
+      if (value?.status === 'ok' && 'windows' in value) limits.updateWindows(value.windows);
     }, () => {});
   });
   form.addEventListener('input', () => { dirty = true; edits++; });
@@ -517,6 +528,7 @@ function connectionCard(initial: Connection, lifetime: AbortSignal, reload: () =
     if (pending) return;
     const label = name.value.trim();
     if (!label) return report(notice, 'Enter a connection name', true);
+    if (limits.needsWindow(saved.limits)) return report(notice, 'Select a subscription window', true);
     const grants = agents.flatMap(({ id }) => {
       const row = grantRows.get(id);
       return row?.checkbox.checked ? [row.value()] : [];
@@ -553,12 +565,13 @@ function mountProviders(section: HTMLElement): Mount {
   async function load() {
     list.setAttribute('aria-busy', 'true');
     try {
-      const { connections, agents } = await request({ action: 'list' }, signal);
+      const result = await request({ action: 'list' }, signal);
       if (signal.aborted) return;
-      const ordered = [...agents].sort((a, b) => a.name.localeCompare(b.name));
-      const current = new Set(connections!.map(connection => connection.id));
+      const connections = result.connections!;
+      const ordered = [...result.agents].sort((a, b) => a.name.localeCompare(b.name));
+      const current = new Set(connections.map(connection => connection.id));
       for (const id of cards.keys()) if (!current.has(id)) remove(id);
-      for (const connection of connections!) {
+      for (const connection of connections) {
         let card = cards.get(connection.id);
         if (!card) {
           card = connectionCard(connection, signal, reload, () => {
@@ -598,9 +611,11 @@ function mountProviders(section: HTMLElement): Mount {
   };
 }
 
-function usageMetric(label: string, value: string, detail?: string) {
+function usageMetric(label: string, value: string, detail?: string, tone?: 'warning' | 'error') {
   const node = element('li', 'broker-metric');
-  node.append(element('span', '', label), element('strong', 'broker-amount', value));
+  const amount = element('strong', 'broker-amount', value);
+  if (tone) amount.dataset.tone = tone;
+  node.append(element('span', '', label), amount);
   if (detail) node.append(element('span', 'broker-note', detail));
   return node;
 }
@@ -644,7 +659,8 @@ function usageCard(move: (direction: number) => void) {
           const remaining = Math.min(100, Math.max(0, 100 - window.usedPercent));
           const detail = window.exhausted ? 'Rate limited' : window.resetsAt === undefined ? undefined :
             window.resetsAt <= Date.now() ? 'Reset time passed' : `Resets ${resetDate.format(window.resetsAt)}`;
-          items.push(usageMetric(feature + windowName(window), `${remaining > 0 && remaining < 0.1 ? '<0.1' : number.format(remaining)}% remaining`, detail));
+          const tone = remaining <= 10 ? 'error' : remaining <= 20 ? 'warning' : undefined;
+          items.push(usageMetric(feature + windowName(window), `${remaining > 0 && remaining < 0.1 ? '<0.1' : number.format(remaining)}% remaining`, detail, tone));
         }
         if (value.provider === 'openai-codex' && value.resetCredits !== undefined) items.push(usageMetric('Reset credits', number.format(value.resetCredits)));
         if (value.provider === 'openai-codex' && value.spendBlocked) notes.push('Workspace spend limit reached');
@@ -706,7 +722,6 @@ function mountUsage(section: HTMLElement): Mount {
     } else editing = !editing;
     renderOrder();
   });
-  edit.classList.add('broker-order-edit');
   edit.hidden = true;
   const actions = element('div', 'broker-order-actions');
   actions.append(edit, refresh);
@@ -765,8 +780,8 @@ function mountUsage(section: HTMLElement): Mount {
     results.setAttribute('aria-busy', 'true');
     try {
       const result = await request({ action: 'usage' }, signal);
-      const connections = result.connections!;
       if (signal.aborted) return;
+      const connections = result.connections!;
       const scrollTop = scroller?.scrollTop ?? 0;
       const agents = new Map(result.agents.map(agent => [agent.id, agent.name]));
       const data = new Map(result.usage!.map(row => [row.id, row]));

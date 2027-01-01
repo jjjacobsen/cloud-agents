@@ -36,7 +36,7 @@ import type { FeedbackRequest, Handoff, HistoryPage, RunnerConfig, ThreadSpec, V
 import type { ImageRef, Picture } from '../../packages/protocol/media.ts';
 import type { AutomationNotification, RunOptions, RunStats } from '../../packages/protocol/runs.ts';
 import { attachmentNames, saveAttachments } from './attachments.ts';
-import { brokerCatalogAvailable, brokerMessage, brokerModelUnavailable, isBrokerProvider } from './broker-models.ts';
+import { displayProvider, brokerCatalogAvailable, brokerMessage, brokerModelUnavailable, isBrokerProvider } from './broker-models.ts';
 import { makeClassifier } from './classifier.ts';
 import type { HandoffSend } from './handoffs.ts';
 import type { AdminSend } from './admin-tools.ts';
@@ -445,7 +445,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
         compacting: current.compacting || runs.compacting,
         gitStatus,
         ...(!contextWindow || workerMissing ? { modelRequired: true } : {
-          context: { usedTokens, contextWindow, provider, modelId, thinking: thinkingLevel ?? 'Provider default' },
+          context: { usedTokens, contextWindow, provider: displayProvider(provider), modelId, thinking: thinkingLevel ?? 'Provider default' },
         }),
       };
       if (thread === undefined) publish(view);

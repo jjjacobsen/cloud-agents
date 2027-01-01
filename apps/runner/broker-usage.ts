@@ -4,7 +4,13 @@ import type { BrokerMetric, Connection, ConnectionUsage, Limits, Meter } from '.
 import { subscriptionWindows, type ProviderUsage, type Subscription, type UsageProvider, type UsageWindow } from '../../packages/protocol/usage.ts';
 import { credentialUsage, exaBillingBalance } from './broker-provider-usage.ts';
 
-export class LimitError extends Error {}
+export class LimitError extends Error {
+  readonly scope?: 'connection' | 'agent';
+  constructor(message: string, scope?: 'connection' | 'agent') {
+    super(message);
+    this.scope = scope;
+  }
+}
 
 type Totals = { daily: number; monthly: number; missingDay: number };
 type CallTotals = { tokens: number; cost: number };
@@ -17,7 +23,8 @@ const utcDay = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
 const month = (day: string) => day.slice(0, 7);
 const limited = (limits: Limits) => limits.daily !== undefined;
 const subscription = (provider: Connection['provider']): provider is Subscription => provider === 'openai-codex' || provider === 'opencode-go';
-const usageProvider = (provider: Connection['provider']): provider is UsageProvider => provider !== 'exa' && provider !== 'typesafe';
+const usageProvider = (provider: Connection['provider']): provider is UsageProvider => provider !== 'exa';
+const liveKey = (id: string, day: string, agent: string) => JSON.stringify([id, day, agent]);
 const usableWindow = (provider: Subscription, window: Limits['window']) => subscriptionWindows[provider].some(choice => choice === window);
 const selectableWindows = (usage: ProviderUsage) => 'windows' in usage ? usage.windows.filter(window => !window.feature) : [];
 const amount = (value: number) => Number.isFinite(value) && value >= 0;
@@ -84,31 +91,7 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
   `);
   const clearBaseline = db.prepare('UPDATE broker_usage_windows SET sampled_at = NULL, used_percent = NULL, resets_at = NULL WHERE connection = ?');
 
-  const queues = new Map<string, Set<() => void>>();
-  async function acquire(id: string, signal: AbortSignal) {
-    signal.throwIfAborted();
-    const waiting = queues.get(id);
-    if (waiting) {
-      const { promise, resolve, reject } = Promise.withResolvers<void>();
-      const abort = () => {
-        waiting.delete(resolve);
-        reject(signal.reason);
-      };
-      waiting.add(resolve);
-      signal.addEventListener('abort', abort, { once: true });
-      try { await promise; }
-      finally { signal.removeEventListener('abort', abort); }
-    } else queues.set(id, new Set());
-    return () => {
-      const queue = queues.get(id)!;
-      const next = queue.values().next().value;
-      if (!next) queues.delete(id);
-      else {
-        queue.delete(next);
-        next();
-      }
-    };
-  }
+  const live = new Map<string, number>();
 
   function recordAt(id: string, day: string, agent: string, model: string, calls: number, { tokens, cost }: CallTotals, previousMissing = 0) {
     try {
@@ -162,6 +145,8 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
     const total = { ...zero };
     const byAgent = new Map<string, Totals>();
     for (const row of rows) {
+      // An unsettled marker only blocks when its call is no longer live, including after restart.
+      row.missingDay -= live.get(liveKey(id, day, row.agent)) ?? 0;
       byAgent.set(row.agent, row);
       total.daily += row.daily;
       total.monthly += row.monthly;
@@ -210,17 +195,24 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
     if (limits.window !== undefined) return noDollarWindow;
   }
 
+  function dollarBlock(connection: Connection, agent: string) {
+    const { id, provider, limits } = connection;
+    if (subscription(provider)) return;
+    const grant = connection.grants.find(grant => grant.agent === agent);
+    if (limits.daily === undefined && grant?.limits.daily === undefined) return;
+    const { total, byAgent } = dollarTotals(id, utcDay());
+    const all = capped(total, limits, 'connection');
+    if (all) return new LimitError(all, 'connection');
+    const own = grant && capped(byAgent.get(agent) ?? zero, grant.limits, 'agent');
+    if (own) return new LimitError(own, 'agent');
+  }
+
   return {
     invalidate(id: string): void {
       snapshots.delete(id);
       clearBaseline.run(id);
     },
-    lock(connection: Connection, agent: string, signal: AbortSignal) {
-      if (!subscription(connection.provider) && (limited(connection.limits) ||
-          connection.grants.some(grant => grant.agent === agent && limited(grant.limits)))) {
-        return acquire(connection.id, signal);
-      }
-    },
+    dollarBlock,
     async check(connection: Connection, agent: string): Promise<void> {
       try {
         const grant = connection.grants.find(grant => grant.agent === agent);
@@ -233,7 +225,7 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
         if (subscription(provider)) {
           if (!limits.window || !usableWindow(provider, limits.window)) throw new LimitError(selectWindow);
           const { blocked } = subscriptionMeter(connection, provider, await snapshot(id, provider));
-          if (blocked) throw new LimitError(blocked);
+          if (blocked) throw new LimitError(blocked, 'connection');
           return;
         }
         if (limits.window !== undefined) throw new LimitError(noDollarWindow);
@@ -241,23 +233,28 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
           const value = connection.billing && await snapshot(id, provider);
           if (!value || !('balance' in value) || value.balance === null) throw new LimitError(noExaBilling);
         }
-        const { total, byAgent } = dollarTotals(id, utcDay());
-        const blocked = capped(total, limits, 'connection') ?? capped(byAgent.get(agent) ?? zero, grant.limits, 'agent');
-        if (blocked) throw new LimitError(blocked);
+        const blocked = dollarBlock(connection, agent);
+        if (blocked) throw blocked;
       } catch (error) {
         if (error instanceof LimitError) throw error;
         throw new LimitError('Could not check the connection limits. Ask the connection owner to check broker storage');
       }
     },
-    begin(connection: Connection, agent: string, model: string) {
+    begin({ id, provider }: Connection, agent: string, model: string) {
+      if (subscription(provider)) return (totals?: CallTotals) => {
+        if (totals) recordAt(id, utcDay(), agent, model, 1, totals);
+      };
       const day = utcDay();
-      const { id } = connection;
+      const key = liveKey(id, day, agent);
       // Commit unknown cost before dispatch. Settlement updates the same UTC bucket.
       recordAt(id, day, agent, model, 1, { tokens: 0, cost: NaN });
-      return (totals?: CallTotals) => recordAt(id, day, agent, model, totals ? 0 : -1, totals ?? { tokens: 0, cost: 0 }, 1);
-    },
-    record(connection: Connection, agent: string, model: string, totals: CallTotals): void {
-      recordAt(connection.id, utcDay(), agent, model, 1, totals);
+      live.set(key, (live.get(key) ?? 0) + 1);
+      return (totals?: CallTotals) => {
+        const count = live.get(key)! - 1;
+        if (count) live.set(key, count);
+        else live.delete(key);
+        recordAt(id, day, agent, model, totals ? 0 : -1, totals ?? { tokens: 0, cost: 0 }, 1);
+      };
     },
     async usage(connection: Connection): Promise<ConnectionUsage> {
       try {
