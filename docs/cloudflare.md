@@ -16,7 +16,7 @@ Optional. First [bootstrap and pair an administrator](../README.md#pair-a-browse
    }
    ```
 
-4. While idle, restart `systemctl --user restart cloud-agents-client`. A direct request to `http://127.0.0.1:4313/health` without a valid Access token must return 403
+4. While idle, restart `systemctl --user restart cloud-agents-client`. Request `http://127.0.0.1:4313/health` without an Access token and set the `Host` header to the configured public hostname. Expect 403. Repeat with the loopback hostname and expect 403 again
 5. Run a dedicated [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) on the client server. Route only the application hostname to `http://127.0.0.1:4313`, preserve the original Host, enable **Protect with Access** with the matching team and AUD, and return 404 for other hosts. Keep the connector token private. Never route to 4310 or 4312. Do not open firewall ports
 6. In a separate browser profile, verify that the public URL requires sign-in and that your approved email gets only to the pairing screen. If you want a public administrator, use the private administrator to [create a public invitation](#invite-or-remove-a-browser) for that email with **Admin access**. Pair at the public URL. Check chat and terminal connections after pairing. The private URL stays unchanged
 
@@ -91,8 +91,9 @@ Normal web updates do not update the broker. To update it, repeat the Node and s
 
 - Without automatic invitations, allow the exact email in the Access policy first. In the private browser, open **Settings → Users → Invite a device → Public**. Enter the same email and select the shared agents. Send the one-time link privately. The recipient has ten minutes to pair. If the link loses its code during sign-in, use the separate pairing code
 - New member grants require a running [Linux KVM VM with verified isolation](linux-kvm.md#network-policy-and-sharing). The client checks at invitation, pairing and when adding an agent to a member device. Existing grants are unchanged. **Admin access** gives access to the whole installation, not just the selected agents
-- Public administrators can issue public invitations. Only private administrators can issue private invitations
-- To remove access immediately, revoke all paired devices for that email in **Settings → Users** and remove the email from Access. Revoke active Access sessions too. A Cloudflare policy edit alone does not close existing WebSockets. Closing access does not undo work already submitted
+- Public administrators can issue public invitations. Only private administrators can issue private invitations. Keep a private administrator paired for recovery. A public administrator cannot revoke the last private administrator
+- A public pairing creates a separate user. Private and public devices cannot link. Keep the original devices paired to retain provider management and personal Usage. Enable notifications separately at the public URL
+- To remove access immediately, revoke all paired devices for that email in **Settings → Users** and remove the email from Access. Revoke active Access sessions too. A Cloudflare policy edit alone does not close existing WebSockets. Revoking a device does not invalidate unused invitations for that email. Keep it out of Access until those invitations expire. Closing access does not undo work already submitted
 - Check Cloudflare Access logs for sign-ins. `journalctl --user -u cloud-agents-client` records invitation, pairing, grant changes and revocation by device ID, not the code or email
 
 Agent access includes the VM shell and its credentials. Use a fresh VM for a different trust boundary. A duplicate copies credentials, history and signed-in sessions. Cloudflare Access protects browser ingress only. It does not isolate VMs or replace host network policy

@@ -38,6 +38,7 @@ Description=Cloud Agents credential broker
 [Service]
 WorkingDirectory=$current/apps/runner
 ExecStart="$node" broker.ts
+NoNewPrivileges=yes
 UMask=0077
 Restart=always
 RestartSec=5
@@ -55,6 +56,8 @@ After=cloud-agents-broker.service
 [Service]
 WorkingDirectory=$current/apps/client
 ExecStart="$node" server.ts
+NoNewPrivileges=yes
+UMask=0077
 Restart=always
 RestartSec=5
 

@@ -279,7 +279,7 @@ agentSettingsButton.onclick = () => {
 };
 const newThreadButton = document.querySelector<HTMLButtonElement>('#new-chat-thread')!;
 newThreadButton.onclick = () => {
-  if (!selected || conversation.hidden) return;
+  if (!selected || selected.thread || conversation.hidden) return;
   const agent = { ...selected, thread: crypto.randomUUID() };
   const state = loadOutbox(agent);
   state.newThread = true;
@@ -394,7 +394,7 @@ function captureVoiceDraft() {
         prompt.setRangeText(insertion, index, index, atCursor ? 'end' : 'preserve');
         resizePrompt();
         updateSend();
-        if (!conversation.hidden && matchMedia('(pointer: fine)').matches &&
+        if (document.hasFocus() && !conversation.hidden && matchMedia('(pointer: fine)').matches &&
             (document.activeElement === document.body || document.activeElement?.matches('.voice-control'))) prompt.focus({ preventScroll: true });
       } else {
         state.draft = draft.slice(0, index) + insertion + draft.slice(index);
@@ -1231,7 +1231,7 @@ function selectChat(agent: Chat | undefined) {
   const previous = selected;
   selected = agent;
   feedbackButton.hidden = !feedbackAgent();
-  newThreadButton.hidden = !agent;
+  newThreadButton.hidden = !agent || Boolean(agent.thread);
   agentSettingsButton.hidden = !agent || !currentDevice;
   automationButton.hidden = !agent;
   appsButton.hidden = !currentDevice || !agent || !/^[a-z0-9-]{1,32}$/.test(agent.id);

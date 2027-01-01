@@ -382,6 +382,11 @@ async function voiceRequest(req: IncomingMessage, res: ServerResponse, device: D
     keepAlive = setInterval(() => res.write('\n'), 30_000);
     const text = await transcribe(audio, signal, rate);
     signal.throwIfAborted();
+    if (!identify(req)) {
+      if (!res.headersSent) res.statusCode = 401;
+      res.end(JSON.stringify({ error: 'Device access expired' }));
+      return;
+    }
     res.end(JSON.stringify({ text }));
   } catch {
     if (!signal.aborted) {
@@ -668,6 +673,7 @@ export async function api(
   if (env) {
     if (!['list', 'set', 'remove'].includes(String(body.action))) return fail(res, 400, 'Invalid environment action');
     const result = await requestRunner(env, { type: 'environment', request: body as EnvironmentRequest });
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
     return json(res, 'error' in result ? 400 : 200, result);
   }
   if (target) {
@@ -676,6 +682,7 @@ export async function api(
       return fail(res, 400, 'Invalid workspace action');
     }
     const result = await requestRunner(target, { type: 'workspace', request: body as WorkspaceRequest });
+    if (!identify(req)?.admin) return fail(res, 403, 'Admin access required');
     return json(res, 'error' in result ? 400 : 200, result);
   }
   if (installation) {
@@ -802,6 +809,10 @@ export async function api(
     return json(res, 200, updated);
   }
   if (id === device.id) return fail(res, 403, 'Cannot revoke this device');
+  if (identity && db.prepare('SELECT 1 FROM devices WHERE id = ? AND admin = 1 AND email IS NULL').get(id)
+      && !db.prepare('SELECT 1 FROM devices WHERE id <> ? AND admin = 1 AND email IS NULL').get(id)) {
+    return fail(res, 403, 'Keep at least one private administrator for recovery');
+  }
   if (!db.prepare('DELETE FROM devices WHERE id = ?').run(id).changes) return fail(res, 404, 'Device not found');
   console.info('Device revoked', id, 'by', device.id);
   revoke(id);

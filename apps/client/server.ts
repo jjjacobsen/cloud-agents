@@ -431,6 +431,7 @@ function requestRunner(agent: string, payload: Request, session?: FeedbackSessio
 function serve(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; form-action 'self' https://github.com");
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
   if (req.socket.localPort === 4310 && req.url?.startsWith('/transfer/') && !req.headers.origin) {
     void transfer(req, res).catch(() => res.destroy());
@@ -554,6 +555,12 @@ function watchPrivateLink(peer: WebSocket) {
   peer.once('close', () => clearInterval(timer));
 }
 
+function publicHost(req: IncomingMessage) {
+  const hostname = cloudflare?.hostname;
+  return hostname && req.headersDistinct.host?.some(host =>
+    host.toLowerCase().replace(/\.?(:\d*)?$/, '') === hostname);
+}
+
 // Only the dedicated Access listener accepts the configured public hostname.
 for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
   const http = createServer((req, res) => {
@@ -562,7 +569,7 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
       void authenticateAccess(req).then(valid => valid ? serve(req, res) : deny());
       return;
     }
-    if (cloudflare && req.headers.host === cloudflare.hostname) return deny();
+    if (publicHost(req)) return deny();
     serve(req, res);
   });
   if (port === 4310) http.requestTimeout = 24 * 60 * 60_000;
@@ -573,7 +580,7 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
       const valid = await authenticateAccess(req);
       socket.off('error', onError);
       if (!valid || socket.destroyed) return socket.destroy();
-    } else if (cloudflare && req.headers.host === cloudflare.hostname) return socket.destroy();
+    } else if (publicHost(req)) return socket.destroy();
     const broker = req.url?.match(/^\/broker\/(?=[a-z0-9-]{1,32}$)([a-z0-9]+(?:-[a-z0-9]+)*)$/)?.[1];
     if (broker) {
       const machine = machineRecord(broker);

@@ -1,6 +1,12 @@
+const framesPerSecond = 50;
+const eagerStartFrames = 8 * framesPerSecond;
+const eagerLimitFrames = 20 * framesPerSecond;
+const pauseFrames = 30;
+const cutWindowFrames = 5 * framesPerSecond;
+
 class VoiceCapture extends AudioWorkletProcessor {
-  #frame = Math.round(sampleRate / 50);
-  #samples = new Float32Array(this.#frame * 2250);
+  #frame = Math.round(sampleRate / framesPerSecond);
+  #samples = new Float32Array(this.#frame * eagerLimitFrames);
   #used = 0;
   #power = 0;
   #quiet = 0;
@@ -59,14 +65,14 @@ class VoiceCapture extends AudioWorkletProcessor {
       if (this.#used % frame) continue;
       const power = this.#power / frame;
       this.#power = 0;
-      if (this.#used <= frame * 1250) continue;
+      if (this.#used <= frame * eagerStartFrames) continue;
       this.#quiet = power <= 0.005 ** 2 ? this.#quiet + 1 : 0;
-      if (this.#quiet === 15) {
-        this.#emit(this.#used - frame * 7);
+      if (this.#quiet === pauseFrames) {
+        this.#emit(this.#used - frame * (pauseFrames / 2));
         continue;
       }
       // If there is no pause, cut at the quietest 20 ms frame in the last five seconds.
-      if (this.#used > frame * 2000 && power < this.#lowest) {
+      if (this.#used > this.#samples.length - frame * cutWindowFrames && power < this.#lowest) {
         this.#lowest = power;
         this.#cut = this.#used;
       }
