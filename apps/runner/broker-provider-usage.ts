@@ -1,5 +1,5 @@
 import type { Credential } from '@earendil-works/pi-ai';
-import type { CreditProvider, ProviderUsage, UsageProvider, UsageWindow } from '../../packages/protocol/usage.ts';
+import { subscriptionWindows, type CreditProvider, type ProviderUsage, type UsageProvider, type UsageWindow } from '../../packages/protocol/usage.ts';
 
 const endpoints = {
   'openai-codex': 'https://chatgpt.com/backend-api/wham/usage',
@@ -45,11 +45,11 @@ async function fetchUsage(url: string, token: string, headers?: Record<string, s
 function codexWindows(value: unknown, now: number, feature?: UsageWindow['feature']): UsageWindow[] {
   const rate = object(value);
   const allowed = rate?.allowed === true && rate.limit_reached === false;
-  return (['primary', 'secondary'] as const).flatMap(window => {
+  return subscriptionWindows['openai-codex'].flatMap(window => {
     const entry = object(rate?.[`${window}_window`]);
     const percent = finite(entry?.used_percent);
     if (!entry || percent === undefined || percent < 0) return [];
-    const durationSeconds = count(entry.limit_window_seconds);
+    const durationSeconds = count(entry.limit_window_seconds) || undefined;
     const absolute = count(entry.reset_at);
     const relative = count(entry.reset_after_seconds);
     const resetsAt = (absolute === undefined ? undefined : future(absolute < 1e12 ? absolute * 1000 : absolute, now))
@@ -76,7 +76,7 @@ async function codexUsage(token: string, now: number, accountId?: string): Promi
 
 async function openCodeUsage(token: string, now: number): Promise<ProviderUsage> {
   const usage = object((await fetchUsage(endpoints['opencode-go'], token))?.usage);
-  const windows = (['rolling', 'weekly', 'monthly'] as const).flatMap(window => {
+  const windows = subscriptionWindows['opencode-go'].flatMap(window => {
     const entry = object(usage?.[window]);
     const usedPercent = finite(entry?.percent);
     if (!entry || usedPercent === undefined || usedPercent < 0 || usedPercent > 100) return [];

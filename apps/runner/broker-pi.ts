@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type {
   AnyModel, Api, AssistantMessage, ClassifierContext, Context, CredentialStore, FetchFunction, ImagesContext, Model, Usage,
 } from '@earendil-works/pi-ai';
@@ -87,6 +88,12 @@ function chatContext(input: unknown, model: Model<Api>): Context {
 function meter(model: AnyModel, started: boolean, complete = false, usage?: Usage) {
   const tokens = Math.max(0, finite(usage?.totalTokens) ?? 0);
   const total = finite(usage?.cost.total);
+  // Pi's Jev catalog has zero rates. TypeSafe bills all input, including cached tokens, not output.
+  // https://docs.typesafe.ai/models
+  if (model.provider === 'typesafe' && model.id === 'jev-latest' && usage && !usage.cost.totalFromProvider && total === 0) {
+    const input = usage.input + usage.cacheRead + usage.cacheWrite;
+    if (input > 0) return { tokens, cost: input * 0.042 / 1_000_000 };
+  }
   // Pi initializes usage to zero and substitutes zero for unknown catalog rates.
   // Only upstream billing or a known free model can confirm a zero-cost request.
   const free = model.provider === 'openrouter' && model.id.endsWith(':free');
@@ -174,6 +181,8 @@ export function makeBrokerPi(provider: BrokerProvider, credentials: CredentialSt
             ...request,
             transport: 'sse',
             disableContinuation: true,
+            // The native OpenCode Go adapter requires this to set its routing header.
+            sessionId: provider === 'opencode-go' ? call.sessionId ?? randomUUID() : undefined,
             reasoning: oneOf(options.reasoning, THINKING_LEVELS),
             toolChoice: oneOf(options.toolChoice, ['auto', 'none'] as const),
             cacheRetention: oneOf(options.cacheRetention, CACHE_RETENTIONS),

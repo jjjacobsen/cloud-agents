@@ -89,10 +89,10 @@ Normal web updates do not update the broker. To update it, repeat the Node and s
 
 ## Invite or remove a browser
 
-- Without automatic invitations, allow the exact email in the Access policy first. In the private browser, open **Settings → Devices → Invite a device → Public**. Enter the same email and select the shared agents. Send the one-time link privately. The recipient has ten minutes to pair. If the link loses its code during sign-in, use the separate pairing code
+- Without automatic invitations, allow the exact email in the Access policy first. In the private browser, open **Settings → Users → Invite a device → Public**. Enter the same email and select the shared agents. Send the one-time link privately. The recipient has ten minutes to pair. If the link loses its code during sign-in, use the separate pairing code
 - New member grants require a running [Linux KVM VM with verified isolation](linux-kvm.md#network-policy-and-sharing). The client checks at invitation, pairing and when adding an agent to a member device. Existing grants are unchanged. **Admin access** gives access to the whole installation, not just the selected agents
 - Public administrators can issue public invitations. Only private administrators can issue private invitations
-- To remove access immediately, revoke all paired devices for that email in **Settings → Devices** and remove the email from Access. Revoke active Access sessions too. A Cloudflare policy edit alone does not close existing WebSockets. Closing access does not undo work already submitted
+- To remove access immediately, revoke all paired devices for that email in **Settings → Users** and remove the email from Access. Revoke active Access sessions too. A Cloudflare policy edit alone does not close existing WebSockets. Closing access does not undo work already submitted
 - Check Cloudflare Access logs for sign-ins. `journalctl --user -u cloud-agents-client` records invitation, pairing, grant changes and revocation by device ID, not the code or email
 
 Agent access includes the VM shell and its credentials. Use a fresh VM for a different trust boundary. A duplicate copies credentials, history and signed-in sessions. Cloudflare Access protects browser ingress only. It does not isolate VMs or replace host network policy

@@ -1,162 +1,247 @@
-type LinkedDevice = { id: string; name: string };
-type People = { self: string; devices: LinkedDevice[] };
-type Code = { code: string; expires: number };
+import { setupCopy } from './copy.ts';
 
-let view: { refresh: () => void; clear: () => void } | undefined;
+export type UserDevice = { id: string; name: string; lastActive: number; admin?: boolean; agents?: string[]; email?: string };
+type User = { id: string; name: string; devices: UserDevice[] };
+type People = { person: string; users: User[] };
+type LinkCode = { code: string; expires: number };
+type Api = <T>(path: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
+type DeviceRow = { row: HTMLElement; update: (entry: UserDevice, canUnlink: boolean) => void; refresh: () => void };
+
+let view: { refresh: () => void; refreshDevices: () => void; clear: () => void } | undefined;
 
 export function clearPeople() {
   view?.clear();
   view = undefined;
 }
 
-export function setupPeople() {
+export function refreshPeopleDevices() {
+  view?.refreshDevices();
+}
+
+export function setupPeople(
+  profile: { id: string; person: string }, api: Api,
+  createDevice: (entry: UserDevice, unlink: (button: HTMLButtonElement) => void, revoke: () => void) => DeviceRow,
+) {
   if (view) return view.refresh();
-  const root = document.querySelector<HTMLElement>('#people')!;
-  root.classList.add('settings-card');
-  root.innerHTML = `
-    <h3>Connection access</h3>
-    <ul aria-label="Devices with connection access"></ul>
-    <details>
+  const list = document.querySelector<HTMLElement>('#people')!;
+  const template = document.querySelector<HTMLTemplateElement>('#user-card')!;
+  const error = document.querySelector('#users-error')!;
+  const refreshButton = document.querySelector<HTMLButtonElement>('#refresh-users')!;
+  const tools = document.querySelector('#link-device')!;
+  tools.innerHTML = `
+    <details class="users-details">
       <summary>Link a paired device</summary>
-      <p>Create a code on a device with your connections. Enter it on another paired device with the same role and sign-in email within 5 minutes to share connection access. Agent access does not change</p>
       <div class="people-fields">
-        <button type="button" class="secondary" data-issue>Create code</button>
-        <input type="text" data-code readonly aria-label="New link code" disabled>
-        <button type="button" class="secondary" data-copy-code disabled aria-label="Copy link code">Copy</button>
+        <button type="button" class="secondary" data-issue>Create link code</button>
+        <div class="people-code">
+          <input data-code readonly placeholder="Link code" aria-label="Link code" disabled>
+          <button type="button" class="secondary" data-copy-code disabled aria-label="Copy link code">Copy</button>
+        </div>
       </div>
-      <form method="post" class="people-fields">
-        <input name="code" placeholder="Enter link code" aria-label="Enter link code" required autocomplete="off" autocapitalize="none" spellcheck="false">
+      <form class="people-fields" method="post">
+        <input name="code" placeholder="Code from your other device" aria-label="Code from your other device" required autocomplete="off" autocapitalize="none" spellcheck="false">
         <button type="submit">Link this device</button>
       </form>
-    </details>
-    <p class="save-status people-status" role="status"></p>`;
+      <p class="save-status people-status" role="status"></p>
+    </details>`;
 
-  const list = root.querySelector('ul')!;
-  const summary = root.querySelector('summary')!;
-  const issue = root.querySelector<HTMLButtonElement>('[data-issue]')!;
-  const code = root.querySelector<HTMLInputElement>('[data-code]')!;
-  const copy = root.querySelector<HTMLButtonElement>('[data-copy-code]')!;
-  const form = root.querySelector('form')!;
-  const input = form.querySelector('input')!;
-  const status = root.querySelector('.people-status')!;
-  const rows = new Map<string, HTMLLIElement>();
+  const issue = tools.querySelector<HTMLButtonElement>('[data-issue]')!;
+  const code = tools.querySelector<HTMLInputElement>('[data-code]')!;
+  const copy = tools.querySelector<HTMLButtonElement>('[data-copy-code]')!;
+  const linkForm = tools.querySelector('form')!;
+  const linkInput = linkForm.querySelector('input')!;
+  const linkButton = linkForm.querySelector('button')!;
+  const status = tools.querySelector('.people-status')!;
+  const groups = new Map<string, ReturnType<typeof createGroup>>();
+  const devices = new Map<string, DeviceRow>();
   const controller = new AbortController();
   const { signal } = controller;
-  let busy = false;
+  const resetCopy = setupCopy(copy, () => { code.select(); return code.value; });
   let expiry = 0;
-
-  function message(text: string, failed = false) {
-    status.toggleAttribute('data-error', failed);
-    status.textContent = text;
-  }
+  let revision = 0;
+  let current: People;
 
   function showCode(value = '', expires = 0) {
     clearTimeout(expiry);
+    resetCopy();
+    if (!value && (document.activeElement === code || document.activeElement === copy)) issue.focus({ preventScroll: true });
     code.value = value;
     code.disabled = copy.disabled = !value;
     if (value) expiry = window.setTimeout(() => showCode(), expires - Date.now());
   }
 
-  function render(data: People) {
-    const ids = new Set(data.devices.map(entry => entry.id));
-    for (const [id, row] of rows) {
-      if (ids.has(id)) continue;
-      if (row.contains(document.activeElement)) summary.focus({ preventScroll: true });
-      row.remove();
-      rows.delete(id);
+  function createGroup(id: string) {
+    const card = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
+    const name = card.querySelector('h3')!;
+    const edit = card.querySelector<HTMLButtonElement>('.edit-user-name')!;
+    const form = card.querySelector('form')!;
+    const input = form.querySelector('input')!;
+    const save = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const cancel = form.querySelector<HTMLButtonElement>('button[type="button"]')!;
+    const notice = form.querySelector('.save-status')!;
+    let savedName: string;
+    let editing = false;
+    let saving = false;
+
+    function updateSave() {
+      save.ariaDisabled = String(saving || !input.value.trim() || input.value.trim() === savedName);
     }
-    for (const entry of data.devices) {
-      const self = entry.id === data.self;
-      const text = self ? `${entry.name} (this device)` : entry.name;
-      const revokeLabel = `Revoke connection access for ${entry.name}`;
-      const current = rows.get(entry.id);
-      if (current) {
-        const name = current.querySelector('span')!;
-        if (name.textContent !== text) name.textContent = text;
-        current.querySelector('button')?.setAttribute('aria-label', revokeLabel);
-        continue;
+
+    function update(value: string, own: boolean) {
+      savedName = value;
+      name.textContent = own ? `${value} (you)` : value;
+      editing &&= own;
+      edit.hidden = !own || editing;
+      form.hidden = !editing;
+      updateSave();
+    }
+
+    function close() {
+      const focused = form.contains(document.activeElement);
+      editing = false;
+      update(savedName, current.person === id);
+      if (focused && !edit.hidden) edit.focus({ preventScroll: true });
+    }
+
+    edit.onclick = () => {
+      input.value = savedName;
+      notice.textContent = '';
+      editing = true;
+      update(savedName, true);
+      input.focus();
+      input.select();
+    };
+    cancel.onclick = close;
+    input.oninput = updateSave;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (save.ariaDisabled === 'true') return;
+      const submitted = input.value;
+      saving = cancel.disabled = true;
+      updateSave();
+      notice.textContent = '';
+      try {
+        const { name } = await api<{ name: string }>('/api/people', { action: 'rename', person: id, name: submitted.trim() }, signal);
+        if (signal.aborted || current.person !== id) return;
+        revision++;
+        current.users.find(user => user.id === id)!.name = name;
+        update(name, true);
+        if (input.value === submitted) close();
+      } catch (error) {
+        if (!signal.aborted) notice.textContent = (error as Error).message;
+      } finally {
+        saving = cancel.disabled = false;
+        updateSave();
       }
-      const row = document.createElement('li');
-      const name = document.createElement('span');
-      name.textContent = text;
-      row.append(name);
-      if (!self) {
-        const revoke = document.createElement('button');
-        revoke.type = 'button';
-        revoke.className = 'secondary';
-        revoke.textContent = 'Revoke link';
-        revoke.setAttribute('aria-label', revokeLabel);
-        revoke.addEventListener('click', () => {
-          if (busy || !confirm(`Remove access to your connections on ${name.textContent}? Agent access will not change`)) return;
-          void request<People>({ action: 'revoke', id: entry.id }, result => {
-            render(result);
-            showCode();
-            message('Connection access revoked');
-          });
-        });
-        row.append(revoke);
-      }
-      rows.set(entry.id, row);
-      list.append(row);
+    };
+    return { card, update, rows: card.querySelector('ul')! };
+  }
+
+  function render(data: People) {
+    if (profile.person !== data.person) {
+      profile.person = data.person;
+      showCode();
+      list.dispatchEvent(new Event('peoplechange', { bubbles: true }));
+    }
+    current = data;
+    const focused = list.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+    const userIds = new Set(data.users.map(user => user.id));
+    const deviceIds = new Set(data.users.flatMap(user => user.devices.map(device => device.id)));
+    for (const [id, row] of devices) if (!deviceIds.has(id)) {
+      row.row.remove();
+      devices.delete(id);
+    }
+    for (const [id, group] of groups) if (!userIds.has(id)) {
+      group.card.remove();
+      groups.delete(id);
+    }
+    data.users.forEach((user, index) => {
+      const group = groups.get(user.id) ?? createGroup(user.id);
+      groups.set(user.id, group);
+      group.update(user.name, user.id === data.person);
+      if (list.children[index] !== group.card) list.insertBefore(group.card, list.children[index] ?? null);
+      user.devices.forEach((entry, index) => {
+        const row = devices.get(entry.id) ?? createDevice(entry, button => void unlink(entry.id, button), () => remove(entry.id));
+        devices.set(entry.id, row);
+        row.update(entry, user.id === data.person && entry.id !== profile.id);
+        if (group.rows.children[index] !== row.row) group.rows.insertBefore(row.row, group.rows.children[index] ?? null);
+      });
+    });
+    if (focused && focused !== document.activeElement) {
+      (focused.isConnected && !focused.closest('[hidden]') ? focused : refreshButton).focus({ preventScroll: true });
     }
   }
 
-  async function request<T>(body: object | undefined, done: (data: T) => void) {
-    if (busy) return;
-    busy = true;
-    for (const button of root.querySelectorAll('button')) button.ariaDisabled = 'true';
+  async function refresh() {
+    const request = ++revision;
     try {
-      const response = await fetch('/api/people', {
-        redirect: 'manual',
-        signal,
-        ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-      });
-      if (response.type === 'opaqueredirect') throw new Error('Sign in to Cloudflare again');
-      if (!response.headers.get('content-type')?.startsWith('application/json')) throw new Error('Could not update connection access');
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
+      const data = await api<People>('/api/people', undefined, signal);
+      if (signal.aborted || request !== revision) return;
+      error.textContent = '';
+      render(data);
+    } catch (failure) {
+      if (!signal.aborted && request === revision) error.textContent = (failure as Error).message;
+    }
+  }
+
+  function remove(id: string) {
+    revision++;
+    for (const user of current.users) user.devices = user.devices.filter(device => device.id !== id);
+    current.users = current.users.filter(user => user.devices.length);
+    render(current);
+  }
+
+  function linkStatus(text: string, failed = false) {
+    status.toggleAttribute('data-error', failed);
+    status.textContent = text;
+  }
+
+  async function act<T>(button: HTMLButtonElement, body: object, done: (data: T) => void, report: (message: string) => void) {
+    if (button.ariaDisabled === 'true') return;
+    button.ariaDisabled = 'true';
+    report('');
+    try {
+      const data = await api<T>('/api/people', body, signal);
       if (!signal.aborted) done(data);
     } catch (error) {
-      if (!signal.aborted) message((error as Error).message, true);
+      if (!signal.aborted) report((error as Error).message);
     } finally {
-      busy = false;
-      if (!signal.aborted) for (const button of root.querySelectorAll('button')) button.removeAttribute('aria-disabled');
+      button.removeAttribute('aria-disabled');
     }
   }
 
-  issue.addEventListener('click', () => {
-    void request<Code>({ action: 'issue' }, result => {
-      showCode(result.code, result.expires);
-      message('');
-    });
-  });
-  copy.addEventListener('click', async () => {
-    if (busy || !code.value) return;
-    try {
-      await navigator.clipboard.writeText(code.value);
-      if (!signal.aborted) message('Code copied');
-    } catch {
-      code.select();
-    }
-  });
-  form.addEventListener('submit', event => {
+  function apply(data: People) {
+    revision++;
+    render(data);
+    showCode();
+  }
+
+  function unlink(id: string, button: HTMLButtonElement) {
+    return act<People>(button, { action: 'unlink', id }, apply, message => { error.textContent = message; });
+  }
+
+  refreshButton.addEventListener('click', () => void refresh(), { signal });
+  issue.onclick = () => void act<LinkCode>(issue, { action: 'issue' }, result => showCode(result.code, result.expires), text => linkStatus(text, Boolean(text)));
+  linkForm.onsubmit = event => {
     event.preventDefault();
-    const submitted = input.value;
-    void request<People>({ action: 'link', code: submitted.trim() }, result => {
-      render(result);
-      showCode();
-      if (input.value === submitted) input.value = '';
-      message('Device linked');
-      root.dispatchEvent(new Event('peoplechange', { bubbles: true }));
-    });
-  });
+    const submitted = linkInput.value;
+    void act<People>(linkButton, { action: 'link', code: submitted.trim() }, data => {
+      apply(data);
+      if (linkInput.value === submitted) linkInput.value = '';
+      linkStatus('Device linked');
+    }, text => linkStatus(text, Boolean(text)));
+  };
 
   view = {
-    refresh: () => { void request<People>(undefined, render); },
+    refresh: () => void refresh(),
+    refreshDevices: () => { for (const row of devices.values()) row.refresh(); },
     clear: () => {
       controller.abort();
       clearTimeout(expiry);
-      root.replaceChildren();
+      resetCopy();
+      list.replaceChildren();
+      tools.replaceChildren();
+      error.textContent = '';
     },
   };
   view.refresh();

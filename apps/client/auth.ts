@@ -47,6 +47,7 @@ function store() {
         code_hash TEXT PRIMARY KEY, admin INTEGER NOT NULL, agents TEXT NOT NULL, expires INTEGER NOT NULL,
         email TEXT
       );
+      CREATE TABLE IF NOT EXISTS people (person TEXT PRIMARY KEY, name TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS person_links (
         person TEXT PRIMARY KEY, issuer TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
         code_hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
@@ -61,7 +62,11 @@ function store() {
     if (!db.prepare('PRAGMA table_info(devices)').all().some(column => column.name === 'person')) {
       db.exec('ALTER TABLE devices ADD COLUMN person TEXT; UPDATE devices SET person = id');
     }
-    db.exec('CREATE INDEX IF NOT EXISTS devices_person ON devices(person)');
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS devices_person ON devices(person);
+      INSERT OR IGNORE INTO people (person, name)
+        SELECT person, name FROM devices WHERE rowid IN (SELECT MIN(rowid) FROM devices GROUP BY person);
+    `);
   });
   return database = db;
 }
@@ -92,6 +97,11 @@ function toDevice(row: Record<string, SQLOutputValue>): Device {
     lastActive: row.last_active as number,
     email: row.email as string || undefined,
   };
+}
+
+export function chatAuthor(device: Device) {
+  const name = store().prepare('SELECT name FROM people WHERE person = ?').get(device.person)!.name;
+  return name === device.name ? device.name : `${name} · ${device.name}`;
 }
 
 function profile(device: Device) {
@@ -150,7 +160,7 @@ function invite(db: DatabaseSync, admin: boolean, agents: string[], email: strin
   return { code, expires };
 }
 
-function deviceName(value: unknown) {
+function displayName(value: unknown) {
   const name = typeof value === 'string' ? value.trim() : '';
   if (name && name.length <= 80) return name;
 }
@@ -172,6 +182,7 @@ function pair(code: string, name: string, email: string | null) {
     const id = randomUUID();
     const person = randomUUID();
     const token = randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO people (person, name) VALUES (?, ?)').run(person, name);
     db.prepare('INSERT INTO devices (id, person, name, admin, agents, last_active, token_hash, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, person, name, grant.admin, grant.agents, lastActive, hash(token), email);
     return { device: toDevice({ ...grant, id, person, name, last_active: lastActive }), token };
@@ -210,16 +221,26 @@ async function readBody(req: IncomingMessage, res: ServerResponse) {
   fail(res, 400, 'Expected a JSON object');
 }
 
-function linkedDevices(device: Device) {
-  return {
-    self: device.id,
-    devices: store().prepare('SELECT id, name FROM devices WHERE person = ? ORDER BY name COLLATE NOCASE, id').all(device.person),
-  };
+function people(device: Device) {
+  const rows = store().prepare(`
+    SELECT d.id, d.person, d.name, d.admin, d.agents, d.last_active, d.email, p.name AS display_name
+    FROM devices d JOIN people p ON p.person = d.person
+    WHERE ? OR d.person = ? ORDER BY d.person <> ?, d.rowid
+  `).all(Number(device.admin), device.person, device.person);
+  type UserDevice = Pick<Device, 'id' | 'name' | 'lastActive'> & Partial<Pick<Device, 'admin' | 'agents' | 'email'>>;
+  const users = new Map<string, { id: string; name: string; devices: UserDevice[] }>();
+  for (const row of rows) {
+    const { id, person, name, lastActive, admin, agents, email } = toDevice(row);
+    let user = users.get(person);
+    if (!user) users.set(person, user = { id: person, name: row.display_name as string, devices: [] });
+    user.devices.push(device.admin ? { id, name, lastActive, admin, agents, email } : { id, name, lastActive });
+  }
+  return { person: device.person, users: [...users.values()] };
 }
 
 async function peopleRequest(req: IncomingMessage, res: ServerResponse, device: Device | undefined) {
   if (!device) return fail(res, 401, 'Pair this device first');
-  if (req.method === 'GET') return json(res, 200, linkedDevices(device));
+  if (req.method === 'GET') return json(res, 200, people(device));
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'GET, POST');
     return fail(res, 405, 'Method not allowed');
@@ -229,6 +250,13 @@ async function peopleRequest(req: IncomingMessage, res: ServerResponse, device: 
   const current = identify(req);
   if (!current) return fail(res, 401, 'Pair this device first');
   const db = store();
+  if (body.action === 'rename') {
+    if (body.person !== current.person) return fail(res, 403, 'Cannot rename another user');
+    const name = displayName(body.name);
+    if (!name) return fail(res, 400, 'Invalid display name');
+    db.prepare('UPDATE people SET name = ? WHERE person = ?').run(name, current.person);
+    return json(res, 200, { name });
+  }
   const now = Date.now();
   if (body.action === 'issue') {
     const code = randomBytes(32).toString('base64url');
@@ -251,28 +279,32 @@ async function peopleRequest(req: IncomingMessage, res: ServerResponse, device: 
       if (!link || link.person === current.person) return 'Invalid or expired link code';
       if (db.prepare('SELECT 1 FROM devices WHERE person = ? AND id <> ?').get(current.person, current.id) ||
           db.prepare('SELECT 1 FROM broker_people WHERE person = ?').get(current.person)) {
-        return 'This device already has linked devices or a separate connection identity';
+        return 'This device already has linked devices or owns provider connections';
       }
       db.prepare('UPDATE devices SET person = ? WHERE id = ?').run(link.person, current.id);
       db.prepare('DELETE FROM person_links WHERE person IN (?, ?)').run(link.person, current.person);
     });
     if (error) return fail(res, 409, error);
-    return json(res, 200, linkedDevices(lookupDevice(current.id)!));
+    recheckBroker();
+    return json(res, 200, people(lookupDevice(current.id)!));
   }
-  if (body.action === 'revoke') {
+  if (body.action === 'unlink') {
     const { id } = body;
     if (typeof id !== 'string' || id === current.id) return fail(res, 400, 'Select another linked device');
-    const revoked = transaction(db, () => {
-      const { changes } = db.prepare('UPDATE devices SET person = ? WHERE id = ? AND person = ?')
-        .run(randomUUID(), id, current.person);
-      if (changes) db.prepare('DELETE FROM person_links WHERE person = ?').run(current.person);
-      return changes;
+    const unlinked = transaction(db, () => {
+      const person = randomUUID();
+      const row = db.prepare('UPDATE devices SET person = ? WHERE id = ? AND person = ? RETURNING name')
+        .get(person, id, current.person);
+      if (!row) return false;
+      db.prepare('INSERT INTO people (person, name) VALUES (?, ?)').run(person, row.name);
+      db.prepare('DELETE FROM person_links WHERE person = ?').run(current.person);
+      return true;
     });
-    if (!revoked) return fail(res, 404, 'Linked device not found');
+    if (!unlinked) return fail(res, 404, 'Linked device not found');
     recheckBroker();
-    return json(res, 200, linkedDevices(current));
+    return json(res, 200, people(current));
   }
-  return fail(res, 400, 'Invalid connection access action');
+  return fail(res, 400, 'Invalid user action');
 }
 
 const slug = /^(?=[a-z0-9-]{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -429,7 +461,7 @@ export async function api(
   const instructions = path === '/api/instructions';
   const renameDevice = path === '/api/devices/rename';
   const method = vm || schedule || installation || automations || instructions || path === '/api/backups' || path === '/api/settings' || path === '/api/provision' ? (req.method === 'POST' ? 'POST' : 'GET')
-    : image || history || threads || path === '/api/resources' || path === '/api/me' || path === '/api/devices' || path === '/api/system' ? 'GET'
+    : image || history || threads || path === '/api/resources' || path === '/api/me' || path === '/api/system' ? 'GET'
     : feedback || mcp || skills || env || target || renameDevice || path === '/api/backups/delete' || path === '/api/backups/storage' || path === '/api/pair' || path === '/api/invite' || path === '/api/revoke' || path === '/api/devices/grants' || path === '/api/qr' || path === '/api/agent-groups' ? 'POST' : undefined;
   if (!method) return fail(res, 404, 'Not found');
   if (req.method !== method) {
@@ -461,11 +493,6 @@ export async function api(
     res.writeHead(200, { 'Content-Type': picture.mimeType, 'X-Content-Type-Options': 'nosniff' });
     res.end(Buffer.from(picture.data, 'base64'));
     return;
-  }
-  if (device && path === '/api/devices') {
-    return json(res, 200, device.admin
-      ? store().prepare('SELECT id, person, name, admin, agents, last_active, email FROM devices ORDER BY last_active DESC').all().map(toDevice)
-      : [device]);
   }
   if (device && threads) {
     if (!allowed(device, threads)) return fail(res, 403, 'Agent access required');
@@ -511,7 +538,7 @@ export async function api(
       return json(res, 200, result);
     }
     if (!current.admin && id !== current.id) return fail(res, 403, 'Cannot rename another device');
-    const name = deviceName(body.name);
+    const name = displayName(body.name);
     if (!name) return fail(res, 400, 'Invalid device name');
     const row = store().prepare(`UPDATE devices SET name = ? WHERE id = ?
       RETURNING id, person, name, admin, agents, last_active, email`).get(name, id);
@@ -575,7 +602,7 @@ export async function api(
   if (identity && identity.expires <= Date.now()) return fail(res, 403, 'Cloudflare sign-in expired');
   if (path === '/api/pair') {
     const { code } = body;
-    const name = deviceName(body.name);
+    const name = displayName(body.name);
     if (typeof code !== 'string' || !/^[\w-]{24}$/.test(code) || !name) {
       return fail(res, 400, 'Invalid code or device name');
     }

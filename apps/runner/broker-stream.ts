@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { BrokerCall, BrokerCatalog } from '../../packages/protocol/broker.ts';
@@ -21,7 +22,8 @@ const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-f0
 const validSeq = (seq: number) => Number.isSafeInteger(seq) && seq >= 0;
 function validCall(call: BrokerCall | undefined): call is BrokerCall {
   return Boolean(call && ['chat', 'image', 'classify', 'search', 'contents'].includes(call.op)
-    && validId(call.id) && typeof call.model === 'string' && call.model.length <= 512 && 'input' in call);
+    && validId(call.id) && typeof call.model === 'string' && call.model.length <= 512 && 'input' in call
+    && (call.sessionId === undefined || (call.op === 'chat' && validId(call.sessionId))));
 }
 
 export function listenStreams(server: Server, run: (agent: string, call: BrokerCall, emit: (value: unknown) => void, signal: AbortSignal) => Promise<void>,
@@ -76,7 +78,9 @@ export function listenStreams(server: Server, run: (agent: string, call: BrokerC
     }
     void (async () => {
       try {
-        await run(agent, call, value => {
+        // Only use a session within its authenticated VM and connection scope.
+        const sessionId = call.sessionId && createHash('sha256').update(JSON.stringify([agent, call.id, call.sessionId])).digest('hex');
+        await run(agent, { ...call, sessionId }, value => {
           if (stream.done || controller.signal.aborted) return;
           const text = JSON.stringify({ type: 'delta', id, seq: stream.seq + 1, value });
           const bytes = Buffer.byteLength(text);

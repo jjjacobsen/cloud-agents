@@ -620,7 +620,7 @@ body.pairing { display: block; height: auto; }
 }
 .pair-card form, #invite-form { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
 .pair-card label { width: 100%; }
-:where(.pair-card input, #invite-email, .invite-link input, .device-rename input, .settings-card :is(input, select, textarea), #agent-search, #sidebar-group-form input, #sidebar-editor input.sidebar-row-name) {
+:where(.pair-card input, #invite-email, .invite-link input, .people-fields input, .settings-card :is(input:not([type="checkbox"]), select, textarea), #agent-search, #sidebar-group-form input, #sidebar-editor input.sidebar-row-name) {
   display: block;
   width: 100%;
   min-width: 0;
@@ -734,7 +734,7 @@ form.settings-card { display: grid; gap: 12px; }
 .workspace-repositories { margin: 0; padding: 0; list-style: none; }
 .workspace-repositories li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .workspace-repository { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
-:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help) > summary {
+:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help, .users-details) > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -747,8 +747,8 @@ form.settings-card { display: grid; gap: 12px; }
   list-style: none;
   cursor: pointer;
 }
-:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help) > summary::-webkit-details-marker { display: none; }
-:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help) > summary::before {
+:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help, .users-details) > summary::-webkit-details-marker { display: none; }
+:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help, .users-details) > summary::before {
   content: "";
   flex: none;
   width: 6px;
@@ -757,9 +757,9 @@ form.settings-card { display: grid; gap: 12px; }
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(-45deg);
 }
-:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help)[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
-:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help) > summary:is(:hover, :focus-visible) { background: var(--hover); }
-:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help) > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help, .users-details)[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help, .users-details) > summary:is(:hover, :focus-visible) { background: var(--hover); }
+:is(.workspace-fields > details, .skills-link, .provisioning-dialog details, .automation-help, .users-details) > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
 .workspace-fields details > :not(summary) { margin-top: 8px; }
 .workspace-settings code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
 .workspace-settings .save-status { display: block; block-size: 3em; overflow: auto; overflow-wrap: anywhere; }
@@ -827,40 +827,18 @@ form.settings-card { display: grid; gap: 12px; }
 .instruction-preview li { padding: 8px 10px; border-radius: 8px; background: var(--subtle); }
 .instruction-preview li::marker { color: var(--accent); font-weight: 700; }
 .instruction-preview p { margin-top: 2px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-#device-list { display: grid; gap: 8px; margin: 12px 0; padding: 0; list-style: none; }
-#device-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow-wrap: anywhere;
-}
-#device-list p, #invite-expires, #no-invite-agents { color: var(--muted); font-size: 13px; }
-.device-summary { flex: 1 1 14rem; min-width: 0; }
-.device-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.rename-device { display: grid; place-items: center; width: 38px; padding: 0; }
-.device-rename { display: grid; gap: 8px; width: min(100%, 24rem); }
-.device-rename input { margin-top: 4px; }
-.device-grants { width: 100%; }
-.device-grants fieldset { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
-#device-list :is(.device-grants-error, .save-status[data-error]), .revoke:not(:disabled) { color: var(--error); }
-#invite-form { padding-top: 12px; border-top: 1px solid var(--line); }
-#invite-form h3 { font-size: 16px; }
+#invite-expires, #no-invite-agents { color: var(--muted); font-size: 13px; }
+#invite-form { margin-top: 6px; }
 #invite-options { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 10px; align-items: end; width: min(100%, 400px); }
 #invite-email { margin-top: 4px; }
 #invite-email-field:has(input:disabled) { visibility: hidden; }
-#invite-submit[aria-disabled="true"] { opacity: .55; cursor: default; }
 #invite-agents { width: 100%; min-width: 0; margin: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .choice { display: flex; align-items: center; gap: 6px; min-height: 32px; overflow-wrap: anywhere; }
 .choice input { flex: none; accent-color: var(--accent); }
 .choice:has(input[aria-disabled="true"]) { color: var(--muted); }
 .choice:has(input:focus-visible) { background: var(--hover); }
 #invite-result, #invite-code-field { display: grid; gap: 6px; }
-#invite-result { margin-top: 14px; }
+#invite-result { margin-top: 6px; }
 .invite-link { display: flex; gap: 6px; }
 #invite-qr { width: min(160px, 100%); height: auto; image-rendering: pixelated; }
 

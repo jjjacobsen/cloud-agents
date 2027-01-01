@@ -2,7 +2,7 @@ import { changedModelChoices, enhanceSelect, modelFields, refreshSelect } from '
 import { completionAlert, initNotifications, setupNotifications } from './notifications.ts';
 import { openChatTerminal, syncChatTerminals } from './terminal.ts';
 import { clearProviders, setupProviders, setupProviderUsage } from './providers.ts';
-import { clearPeople, setupPeople } from './people.ts';
+import { clearPeople, refreshPeopleDevices, setupPeople, type UserDevice } from './people.ts';
 import { setupResources } from './resources.ts';
 import { appendFeedback, openFeedback } from './feedback.ts';
 import { openViewer } from './viewer.ts';
@@ -27,7 +27,7 @@ import { preparePhotos } from './photos.ts';
 import { attachmentLimit, visionLimit } from '../../../packages/protocol/media.ts';
 import type { Agent, AgentLayout, AutomationThread, HistoryPage, View, ClientMessage, ServerMessage, Settings, WorkspaceRequest, WorkspaceInfo } from '../../../packages/protocol/index.ts';
 
-type Device = { id: string; name: string; admin: boolean; agents: string[]; lastActive: number; publicOrigin?: string; email?: string };
+type Device = UserDevice & { person: string; admin: boolean; agents: string[]; publicOrigin?: string };
 type AgentInstructions = { id: string; name: string; instructions: string };
 type Chat = Agent & { thread?: string };
 type ChatLocation = Pick<Chat, 'slug' | 'thread'>;
@@ -69,17 +69,16 @@ const agentRows = new Map<string, HTMLLIElement>();
 const editors = new Map<string, HTMLElement>();
 const initializedAgentTabs = new WeakSet<HTMLElement>();
 const noSettingsAgents = document.querySelector<HTMLElement>('#no-settings-agents')!;
-const deviceList = document.querySelector('#device-list')!;
 const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
-const devicesError = document.querySelector('#devices-error')!;
-const deviceRows = new Map<string, ReturnType<typeof createDeviceRow>>();
-const memberSections = new Set(['devices', 'agents', 'instructions', 'automations', 'providers', 'usage', 'voice', 'notifications']);
+const usersError = document.querySelector('#users-error')!;
+const memberSections = new Set(['users', 'agents', 'instructions', 'automations', 'providers', 'usage', 'voice', 'notifications']);
 const instructionsList = document.querySelector('#instructions-list')!;
 const instructionsTemplate = document.querySelector<HTMLTemplateElement>('#instructions-form')!;
 const instructionsStatus = document.querySelector<HTMLElement>('#instructions-status')!;
 const instructionRows = new Map<string, ReturnType<typeof createInstructionRow>>();
 let memberAgentIds: Set<string> | undefined;
 let instructionsLoad = 0;
+const inviteDevice = document.querySelector<HTMLDetailsElement>('#invite-device')!;
 const inviteForm = document.querySelector<HTMLFormElement>('#invite-form')!;
 const inviteOptions = document.querySelector<HTMLElement>('#invite-options')!;
 const inviteType = document.querySelector<HTMLSelectElement>('#invite-type')!;
@@ -1375,9 +1374,10 @@ function syncRoute() {
   else if (settingsSection === 'hosts') setupHosts();
   else if (settingsSection === 'notifications') setupNotifications();
   else if (settingsSection === 'voice') void showVoiceSettings(currentDevice!.admin);
-  else if (settingsSection === 'devices') {
-    setupPeople();
-    void loadDevices(currentDevice!);
+  else if (settingsSection === 'users') {
+    const profile = currentDevice!;
+    if (profile.admin) renderInviteAgents();
+    setupPeople(profile, api, (entry, unlink, revoke) => createDeviceRow(entry, profile, unlink, revoke));
   } else if (settingsSection === 'instructions') void loadInstructions(currentDevice!);
   else if (settingsSection === 'global') void loadSettings(currentDevice!);
 }
@@ -1386,12 +1386,14 @@ function publicSession(device: Device) {
   return device.publicOrigin === location.origin || Boolean(device.email);
 }
 
-async function apiResponse(path: string, body?: unknown) {
-  const response = await fetch(path, body === undefined ? { redirect: 'manual' } : {
-    redirect: 'manual',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+async function apiResponse(path: string, body?: unknown, signal?: AbortSignal) {
+  const response = await fetch(path, {
+    redirect: 'manual', signal,
+    ...(body === undefined ? {} : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
   });
   if ((!currentDevice || publicSession(currentDevice)) && (response.type === 'opaqueredirect' ||
       (response.status === 401 || response.status === 403) && !response.headers.get('content-type')?.startsWith('application/json'))) {
@@ -1402,8 +1404,8 @@ async function apiResponse(path: string, body?: unknown) {
   return response;
 }
 
-async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await apiResponse(path, body);
+async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await apiResponse(path, body, signal);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
   return data;
@@ -1451,13 +1453,13 @@ function showPairing(error = '') {
   renderSidebar();
   clearSettings();
   loadingSettings = savingSettings = false;
-  deviceRows.clear();
-  deviceList.replaceChildren();
   memberAgentIds = undefined;
   instructionRows.clear();
   instructionsList.replaceChildren();
   instructionsStatus.textContent = '';
   resetAutomations();
+  inviteDevice.hidden = true;
+  inviteDevice.open = false;
   inviteAgentList.replaceChildren();
   inviteError.textContent = '';
   inviteForm.reset();
@@ -1476,7 +1478,7 @@ function showPairing(error = '') {
 function startSession(profile: Device) {
   currentDevice = profile;
   accessSignIn.hidden = true;
-  inviteForm.hidden = !profile.admin;
+  inviteDevice.hidden = !profile.admin;
   inviteOptions.hidden = !profile.admin || !profile.publicOrigin?.startsWith('https://');
   inviteType.disabled = Boolean(profile.email);
   inviteType.value = profile.email ? 'public' : 'private';
@@ -1521,7 +1523,7 @@ function startSession(profile: Device) {
     syncAgents();
     if (changed) runs.refreshNames();
     if (!profile.admin && (changed || wasLoading)) syncMemberSettings(profile);
-    if (profile.admin && settingsSection === 'devices' && (changed || wasLoading || grantsChanged)) syncGrantChoices();
+    if (profile.admin && settingsSection === 'users' && (changed || wasLoading || grantsChanged)) syncGrantChoices();
     if ((settingsSection === 'agents' || settingsSection === 'global') && changed && settings &&
         (agents.length !== settings.agents.length || agents.some(agent => !settings!.agents.some(entry => entry.id === agent.id && entry.name === agent.name)))) {
       void loadSettings(profile);
@@ -1534,7 +1536,7 @@ function startSession(profile: Device) {
     listState = 'reconnecting';
     if (grantable.size) {
       grantable.clear();
-      if (settingsSection === 'devices') syncGrantChoices();
+      if (settingsSection === 'users') syncGrantChoices();
     }
     syncAgents();
     if (code === 1006 && publicSession(profile) && accessSignIn.hidden) {
@@ -2027,7 +2029,7 @@ async function loadSettings(device: Device) {
   }
 }
 
-function createDeviceRow(entry: Device, profile: Device) {
+function createDeviceRow(entry: UserDevice, profile: Device, unlink: (button: HTMLButtonElement) => void, revoked: () => void) {
   const row = deviceRow.content.firstElementChild!.cloneNode(true) as HTMLElement;
   const self = entry.id === profile.id;
   const name = row.querySelector('.device-name')!;
@@ -2042,13 +2044,17 @@ function createDeviceRow(entry: Device, profile: Device) {
   const renameCancel = renameForm.querySelector<HTMLButtonElement>('.cancel-rename')!;
   const renameStatus = renameForm.querySelector('.save-status')!;
   const edit = row.querySelector<HTMLButtonElement>('.edit-access')!;
+  const unlinkButton = row.querySelector<HTMLButtonElement>('.unlink-device')!;
   const revoke = row.querySelector<HTMLButtonElement>('.revoke')!;
   const form = row.querySelector<HTMLFormElement>('.device-grants')!;
   const fields = form.querySelector('fieldset')!;
   const grantList = fields.querySelector('.device-agent-list')!;
   const grantError = fields.querySelector('.device-grants-error')!;
   const save = settingsSaveButton(form);
+  const cancel = form.querySelector<HTMLButtonElement>('.cancel-grants')!;
   let renaming = false;
+  rename.hidden = !profile.admin && !self;
+  access.hidden = !profile.admin;
 
   function updateRenameSave() {
     renameSave.ariaDisabled = String(renaming || !input.value.trim() || input.value.trim() === entry.name);
@@ -2057,19 +2063,22 @@ function createDeviceRow(entry: Device, profile: Device) {
   function refresh() {
     name.textContent = self ? `${entry.name} (this device)` : entry.name;
     email.textContent = entry.email ?? '';
-    email.hidden = !entry.email;
+    email.hidden = !profile.admin || !entry.email;
     active.textContent = `Last active: ${new Date(entry.lastActive).toLocaleString()}`;
-    rename.setAttribute('aria-label', `Rename ${entry.name}`);
+    rename.setAttribute('aria-label', `Rename device ${entry.name}`);
+    unlinkButton.setAttribute('aria-label', `Unlink ${entry.name}`);
     setSettingsField(input, entry.name);
     updateRenameSave();
-    if (!profile.admin) return;
-    const names = entry.agents.map(id => agents.find(agent => agent.id === id)?.name ?? id);
-    access.textContent = entry.admin ? 'Admin access' : `Agents: ${names.join(', ') || 'None'}`;
-    edit.disabled = revoke.disabled || Boolean(listState && !agents.length);
-    edit.hidden = entry.admin;
-    edit.setAttribute('aria-label', `Edit access for ${entry.name}`);
-    revoke.setAttribute('aria-label', `Revoke ${entry.name}`);
-    if (!form.hidden) renderGrantChoices(grantList, entry.agents);
+    if (profile.admin) {
+      const names = entry.agents!.map(id => agents.find(agent => agent.id === id)?.name ?? id);
+      access.textContent = entry.admin ? 'Admin access' : `Agents: ${names.join(', ') || 'None'}`;
+      edit.disabled = revoke.ariaDisabled === 'true' || Boolean(listState && !agents.length);
+      edit.hidden = entry.admin!;
+      edit.setAttribute('aria-label', `Edit access for ${entry.name}`);
+      revoke.setAttribute('aria-label', `Revoke ${entry.name}`);
+      if (!form.hidden) renderGrantChoices(grantList, entry.agents);
+    }
+    actions.hidden = !form.hidden || !renameForm.hidden || [rename, edit, unlinkButton, revoke].every(button => button.hidden);
   }
 
   function closeRename() {
@@ -2096,19 +2105,17 @@ function createDeviceRow(entry: Device, profile: Device) {
     const submitted = input.value;
     renaming = renameCancel.disabled = true;
     updateRenameSave();
-    renameStatus.removeAttribute('data-error');
-    renameStatus.textContent = 'Saving…';
+    renameStatus.textContent = '';
     try {
-      const updated = await api<Device>('/api/devices/rename', { id: entry.id, name: submitted.trim() });
+      const updated = await api<UserDevice>('/api/devices/rename', { id: entry.id, name: submitted.trim() });
       if (currentDevice !== profile || !row.isConnected) return;
       setSettingsField(input, updated.name, submitted);
-      Object.assign(entry, updated);
+      entry.name = updated.name;
       if (self) profile.name = updated.name;
       refresh();
       if (input.value === entry.name) closeRename();
       renameStatus.textContent = '';
     } catch (error) {
-      renameStatus.setAttribute('data-error', '');
       renameStatus.textContent = (error as Error).message;
     } finally {
       renaming = renameCancel.disabled = false;
@@ -2116,10 +2123,16 @@ function createDeviceRow(entry: Device, profile: Device) {
     }
   });
 
-  function update(next: Device) {
-    Object.assign(entry, next);
+  function update(next: UserDevice, canUnlink: boolean) {
+    entry = next;
+    unlinkButton.hidden = !canUnlink;
     refresh();
   }
+
+  unlinkButton.onclick = () => {
+    if (unlinkButton.ariaDisabled === 'true' || !confirm(`Unlink ${entry.name}? It will lose access to this user's provider connections. Agent access will not change`)) return;
+    unlink(unlinkButton);
+  };
 
   if (profile.admin) {
     revoke.hidden = self;
@@ -2131,63 +2144,51 @@ function createDeviceRow(entry: Device, profile: Device) {
       (grantList.querySelector('input') ?? save).focus();
     });
     function closeEditor() {
+      const focused = form.contains(document.activeElement);
       form.hidden = true;
       actions.hidden = false;
-      edit.focus();
+      if (focused) edit.focus({ preventScroll: true });
     }
-    form.querySelector('.cancel-grants')!.addEventListener('click', closeEditor);
+    cancel.addEventListener('click', closeEditor);
     grantList.addEventListener('change', () => renderGrantChoices(grantList, entry.agents));
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      fields.disabled = true;
+      if (save.ariaDisabled === 'true') return;
+      const submitted = selectedGrants(grantList);
+      save.ariaDisabled = 'true';
+      cancel.disabled = true;
       grantError.textContent = '';
       try {
-        const updated = await api<Device>('/api/devices/grants', { id: entry.id, agents: selectedGrants(grantList) });
+        const updated = await api<Device>('/api/devices/grants', { id: entry.id, agents: submitted });
+        if (currentDevice !== profile || !row.isConnected) return;
         entry.agents = updated.agents;
-        closeEditor();
+        if (String(selectedGrants(grantList)) === String(submitted)) closeEditor();
         refresh();
       } catch (error) {
         grantError.textContent = (error as Error).message;
       } finally {
-        fields.disabled = false;
+        save.removeAttribute('aria-disabled');
+        cancel.disabled = false;
       }
     });
     revoke.addEventListener('click', async () => {
-      if (!confirm(`Revoke access for ${entry.name}?`)) return;
-      revoke.disabled = edit.disabled = rename.disabled = true;
-      devicesError.textContent = '';
+      if (revoke.ariaDisabled === 'true' || !confirm(`Revoke access for ${entry.name}?`)) return;
+      revoke.ariaDisabled = 'true';
+      edit.disabled = rename.disabled = unlinkButton.disabled = true;
+      usersError.textContent = '';
       try {
         await api('/api/revoke', { id: entry.id });
-        if (row.isConnected) deviceRows.delete(entry.id);
-        row.remove();
+        if (currentDevice === profile && row.isConnected) revoked();
       } catch (error) {
-        if (currentDevice === profile) devicesError.textContent = (error as Error).message;
-        revoke.disabled = rename.disabled = false;
+        if (currentDevice === profile) usersError.textContent = (error as Error).message;
+      } finally {
+        revoke.removeAttribute('aria-disabled');
+        rename.disabled = unlinkButton.disabled = false;
         refresh();
       }
     });
-  } else {
-    access.hidden = true;
   }
   return { row, refresh, update };
-}
-
-function renderDevices(devices: Device[], profile: Device) {
-  const entries = profile.admin ? devices : devices.filter(entry => entry.id === profile.id);
-  const ids = new Set(entries.map(({ id }) => id));
-  for (const [id, { row }] of deviceRows) {
-    if (ids.has(id)) continue;
-    row.remove();
-    deviceRows.delete(id);
-  }
-  const focused = deviceList.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
-  entries.forEach((entry, index) => {
-    const view = deviceRows.get(entry.id) ?? createDeviceRow(entry, profile);
-    deviceRows.set(entry.id, view);
-    view.update(entry);
-    if (deviceList.children[index] !== view.row) deviceList.insertBefore(view.row, deviceList.children[index] ?? null);
-  });
-  if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
 }
 
 function selectedGrants(list = inviteAgentList) {
@@ -2242,7 +2243,7 @@ function renderInviteAgents() {
 
 function syncGrantChoices() {
   renderInviteAgents();
-  for (const { refresh } of deviceRows.values()) refresh();
+  refreshPeopleDevices();
 }
 
 pairForm.addEventListener('submit', async event => {
@@ -2263,17 +2264,6 @@ pairForm.addEventListener('submit', async event => {
     pairSubmit.disabled = false;
   }
 });
-
-async function loadDevices(profile: Device) {
-  devicesError.textContent = '';
-  if (profile.admin) renderInviteAgents();
-  try {
-    const devices = await api<Device[]>('/api/devices');
-    if (currentDevice === profile) renderDevices(devices, profile);
-  } catch (error) {
-    if (currentDevice === profile) devicesError.textContent = (error as Error).message;
-  }
-}
 
 function createInstructionRow(profile: Device, id: string) {
   const form = instructionsTemplate.content.firstElementChild!.cloneNode(true) as HTMLFormElement;

@@ -69,6 +69,11 @@
 #provider-usage { margin-bottom: 16px; }
 .broker-usage-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .broker-usage-heading h3 { font-size: 16px; }
+#provider-usage .broker-order-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+#provider-usage .broker-order-edit { inline-size: 3.25rem; min-height: 24px; padding: 0; justify-content: center; }
+#provider-usage .broker-usage-card-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+#provider-usage .broker-usage-card-heading button { inline-size: 24px; min-height: 24px; padding: 0; justify-content: center; }
+#provider-usage button[aria-disabled="true"] { opacity: .55; cursor: default; }
 #provider-usage .broker-usage-card { display: grid; gap: 4px; padding-block: 10px; }
 #provider-usage ul { margin: 0; padding: 0; list-style: none; }
 #provider-usage ul:empty, #provider-usage .broker-warning:empty { display: none; }

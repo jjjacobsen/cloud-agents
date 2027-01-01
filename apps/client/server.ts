@@ -25,7 +25,7 @@ import type { EnvironmentRequest, EnvironmentResult, Picture } from '../../packa
 import { pictureError } from '../../packages/protocol/media.ts';
 import { notifications, notify } from './notifications.ts';
 import { authorizeHandoff, enqueueHandoff, handoffAccepted, hasPendingHandoff, startHandoffs } from './handoffs.ts';
-import { allowed, api, fail, identify, lookupDevice, removeAgentAccess, type Device, type FeedbackSession } from './auth.ts';
+import { allowed, api, chatAuthor, fail, identify, lookupDevice, removeAgentAccess, type Device, type FeedbackSession } from './auth.ts';
 
 function asset(name: string) {
   return readFileSync(new URL('./public/' + name, import.meta.url), 'utf8');
@@ -452,7 +452,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(appShell);
   }
   if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);
-  const page = /^\/(?:c\/[^/]+|settings\/(?:devices|global|agents|instructions|automations|providers|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:users|global|agents|instructions|automations|providers|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });
@@ -672,7 +672,7 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
             adminGrant = turn.grant;
           }
           entry.submitting.add(request.id);
-          target.send(JSON.stringify({ type: 'submit', id: request.id, author: current.name, text, images, options, handoff, thread, adminGrant }));
+          target.send(JSON.stringify({ type: 'submit', id: request.id, author: chatAuthor(current), text, images, options, handoff, thread, adminGrant }));
         }
       });
     });

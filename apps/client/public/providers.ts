@@ -1,6 +1,7 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
 import type { BrokerAction, BrokerProvider, BrokerResult, Connection, ConnectionUsage, Grant, Limits, Meter } from '../../../packages/protocol/broker.ts';
 import type { ProviderEvent } from '../../../packages/protocol/index.ts';
+import type { UsageWindow } from '../../../packages/protocol/usage.ts';
 
 const names: Record<BrokerProvider, string> = {
   openrouter: 'OpenRouter',
@@ -10,7 +11,7 @@ const names: Record<BrokerProvider, string> = {
   typesafe: 'TypeSafe',
   exa: 'Exa',
 };
-const windows = { primary: 'Primary', secondary: 'Secondary', rolling: 'Rolling (5h)', weekly: 'Weekly', monthly: 'Monthly' };
+const windowNames = { primary: 'Window 1', secondary: 'Window 2', rolling: 'Rolling (5h)', weekly: 'Weekly', monthly: 'Monthly' };
 const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const resetDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -112,46 +113,60 @@ function wrapError(error: unknown, message: string) {
 }
 
 function hasCostLimits(connection: Connection) {
-  return connection.provider === 'openrouter' || connection.provider === 'vercel-ai-gateway' || connection.provider === 'exa' && connection.billing;
+  return connection.provider === 'typesafe' || connection.provider === 'openrouter' || connection.provider === 'vercel-ai-gateway' || connection.provider === 'exa' && connection.billing;
+}
+
+function windowName({ window, durationSeconds }: Pick<UsageWindow, 'window' | 'durationSeconds'>) {
+  if (!durationSeconds) return windowNames[window];
+  if (durationSeconds === 604_800) return 'Weekly';
+  for (const [unit, seconds] of [['day', 86_400], ['hour', 3_600], ['minute', 60], ['second', 1]] as const) {
+    if (durationSeconds % seconds === 0) return `${number.format(durationSeconds / seconds)}-${unit} window`;
+  }
+  return windowNames[window];
 }
 
 function limitEditor(provider: BrokerProvider, perAgent = false) {
   const node = element('div', 'broker-fields');
   const daily = input('number');
-  const monthly = input('number');
   const choices = provider === 'openai-codex' ? (['primary', 'secondary'] as const) : (['rolling', 'weekly', 'monthly'] as const);
   const quota = !perAgent && (provider === 'openai-codex' || provider === 'opencode-go');
-  daily.min = monthly.min = '0';
-  daily.step = monthly.step = 'any';
-  daily.placeholder = monthly.placeholder = 'No limit';
-  let windowSelect: HTMLSelectElement | undefined;
-  if (quota) {
-    windowSelect = select(choices.map(key => [key, windows[key]]));
+  daily.min = '0';
+  daily.step = 'any';
+  daily.placeholder = 'No limit';
+  const windowSelect = quota ? select(choices.map(key => [key, windowNames[key]])) : undefined;
+  if (windowSelect) {
     node.append(field('Subscription window', windowSelect));
     enhanceSelect(windowSelect);
   }
-  const unit = quota ? 'percentage points' : 'USD';
-  node.append(field(`Daily limit (${unit})`, daily), field(`Monthly limit (${unit})`, monthly));
+  node.append(field(`Daily limit (${windowSelect ? 'percentage points' : 'USD'})`, daily));
   return {
     node,
     update(limits: Limits) {
       daily.value = limits.daily?.toString() ?? '';
-      monthly.value = limits.monthly?.toString() ?? '';
       if (windowSelect) {
         windowSelect.value = limits.window ?? choices[0];
         refreshSelect(windowSelect);
       }
     },
+    updateWindows(windows: UsageWindow[]) {
+      if (!windowSelect) return;
+      let changed = false;
+      for (const option of windowSelect.options) {
+        const window = windows.find(window => !window.feature && window.window === option.value);
+        if (!window) continue;
+        const label = windowName(window);
+        if (option.text === label) continue;
+        option.text = label;
+        changed = true;
+      }
+      if (changed) refreshSelect(windowSelect);
+    },
     show(visible: boolean) {
-      node.hidden = daily.disabled = monthly.disabled = !visible;
+      node.hidden = daily.disabled = !visible;
     },
     value(): Limits {
-      if (node.hidden) return {};
-      const limits: Limits = {};
-      if (daily.value) limits.daily = daily.valueAsNumber;
-      if (monthly.value) limits.monthly = monthly.valueAsNumber;
-      if (windowSelect && (daily.value || monthly.value)) limits.window = windowSelect.value as Limits['window'];
-      return limits;
+      if (node.hidden || !daily.value) return {};
+      return { daily: daily.valueAsNumber, window: windowSelect?.value as Limits['window'] };
     },
   };
 }
@@ -401,7 +416,7 @@ function connectionCard(initial: Connection, lifetime: AbortSignal, reload: () =
     label.append(checkbox, name);
     row.append(label);
     const limits = limitEditor(initial.provider, true);
-    if (initial.provider === 'openrouter' || initial.provider === 'vercel-ai-gateway' || initial.provider === 'exa') row.append(limits.node);
+    if (hasCostLimits(initial) || initial.provider === 'exa') row.append(limits.node);
     const show = () => limits.show(checkbox.checked && hasCostLimits(saved));
     checkbox.addEventListener('change', show);
     return { row, checkbox, name, limits, show, value: (): Grant => ({ agent: id, limits: limits.value() }) };
@@ -488,6 +503,14 @@ function connectionCard(initial: Connection, lifetime: AbortSignal, reload: () =
     }
   }
 
+  if (initial.provider === 'openai-codex') node.addEventListener('toggle', () => {
+    if (!node.open) return;
+    // Labels are optional when provider usage is unavailable. Do not reset the editor.
+    void request({ action: 'usage', id: initial.id }, lifetime).then(({ usage }) => {
+      const value = usage?.[0]?.usage;
+      if (value?.status === 'ok' && value.provider === 'openai-codex') limits.updateWindows(value.windows);
+    }, () => {});
+  });
   form.addEventListener('input', () => { dirty = true; edits++; });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -582,9 +605,16 @@ function usageMetric(label: string, value: string, detail?: string) {
   return node;
 }
 
-function usageCard() {
+function usageCard(move: (direction: number) => void) {
   const node = element('section', 'settings-card broker-usage-card');
+  const heading = element('div', 'broker-usage-card-heading');
   const title = element('h3');
+  const orderActions = element('div', 'broker-order-actions');
+  const up = button('↑', () => move(-1));
+  const down = button('↓', () => move(1));
+  orderActions.hidden = true;
+  orderActions.append(up, down);
+  heading.append(title, orderActions);
   const provider = element('p', 'broker-note');
   const metrics = element('ul', 'broker-metrics');
   const warnings = element('p', 'broker-warning');
@@ -592,13 +622,16 @@ function usageCard() {
   const today = disclosure('Today by model');
   const rows = element('ul', 'broker-usage-rows');
   today.node.append(rows);
-  node.append(title, provider, metrics, warnings, agents, today.node);
+  node.append(heading, provider, metrics, warnings, agents, today.node);
 
   function update(connection: Connection, data: ConnectionUsage | undefined, agentNames: Map<string, string>) {
     const label = (id: string) => agentNames.get(id) ?? 'Unavailable agent';
     const cost = hasCostLimits(connection);
-    const totals = (meter: Meter) => `Today ${usd.format(meter.daily)} · This month ${usd.format(meter.monthly)}`;
+    const spendUsd = (amount: number) => amount > 0 && amount < 0.01 ? '<$0.01' : usd.format(amount);
+    const totals = (meter: Meter) => `Today ${spendUsd(meter.daily)} · This month ${spendUsd(meter.monthly)}`;
     title.textContent = connection.name;
+    up.ariaLabel = `Move ${connection.name} up`;
+    down.ariaLabel = `Move ${connection.name} down`;
     provider.textContent = names[connection.provider];
     const items: HTMLElement[] = [];
     const notes: string[] = [];
@@ -611,7 +644,7 @@ function usageCard() {
           const remaining = Math.min(100, Math.max(0, 100 - window.usedPercent));
           const detail = window.exhausted ? 'Rate limited' : window.resetsAt === undefined ? undefined :
             window.resetsAt <= Date.now() ? 'Reset time passed' : `Resets ${resetDate.format(window.resetsAt)}`;
-          items.push(usageMetric(feature + windows[window.window], `${remaining > 0 && remaining < 0.1 ? '<0.1' : number.format(remaining)}% remaining`, detail));
+          items.push(usageMetric(feature + windowName(window), `${remaining > 0 && remaining < 0.1 ? '<0.1' : number.format(remaining)}% remaining`, detail));
         }
         if (value.provider === 'openai-codex' && value.resetCredits !== undefined) items.push(usageMetric('Reset credits', number.format(value.resetCredits)));
         if (value.provider === 'openai-codex' && value.spendBlocked) notes.push('Workspace spend limit reached');
@@ -625,7 +658,7 @@ function usageCard() {
       if (data?.exaBalance == null) notes.push('Exa credit balance unavailable');
       else items.push(usageMetric('Team credit balance (USD)', usd.format(data.exaBalance)));
     }
-    if (cost && data) items.push(usageMetric('Estimated spend today', usd.format(data.meter.daily)), usageMetric('Estimated spend this month', usd.format(data.meter.monthly)));
+    if (cost && data) items.push(usageMetric('Estimated spend today', spendUsd(data.meter.daily)), usageMetric('Estimated spend this month', spendUsd(data.meter.monthly)));
     if (data && connection.limits.window) {
       items.push(usageMetric('Points used today', number.format(data.meter.daily)), usageMetric('Points used this month', number.format(data.meter.monthly)));
     }
@@ -642,14 +675,21 @@ function usageCard() {
     }));
     rows.replaceChildren(...(data?.today ?? []).map(metric => {
       const row = element('li');
-      const spend = cost || metric.cost > 0 ? ` · ${usd.format(metric.cost)}` : '';
+      const spend = cost || metric.cost > 0 ? ` · ${spendUsd(metric.cost)}` : '';
       row.append(element('span', 'broker-agent', label(metric.agent)), element('span', '', metric.model),
         element('span', 'broker-note', `${number.format(metric.calls)} calls · ${number.format(metric.tokens)} tokens${spend}`));
       return row;
     }));
     today.node.hidden = !rows.childElementCount;
   }
-  return { node, update };
+  return {
+    node, update,
+    order(editing: boolean, canMoveUp: boolean, canMoveDown: boolean) {
+      orderActions.hidden = !editing;
+      up.ariaDisabled = String(!canMoveUp);
+      down.ariaDisabled = String(!canMoveDown);
+    },
+  };
 }
 
 function mountUsage(section: HTMLElement): Mount {
@@ -657,51 +697,109 @@ function mountUsage(section: HTMLElement): Mount {
   const { signal } = controller;
   const header = element('header', 'broker-usage-heading');
   const refresh = button('Refresh', () => void setupProviderUsage());
-  header.append(element('h3', '', 'Your provider connections'), refresh);
+  const edit = button('Edit', () => {
+    if (editing && changed) {
+      saving = saveOrder().finally(() => {
+        saving = undefined;
+        if (!signal.aborted) renderOrder();
+      });
+    } else editing = !editing;
+    renderOrder();
+  });
+  edit.classList.add('broker-order-edit');
+  edit.hidden = true;
+  const actions = element('div', 'broker-order-actions');
+  actions.append(edit, refresh);
+  header.append(element('h3', '', 'Your provider connections'), actions);
   const results = element('div', 'settings-list');
   const notice = status();
+  const scroller = section.closest<HTMLElement>('.settings-content');
   section.append(header, notice, results);
   const cards = new Map<string, ReturnType<typeof usageCard>>();
+  let order: string[] = [];
+  let editing = false;
+  let changed = false;
   let loading: Promise<void> | undefined;
+  let saving: Promise<void> | undefined;
+
+  function renderOrder() {
+    const active = document.activeElement;
+    edit.hidden = !editing && order.length < 2;
+    if (edit.hidden && active === edit) refresh.focus({ preventScroll: true });
+    const label = editing ? 'Done' : 'Edit';
+    if (edit.textContent !== label) edit.textContent = label;
+    edit.ariaDisabled = String(Boolean(saving));
+    for (const [index, id] of order.entries()) {
+      const card = cards.get(id)!;
+      const next = results.children[index];
+      if (card.node !== next) results.insertBefore(card.node, next ?? null);
+      card.order(editing, !saving && index > 0, !saving && index + 1 < order.length);
+    }
+    if (active instanceof HTMLElement && results.contains(active) && active !== document.activeElement) active.focus({ preventScroll: true });
+  }
+
+  function move(id: string, direction: number) {
+    const index = order.indexOf(id);
+    const next = index + direction;
+    const scrollTop = scroller?.scrollTop;
+    [order[index], order[next]] = [order[next], order[index]];
+    changed = true;
+    renderOrder();
+    if (scroller && scrollTop !== undefined) scroller.scrollTop = scrollTop;
+  }
+
+  async function saveOrder() {
+    await loading;
+    try {
+      await request({ action: 'order-usage', ids: order }, signal);
+      if (signal.aborted) return;
+      editing = changed = false;
+      report(notice, '');
+    } catch (error) {
+      if (!signal.aborted) report(notice, wrapError(error, 'Could not save usage card order'), true);
+    }
+  }
 
   async function load() {
-    refresh.disabled = true;
+    refresh.ariaDisabled = 'true';
     results.setAttribute('aria-busy', 'true');
     try {
       const result = await request({ action: 'usage' }, signal);
       const connections = result.connections!;
       if (signal.aborted) return;
-      const scroller = section.closest<HTMLElement>('.settings-content');
       const scrollTop = scroller?.scrollTop ?? 0;
       const agents = new Map(result.agents.map(agent => [agent.id, agent.name]));
       const data = new Map(result.usage!.map(row => [row.id, row]));
-      const current = new Set(connections.map(connection => connection.id));
+      const ids = connections.map(connection => connection.id);
+      const current = new Set(ids);
+      order = editing ? [...order.filter(id => current.has(id)), ...ids.filter(id => !cards.has(id))] : ids;
       for (const [id, card] of cards) if (!current.has(id)) {
+        if (card.node.contains(document.activeElement)) refresh.focus({ preventScroll: true });
         card.node.remove();
         cards.delete(id);
       }
       for (const connection of connections) {
         let card = cards.get(connection.id);
         if (!card) {
-          card = usageCard();
+          card = usageCard(direction => move(connection.id, direction));
           cards.set(connection.id, card);
-          results.append(card.node);
         }
         card.update(connection, data.get(connection.id), agents);
       }
+      renderOrder();
       report(notice, cards.size ? '' : 'No connections');
       if (scroller && !section.closest('[hidden]')) scroller.scrollTop = scrollTop;
     } catch (error) {
       if (signal.aborted) return;
       report(notice, wrapError(error, cards.size ? 'Could not refresh usage. Showing previous results' : 'Could not load usage'), true);
     } finally {
-      refresh.disabled = false;
+      refresh.removeAttribute('aria-disabled');
       results.removeAttribute('aria-busy');
     }
   }
 
   return {
-    refresh() { return loading ??= load().finally(() => { loading = undefined; }); },
+    refresh() { return saving ?? (loading ??= load().finally(() => { loading = undefined; })); },
     clear() {
       controller.abort();
       section.replaceChildren();

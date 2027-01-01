@@ -89,7 +89,7 @@
               </div>
             </div>
           </div>
-          <a id="open-settings" href="/settings/devices" aria-label="Settings" title="Settings" hidden>
+          <a id="open-settings" href="/settings/users" aria-label="Settings" title="Settings" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M10 3h4l.6 2.4 1.7 1 2.4-.7 2 3.5-1.8 1.7V13l1.8 1.7-2 3.5-2.4-.7-1.7 1L14 21h-4l-.6-2.5-1.7-1-2.4.7-2-3.5L5.1 13v-2.1L3.3 9.2l2-3.5 2.4.7 1.7-1L10 3Z"/><circle cx="12" cy="12" r="3"/></svg>
             <span class="rail-label">Settings</span>
           </a>
@@ -274,7 +274,7 @@
           <h1 id="settings-title">Settings</h1>
         </header>
         <nav id="settings-nav" aria-label="Settings">
-          <a href="/settings/devices">Devices</a>
+          <a href="/settings/users">Users</a>
           <a href="/settings/global">Global instructions</a>
           <a href="/settings/agents">Agents</a>
           <a href="/settings/instructions" hidden>Agent instructions</a>
@@ -381,11 +381,69 @@
             </section>
           </div>
         </section>
-        <section data-section="devices" aria-labelledby="devices-title" hidden>
-          <h2 id="devices-title">Devices</h2>
-          <p class="error" id="devices-error" role="alert"></p>
-          <ul id="device-list"></ul>
-          <section id="people"></section>
+        <section data-section="users" aria-labelledby="users-title" hidden>
+          <header class="users-heading">
+            <h2 id="users-title">Users</h2>
+            <p class="error" id="users-error" role="alert"></p>
+            <button class="secondary" id="refresh-users" type="button">Refresh</button>
+          </header>
+          <div id="people-tools">
+            <div id="link-device"></div>
+            <details id="invite-device" class="users-details" hidden>
+              <summary>Invite a device</summary>
+              <form id="invite-form" method="post">
+                <div id="invite-options" hidden>
+                  <label>Invite type<select id="invite-type">
+                    <option value="private">Private</option>
+                    <option value="public">Public</option>
+                  </select></label>
+                  <label id="invite-email-field">Cloudflare email<input id="invite-email" type="email" autocomplete="off" disabled></label>
+                </div>
+                <label class="choice"><input id="invite-admin" type="checkbox">Admin access</label>
+                <fieldset id="invite-agents">
+                  <legend>Agents</legend>
+                  <div id="invite-agent-list"></div>
+                  <p id="no-invite-agents" hidden>No agents available</p>
+                </fieldset>
+                <button id="invite-submit" type="submit" disabled>Create invite</button>
+                <p class="error" id="invite-error" role="alert"></p>
+              </form>
+              <section id="invite-result" hidden>
+                <label for="invite-url">Pairing URL</label>
+                <div class="invite-link">
+                  <input id="invite-url" readonly>
+                  <button class="secondary" id="copy-invite" type="button" aria-label="Copy pairing URL">Copy</button>
+                </div>
+                <div id="invite-code-field" hidden>
+                  <label for="invite-code">Pairing code</label>
+                  <div class="invite-link">
+                    <input id="invite-code" readonly>
+                    <button class="secondary" id="copy-invite-code" type="button" aria-label="Copy pairing code">Copy</button>
+                  </div>
+                </div>
+                <p id="invite-expires"></p>
+                <canvas id="invite-qr" role="img" aria-label="Pairing QR code" hidden></canvas>
+              </section>
+            </details>
+          </div>
+          <div id="people" class="settings-list"></div>
+          <template id="user-card">
+            <section class="settings-card user-card">
+              <header class="user-heading">
+                <h3></h3>
+                <button class="secondary edit-user-name" type="button" hidden>Edit name</button>
+              </header>
+              <form class="user-rename" method="post" hidden>
+                <label>Display name<input name="name" required maxlength="80" autocomplete="off"></label>
+                <div class="save-actions">
+                  <button type="submit">Save name</button>
+                  <button class="secondary" type="button">Cancel</button>
+                </div>
+                <p class="save-status" role="status"></p>
+              </form>
+              <ul class="device-list" aria-label="Paired devices"></ul>
+            </section>
+          </template>
           <template id="device-row">
             <li>
               <div class="device-summary"><strong class="device-name"></strong><p class="device-email" hidden></p><p class="device-access"></p><p class="device-active"></p></div>
@@ -394,6 +452,7 @@
                   <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 5 3 3M4 16l1-4L13.5 3.5a2.1 2.1 0 0 1 3 3L8 15l-4 1Z"/></svg>
                 </button>
                 <button class="secondary edit-access" type="button" hidden>Edit access</button>
+                <button class="secondary unlink-device" type="button" hidden>Unlink</button>
                 <button class="secondary revoke" type="button" hidden>Revoke</button>
               </div>
               <form class="device-rename" method="post" hidden>
@@ -416,40 +475,6 @@
               </form>
             </li>
           </template>
-          <form id="invite-form" method="post" hidden>
-            <h3>Invite a device</h3>
-            <div id="invite-options" hidden>
-              <label>Invite type<select id="invite-type">
-                <option value="private">Private</option>
-                <option value="public">Public</option>
-              </select></label>
-              <label id="invite-email-field">Cloudflare email<input id="invite-email" type="email" autocomplete="off" disabled></label>
-            </div>
-            <label class="choice"><input id="invite-admin" type="checkbox">Admin access</label>
-            <fieldset id="invite-agents">
-              <legend>Agents</legend>
-              <div id="invite-agent-list"></div>
-              <p id="no-invite-agents" hidden>No agents available</p>
-            </fieldset>
-            <button id="invite-submit" type="submit" disabled>Create invite</button>
-            <p class="error" id="invite-error" role="alert"></p>
-          </form>
-          <section id="invite-result" hidden>
-            <label for="invite-url">Pairing URL</label>
-            <div class="invite-link">
-              <input id="invite-url" readonly>
-              <button class="secondary" id="copy-invite" type="button" aria-label="Copy pairing URL">Copy</button>
-            </div>
-            <div id="invite-code-field" hidden>
-              <label for="invite-code">Pairing code (if the link does not fill it in)</label>
-              <div class="invite-link">
-                <input id="invite-code" readonly>
-                <button class="secondary" id="copy-invite-code" type="button" aria-label="Copy pairing code">Copy</button>
-              </div>
-            </div>
-            <p id="invite-expires"></p>
-            <canvas id="invite-qr" role="img" aria-label="Pairing QR code" hidden></canvas>
-          </section>
         </section>
         <section data-section="instructions" aria-labelledby="instructions-title" hidden>
           <h2 id="instructions-title" tabindex="-1">Agent instructions</h2>

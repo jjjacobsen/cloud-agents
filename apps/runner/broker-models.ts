@@ -68,7 +68,7 @@ function streamChat(id: string, rawProvider: string, model: Model<Api>, { messag
     },
   };
   const calls = new Map<number, ToolCallArgumentsStream>();
-  const { reasoning, temperature, maxTokens, toolChoice, cacheRetention, signal } = options ?? {};
+  const { reasoning, temperature, maxTokens, toolChoice, cacheRetention, sessionId, signal } = options ?? {};
   const wireOptions = { temperature, maxTokens, cacheRetention,
     reasoning: typeof reasoning === 'string' ? reasoning : undefined,
     toolChoice: toolChoice === 'auto' || toolChoice === 'none' ? toolChoice : undefined,
@@ -95,7 +95,8 @@ function streamChat(id: string, rawProvider: string, model: Model<Api>, { messag
   let terminal: TerminalEvent | undefined;
   void (async () => {
     try {
-      await brokerCall({ op: 'chat', id, model: model.id, input: { context, options: wireOptions } }, value => {
+      await brokerCall({ op: 'chat', id, model: model.id, sessionId: rawProvider === 'opencode-go' ? sessionId : undefined,
+        input: { context, options: wireOptions } }, value => {
         const event = value as WireEvent;
         if (event.type === 'done') {
           terminal = { ...event, message: { ...event.message, provider: model.provider } };

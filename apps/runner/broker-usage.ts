@@ -1,31 +1,27 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Credential } from '@earendil-works/pi-ai';
 import type { BrokerMetric, Connection, ConnectionUsage, Limits, Meter } from '../../packages/protocol/broker.ts';
-import type { ProviderUsage, UsageProvider, UsageWindow } from '../../packages/protocol/usage.ts';
+import { subscriptionWindows, type ProviderUsage, type Subscription, type UsageProvider, type UsageWindow } from '../../packages/protocol/usage.ts';
 import { credentialUsage, exaBillingBalance } from './broker-provider-usage.ts';
 
 export class LimitError extends Error {}
 
-type Subscription = 'openai-codex' | 'opencode-go';
-type Totals = { daily: number; monthly: number; missingDay: number; missingMonth: number };
+type Totals = { daily: number; monthly: number; missingDay: number };
 type CallTotals = { tokens: number; cost: number };
 type WindowRow = { day: string; daily: number; monthly: number; sampled_at: number | null; used_percent: number | null; resets_at: number | null };
 type Snapshot = { sampledAt: number } & ({ provider: UsageProvider; usage: ProviderUsage } | { provider: 'exa'; balance: number | null });
 
-const zero = { daily: 0, monthly: 0, missingDay: 0, missingMonth: 0 };
+const zero = { daily: 0, monthly: 0, missingDay: 0 };
 const cacheMs = 60_000;
 const utcDay = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
 const month = (day: string) => day.slice(0, 7);
-const limited = (limits: Limits) => limits.daily !== undefined || limits.monthly !== undefined;
+const limited = (limits: Limits) => limits.daily !== undefined;
 const subscription = (provider: Connection['provider']): provider is Subscription => provider === 'openai-codex' || provider === 'opencode-go';
 const usageProvider = (provider: Connection['provider']): provider is UsageProvider => provider !== 'exa' && provider !== 'typesafe';
-const usableWindow = (provider: Subscription, window: Limits['window']) => provider === 'openai-codex'
-  ? window === 'primary' || window === 'secondary'
-  : window === 'rolling' || window === 'weekly' || window === 'monthly';
+const usableWindow = (provider: Subscription, window: Limits['window']) => subscriptionWindows[provider].some(choice => choice === window);
 const selectableWindows = (usage: ProviderUsage) => 'windows' in usage ? usage.windows.filter(window => !window.feature) : [];
 const amount = (value: number) => Number.isFinite(value) && value >= 0;
 const noExaBilling = 'A valid Exa billing read is required for USD limits. Ask the connection owner to check the billing key';
-const noTypeSafeCost = 'TypeSafe cost estimates are unavailable. Clear the USD limits in settings';
 const noDollarWindow = 'Clear the usage window in settings. This connection uses USD limits';
 const selectWindow = 'Select a provider usage window for the connection limit in settings';
 const currentWindow = (window: UsageWindow, now: number) => window.resetsAt === undefined ? window.usedPercent === 0 : now < window.resetsAt;
@@ -41,11 +37,8 @@ function capped(totals: Totals, limits: Limits, scope: 'connection' | 'agent'): 
   if (limits.daily !== undefined && totals.daily >= limits.daily) {
     return `Daily ${scope} limit reached. Wait until 00:00 UTC or ask the connection owner to increase the limit`;
   }
-  if (limits.monthly !== undefined && totals.monthly >= limits.monthly) {
-    return `Monthly ${scope} limit reached. Wait until the next UTC month or ask the connection owner to increase the limit`;
-  }
-  if ((limits.daily !== undefined && totals.missingDay) || (limits.monthly !== undefined && totals.missingMonth)) {
-    return 'Usage cost is missing for this limit period. Ask the connection owner to check the provider or wait for the period to reset';
+  if (limits.daily !== undefined && totals.missingDay) {
+    return 'Usage cost is missing today. Ask the connection owner to check the provider or wait until 00:00 UTC';
   }
 }
 
@@ -76,8 +69,8 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
     SELECT agent, model, calls, tokens, cost FROM broker_usage_daily
     WHERE connection = ? AND day = ? AND calls > 0 ORDER BY agent, model
   `);
-  const monthRows = db.prepare(`
-    SELECT agent, SUM(cost) AS monthly, SUM(cost_missing) AS missingMonth,
+  const costRows = db.prepare(`
+    SELECT agent, SUM(cost) AS monthly,
       COALESCE(SUM(cost) FILTER (WHERE day = ?), 0) AS daily,
       COALESCE(SUM(cost_missing) FILTER (WHERE day = ?), 0) AS missingDay
     FROM broker_usage_daily WHERE connection = ? AND day BETWEEN ? AND ? GROUP BY agent
@@ -164,8 +157,8 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
     }
   }
 
-  function dollarTotals(id: string, day: string) {
-    const rows = monthRows.all(day, day, id, `${month(day)}-01`, day) as (Totals & { agent: string })[];
+  function dollarTotals(id: string, day: string, start = day) {
+    const rows = costRows.all(day, day, id, start, day) as (Totals & { agent: string })[];
     const total = { ...zero };
     const byAgent = new Map<string, Totals>();
     for (const row of rows) {
@@ -173,7 +166,6 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
       total.daily += row.daily;
       total.monthly += row.monthly;
       total.missingDay += row.missingDay;
-      total.missingMonth += row.missingMonth;
     }
     return { total, byAgent };
   }
@@ -213,9 +205,9 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
   }
 
   function grantBlock(connection: Connection, limits: Limits) {
-    if (subscription(connection.provider)) {
-      if (limits.window !== undefined || limited(limits)) return 'Subscription usage is account-wide. Use connection limits, not agent limits';
-    } else if (limits.window !== undefined) return noDollarWindow;
+    if (!limited(limits)) return;
+    if (subscription(connection.provider)) return 'Subscription usage is account-wide. Use connection limits, not agent limits';
+    if (limits.window !== undefined) return noDollarWindow;
   }
 
   return {
@@ -245,7 +237,6 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
           return;
         }
         if (limits.window !== undefined) throw new LimitError(noDollarWindow);
-        if (provider === 'typesafe') throw new LimitError(noTypeSafeCost);
         if (provider === 'exa') {
           const value = connection.billing && await snapshot(id, provider);
           if (!value || !('balance' in value) || value.balance === null) throw new LimitError(noExaBilling);
@@ -281,9 +272,9 @@ export function makeMeter(db: DatabaseSync, secrets: (id: string) => Promise<{ c
         if (subscription(provider) && value) {
           return { ...view, meter: subscriptionMeter(connection, provider, value), agents: {} };
         }
-        const { total, byAgent } = showCost ? dollarTotals(id, day) : { total: zero, byAgent: new Map<string, Totals>() };
+        const { total, byAgent } = showCost ? dollarTotals(id, day, `${month(day)}-01`) : { total: zero, byAgent: new Map<string, Totals>() };
         const block = (totals: Totals, limits: Limits, scope: 'connection' | 'agent') => !limited(limits) ? undefined
-          : limits.window !== undefined ? noDollarWindow : !showCost ? noExaBilling : provider === 'typesafe' ? noTypeSafeCost : capped(totals, limits, scope);
+          : limits.window !== undefined ? noDollarWindow : !showCost ? noExaBilling : capped(totals, limits, scope);
         return {
           ...view, meter: meter(total, block(total, limits, 'connection')),
           agents: Object.fromEntries(grants.map(grant => {

@@ -7,6 +7,7 @@ import type { Credential } from '@earendil-works/pi-ai';
 import { revision } from '../../packages/protocol/revision.ts';
 import type { ProviderEvent } from '../../packages/protocol/index.ts';
 import { brokerProviders, type BrokerAction, type BrokerCall, type BrokerIdentity, type BrokerResult, type Connection, type Limits } from '../../packages/protocol/broker.ts';
+import { subscriptionWindows } from '../../packages/protocol/usage.ts';
 import { connections, credentialStore, db, persist, state, type Stored } from './broker-store.ts';
 import { makeBrokerPi } from './broker-pi.ts';
 import { listenStreams } from './broker-stream.ts';
@@ -16,6 +17,20 @@ import { brokerExa } from './broker-exa.ts';
 class SettingsError extends Error {}
 const socket = join(state, 'broker.sock');
 const engines = new Map<string, ReturnType<typeof makeBrokerPi>>();
+db.exec('CREATE TABLE IF NOT EXISTS broker_usage_order (person TEXT PRIMARY KEY, ids TEXT NOT NULL) STRICT');
+const getUsageOrder = db.prepare('SELECT ids FROM broker_usage_order WHERE person = ?');
+const setUsageOrder = db.prepare(`INSERT INTO broker_usage_order (person, ids) VALUES (?, ?)
+  ON CONFLICT (person) DO UPDATE SET ids = excluded.ids`);
+
+function dailyLimits({ daily, window }: Limits): Limits {
+  return daily === undefined ? {} : { daily, window };
+}
+// Drop retired monthly caps from loaded settings without changing daily caps or usage history.
+for (const { connection } of connections.values()) {
+  connection.limits = dailyLimits(connection.limits);
+  for (const grant of connection.grants) grant.limits = dailyLimits(grant.limits);
+}
+
 let auth: DatabaseSync | undefined;
 let settings: DatabaseSync | undefined;
 function managed(agent: string) {
@@ -111,17 +126,16 @@ function apiKey(value?: string) {
   return value;
 }
 function limits(connection: Connection, input: Limits, agent = false): Limits {
-  const { daily, monthly, window } = input;
-  if (daily === undefined && monthly === undefined) return {};
-  if ([daily, monthly].some(n => n !== undefined && (!Number.isFinite(n) || n < 0))) throw new SettingsError('Invalid limit');
+  const { daily, window } = input;
+  if (daily === undefined) return {};
+  if (!Number.isFinite(daily) || daily < 0) throw new SettingsError('Invalid limit');
   const { provider } = connection;
   if (provider === 'openai-codex' || provider === 'opencode-go') {
-    const choices = provider === 'openai-codex' ? ['primary', 'secondary'] : ['rolling', 'weekly', 'monthly'];
-    if (agent || !window || !choices.includes(window)) throw new SettingsError('Select a connection usage window');
-    return { daily, monthly, window };
+    if (agent || !subscriptionWindows[provider].some(choice => choice === window)) throw new SettingsError('Select a connection usage window');
+    return { daily, window };
   }
-  if (provider === 'typesafe' || (provider === 'exa' && !connection.billing)) throw new SettingsError('Usage limits unavailable');
-  return { daily, monthly };
+  if (provider === 'exa' && !connection.billing) throw new SettingsError('Usage limits unavailable');
+  return { daily };
 }
 
 type Login = { identity: BrokerIdentity; controller: AbortController; events: ProviderEvent[];
@@ -200,7 +214,7 @@ function refresh(item: Stored) {
 async function control(identity: BrokerIdentity, action: BrokerAction): Promise<BrokerResult> {
   const { person, device } = identity;
   if (!paired(identity)) throw new SettingsError('Device access revoked');
-  if ('id' in action && action.id !== undefined) {
+  if (action.action !== 'usage' && 'id' in action && action.id !== undefined) {
     const item = owned(person, action.id);
     if (item.connection.grants.some(({ agent }) => authorized(item, agent) && !identity.agents.includes(agent))) {
       throw new SettingsError('Use a linked device with access to all granted agents');
@@ -208,8 +222,23 @@ async function control(identity: BrokerIdentity, action: BrokerAction): Promise<
   }
   switch (action.action) {
     case 'list': case 'usage': {
-      const mine = [...connections.values()].filter(item => item.owner === person).map(item => item.connection);
-      return { connections: mine, usage: action.action === 'usage' ? await Promise.all(mine.map(connection => meter.usage(connection))) : undefined };
+      const mine = action.action === 'usage' && action.id !== undefined ? [owned(person, action.id).connection]
+        : [...connections.values()].filter(item => item.owner === person).map(item => item.connection);
+      if (action.action === 'list') return { connections: mine };
+      if (action.id === undefined) {
+        const saved = getUsageOrder.get(person);
+        const ids: string[] = saved ? JSON.parse(saved.ids as string) : [];
+        const positions = new Map(ids.map((id, index) => [id, index]));
+        mine.sort((a, b) => (positions.get(a.id) ?? ids.length) - (positions.get(b.id) ?? ids.length));
+      }
+      return { connections: mine, usage: await Promise.all(mine.map(connection => meter.usage(connection))) };
+    }
+    case 'order-usage': {
+      const { ids } = action;
+      if (!Array.isArray(ids) || new Set(ids).size !== ids.length) throw new SettingsError('Invalid usage card order');
+      for (const id of ids) owned(person, id);
+      setUsageOrder.run(person, JSON.stringify(ids));
+      return {};
     }
     case 'login': return login(identity, action);
     case 'reply': case 'cancel': case 'poll': {

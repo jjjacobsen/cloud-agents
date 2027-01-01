@@ -1,9 +1,15 @@
 export type CreditProvider = 'openrouter' | 'vercel-ai-gateway';
 export type UsageProvider = 'openai-codex' | 'opencode-go' | CreditProvider;
 
+export const subscriptionWindows = {
+  'openai-codex': ['primary', 'secondary'],
+  'opencode-go': ['rolling', 'weekly', 'monthly'],
+} as const;
+export type Subscription = keyof typeof subscriptionWindows;
+
 // All timestamps are Unix milliseconds.
 export type UsageWindow = {
-  window: 'primary' | 'secondary' | 'rolling' | 'weekly' | 'monthly';
+  window: typeof subscriptionWindows[Subscription][number];
   feature?: 'spark' | 'additional';
   durationSeconds?: number;
   usedPercent: number;
