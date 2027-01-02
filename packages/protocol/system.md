@@ -18,4 +18,4 @@ For Cloud Agents questions and specialized workflows, use `read` on the relevant
 - `workspace.md`: repository setup, skills, MCP, environment
 - `tools.md`: browser, terminal, common CLIs, images, search
 - `android.md`: attached device, APK testing, captures
-- `apps.md`: dashboards in **+ → Apps**
+- `apps.md`: dashboards, linked pages and video in **+ → Apps**

@@ -173,7 +173,7 @@ Ask the agent to build a dashboard for **+ → Apps**. Each app opens in a new t
 
 Run the server on VM loopback. As `agent`, register one or more names in `/home/agent/.cloud-agents-apps.json`, for example `{"metrics":8787,"reports":9000}`. Use a lowercase letter followed by up to 47 lowercase letters, digits or hyphens. Ports must be 1024–65535
 
-Serve self-contained HTML at `/` with inline CSS and JavaScript. In the page, use `await window.agentData('/api/metrics')` to read JSON. The sandbox supports GET under `/api/`, not arbitrary sites, external assets, cookies, redirects, writes or WebSockets. Serve UTF-8 HTML or JSON without compression, up to 2 MiB per response. Keep GET handlers read-only. Do not enter credentials into an agent app
+Serve HTML at `/`. Use ordinary links for detail pages, local stylesheets, inline scripts and native MP4 controls. For seeking, serve `video/mp4` with byte range support. Use `await window.agentData('/api/metrics')` to read JSON. Keep all GET handlers read-only. Do not enter credentials into an agent app. See [Agent apps](docs/agent/apps.md) for examples and sandbox limits
 
 ## Interactive feedback
 

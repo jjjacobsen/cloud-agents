@@ -457,7 +457,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     const device = identify(req);
     if (!device) return fail(res, 401, 'Pair this device first');
     if (!allowed(device, app[1])) return fail(res, 403, 'Agent access required');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; media-src 'self'; connect-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(appShell);
   }
   if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);

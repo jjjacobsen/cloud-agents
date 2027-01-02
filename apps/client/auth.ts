@@ -18,6 +18,7 @@ import { backupScheduleStatus, canScheduleBackup, installationScheduleId, saveBa
 import { installationBackupStatus, queueInstallationBackup } from './installation-backups.ts';
 import { automationList, hasAutomation, manageAutomation } from './automations.ts';
 import { allowInvite } from './access-group.ts';
+import { streamAppVideo } from './app-video.ts';
 import { accessIdentity, cloudflare } from './cloudflare.ts';
 import { systemStatus } from './system.ts';
 import { backupStatus, createAgent, installationBackupActive, installationBackupBlock, managing, memberGrantAvailable, provisioning, restoreBackup, vmBackupBlock } from './provisioning.ts';
@@ -464,10 +465,20 @@ export async function api(
     if (!device) return fail(res, 401, 'Pair this device first');
     const [, agent, name] = app;
     if (!allowed(device, agent)) return fail(res, 403, 'Agent access required');
-    const query = new URLSearchParams(req.url!.split('?')[1]);
-    const result = await requestRunner(agent, { type: 'webApp', request: { name, path: query.get('path') ?? undefined } });
-    const current = identify(req);
-    if (!current || !allowed(current, agent)) return fail(res, 403, 'Agent access required');
+    const query = new URLSearchParams(req.url!.slice(app[0].length + 1));
+    const target = query.get('path') ?? undefined;
+    const kind = query.get('kind');
+    if (kind !== null && kind !== 'html' && kind !== 'css' && kind !== 'mp4') return fail(res, 400, 'Invalid web app kind');
+    if (kind !== null && (!name || !target?.startsWith('/') || target.startsWith('//'))) return fail(res, 400, 'Invalid web app path');
+    const authorized = () => {
+      const identity = accessIdentity(req);
+      const current = lookupDevice(device.id);
+      return current !== undefined && current.email === identity?.email && (!identity || identity.expires > Date.now()) && allowed(current, agent);
+    };
+    const request = (options: WebAppRequest) => requestRunner(agent, { type: 'webApp', request: { name, path: target, ...options } });
+    if (kind === 'mp4') return streamAppVideo(device.id, res, req.headers.range, authorized, (start, end) => request({ kind, start, end }));
+    const result = await request(kind === null ? {} : { kind });
+    if (!authorized()) return fail(res, 403, 'Agent access required');
     return json(res, 200, result);
   }
   const modelAgent = path?.match(/^\/api\/models\/([a-z0-9-]{1,32})$/)?.[1];

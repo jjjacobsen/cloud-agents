@@ -88,6 +88,8 @@ For GitHub CLI, the admin browser returns a one-time app registration code throu
 
 The web server can see content and, if compromised, could impersonate a device under this design. Use a separate installation for sensitive agents until the runner can independently verify device authorization. Do not give the public web process host administration keys. Keep VM management on a separate operator path
 
+Agent apps run in an opaque sandbox. The authenticated shell loads HTML, CSS and JSON as data, not executable content on the Cloud Agents origin. It resolves app links within the selected registration. Only the shell plays MP4 video because the sandbox cannot use the site's pairing cookie. The web host checks device and agent access around each 512 KiB read and stops on disconnect. The runner sends only GET requests to registered VM loopback ports, without browser credentials or redirects
+
 ### Optional public access
 
 [Cloudflare Access](cloudflare.md) adds a separate loopback browser listener on port 4313. It checks the configured hostname and verifies the signed application token before serving HTTP or upgrading WebSockets. Public invitations and device credentials require the same verified email. Private credentials have no email and cannot cross to the public listener. An administrator can explicitly invite a browser under the same user. The invitation binds the issuing device, user, and target sign-in scope. Each browser keeps a separate credential. Both paths support administrators and members. Public sockets disconnect at token expiry

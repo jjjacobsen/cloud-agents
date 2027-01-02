@@ -116,8 +116,10 @@ export type TerminalEvent =
   | { type: 'exit'; error?: string };
 export type FeedbackRequest = { type: 'feedback'; kind: 'browser' | 'device' | 'terminal'; text: string; history: string[]; previousNote?: string };
 export type FeedbackResult = { command?: string; incomplete?: boolean; unclear?: boolean; note?: string; moreNotes?: string[]; continueNote?: boolean; message?: string; error?: string };
-export type WebAppRequest = { name?: string; path?: string };
-export type WebAppResult = { apps: string[] } | { body: string; kind: 'html' | 'json' } | { error: string };
+// MP4 requests use inclusive byte offsets. Omit end for a chunk of up to 512 KiB.
+export type WebAppRequest = { name?: string; path?: string; kind?: 'html' | 'json' | 'css' | 'mp4'; start?: number; end?: number };
+// An MP4 result contains a base64 chunk and the total file size in bytes.
+export type WebAppResult = { apps: string[] } | { body: string; kind: 'html' | 'json' | 'css' } | { kind: 'mp4'; body: string; start: number; total: number } | { error: string };
 
 export type RunnerMessage = (ClientMessage & { handoff?: Handoff; thread?: string; fresh?: ThreadSpec; adminGrant?: string; notification?: AutomationNotification })
   | { type: 'watchThreads'; ids: string[] }
