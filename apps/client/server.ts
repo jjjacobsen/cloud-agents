@@ -532,7 +532,7 @@ function expireAccess(peer: WebSocket, expires: number) {
   check();
 }
 
-function watchPrivateLink(peer: WebSocket) {
+function watchLink(peer: WebSocket) {
   let missedPongs = 0;
   peer.on('pong', () => { missedPongs = 0; });
   const timer = setInterval(() => {
@@ -590,7 +590,7 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
     upgrades.handleUpgrade(req, socket, head, peer => {
       peer.on('error', () => peer.terminate());
       if (host || runner) {
-        watchPrivateLink(peer);
+        watchLink(peer);
         if (host) return registerHost(peer, id, removeMachine, syncSettings, vm => (agents.get(vm)?.latest ?? offline) !== offline);
         return machineRecord(id)?.retired ? peer.close(4003) : register(peer, id);
       }
@@ -613,6 +613,7 @@ for (const port of cloudflare ? [4310, 4312, publicPort] : [4310, 4312]) {
         return;
       }
       if (route === 'terminal') return openTerminal(peer, id, device);
+      watchLink(peer);
       clients.set(peer, { device, agent: id, thread });
       peer.on('close', () => {
         clients.delete(peer);

@@ -7,9 +7,9 @@ type Item = AgentLayout[number];
 type Group = AgentGroup;
 type LocalGroup = Group & { collapsed: boolean };
 type SavedLayout = (LocalGroup | string)[] | { groups: LocalGroup[]; ungrouped: string[] };
-type ListState = 'connecting' | 'reconnecting';
+export type ListState = 'connecting' | 'reconnecting' | 'disconnected';
 
-const statusLabels = { idle: 'Idle', running: 'Running', finished: 'Finished', error: 'Error', offline: 'Offline', connecting: 'Connecting', reconnecting: 'Reconnecting' };
+const statusLabels = { idle: 'Idle', running: 'Running', finished: 'Finished', error: 'Error', offline: 'Offline', connecting: 'Connecting', disconnected: 'Disconnected' };
 
 function button(text: string, label?: string) {
   const element = document.createElement('button');
@@ -201,10 +201,11 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
   }
 
   function updateLabels(selected: string | undefined, state?: ListState) {
+    const displayStatus = (agent: Agent) => state === 'disconnected' && agent.status !== 'offline' ? state : agent.status;
     for (const [id, link] of links) {
       const job = pending.get(id);
       const agent = agents.get(id);
-      const current = job ? 'connecting' : state ?? agent!.status;
+      const current = job ? 'connecting' : displayStatus(agent!);
       const label = job?.status === 'creating' ? 'Creating' : statusLabels[current];
       const name = agent ? shortName(id, shared) : job!.name;
       const fullName = (job ?? agent)!.name;
@@ -218,9 +219,10 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
       link.querySelector<HTMLElement>('.dot')!.dataset.state = current;
     }
     const current = selected && agents.get(selected);
+    const mobileState = current && displayStatus(current);
     mobileLabel.textContent = current ? current.name : 'Agents';
-    mobileStatus.dataset.state = current ? state ?? current.status : '';
-    mobileTrigger.setAttribute('aria-label', current ? `Agents: ${current.name}, ${statusLabels[state ?? current.status]}` : 'Agents');
+    mobileStatus.dataset.state = mobileState ?? '';
+    mobileTrigger.setAttribute('aria-label', current && mobileState ? `Agents: ${current.name}, ${statusLabels[mobileState]}` : 'Agents');
   }
 
   function showForm(trigger: HTMLButtonElement, entry?: Group) {
@@ -485,7 +487,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
   }
 
   edit.addEventListener('click', () => {
-    if (!admin || saving) return;
+    if (!admin || saving || edit.ariaDisabled === 'true') return;
     closePicker();
     previousLayout = shared;
     layout = structuredClone(visibleTopLevel(shared ?? legacy)).map(item => typeof item === 'string' ? item : {
@@ -542,7 +544,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
       const newDevice = nextKey !== key;
       admin = Boolean(device?.admin);
       edit.hidden = !admin;
-      edit.disabled = Boolean(state);
+      edit.ariaDisabled = String(state === 'connecting' || state === 'disconnected');
       if (newDevice) {
         close();
         key = nextKey;

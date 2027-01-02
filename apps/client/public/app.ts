@@ -14,7 +14,7 @@ import { setupRuns, renderRun } from './runs.ts';
 import { openAutomation, resetAutomations, setupAgentAutomations, setupAutomations, setupManualThreads, syncAutomationAccess } from './automations.ts';
 import { setupSystem } from './system.ts';
 import type { PendingProvisioning } from '../../../packages/protocol/provisioning.ts';
-import { setupSidebar } from './sidebar.ts';
+import { setupSidebar, type ListState } from './sidebar.ts';
 import { setupGitHub } from './github.ts';
 import { setupCopy } from './copy.ts';
 import { setupScroll } from './scroll.ts';
@@ -143,7 +143,7 @@ let grantable = new Set<string>();
 let agentLayout: AgentLayout | undefined;
 let pendingJobs: PendingProvisioning[] = [];
 const getAgentLayout = () => agentLayout;
-let listState: 'connecting' | 'reconnecting' | undefined = 'connecting';
+let listState: ListState | undefined = 'connecting';
 let selected: Chat | undefined;
 let currentDevice: Device | undefined;
 
@@ -1061,6 +1061,7 @@ function connect(path: string, receive: (data: string, socket: WebSocket) => voi
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   let socket: WebSocket;
   let stopped = false;
+  let retry: number | undefined;
   let retryDelay = 400;
 
   function open() {
@@ -1078,8 +1079,8 @@ function connect(path: string, receive: (data: string, socket: WebSocket) => voi
         return;
       }
       disconnected(event.code);
-      if (event.code === 4003) return;
-      setTimeout(open, retryDelay);
+      if (stopped || event.code === 4003) return;
+      retry = window.setTimeout(open, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 5000);
     };
   }
@@ -1087,6 +1088,7 @@ function connect(path: string, receive: (data: string, socket: WebSocket) => voi
   open();
   return () => {
     stopped = true;
+    clearTimeout(retry);
     socket.close();
   };
 }
@@ -1299,7 +1301,7 @@ function readRunPrefix() {
 }
 
 function renderSidebar() {
-  const entries = !currentDevice || listState ? agents : agents.map<Agent>(agent =>
+  const entries = !currentDevice ? agents : agents.map<Agent>(agent =>
     agent.status === 'finished' && (!agent.finishedRunId || localStorage.getItem(readRunPrefix() + agent.id) === agent.finishedRunId)
       ? { ...agent, status: 'idle' } : agent);
   agentSidebar.render(currentDevice, entries, agentLayout, selected?.id, listState, pendingJobs);
@@ -1535,7 +1537,8 @@ function startSession(profile: Device) {
   settingsNav.querySelector('a[href="/settings/agents"]')!.textContent = profile.admin ? 'Agents' : 'Models';
   agentSettingsButton.querySelector('span')!.textContent = profile.admin ? 'Agent settings' : 'Models';
   syncRoute();
-  stopDirectory = connect('/agents', data => {
+  let disconnectTimer: number | undefined;
+  const stop = connect('/agents', data => {
     const message: DirectoryMessage = JSON.parse(data);
     const active = settingsSection === 'agents' ? new URLSearchParams(location.search).get('agent') : null;
     if (message.type === 'catalog') {
@@ -1561,6 +1564,7 @@ function startSession(profile: Device) {
     agents = message.agents;
     agentLayout = message.layout;
     pendingJobs = message.pending ?? [];
+    clearTimeout(disconnectTimer);
     listState = undefined;
     syncAgents();
     if (changed) runs.refreshNames();
@@ -1575,17 +1579,27 @@ function startSession(profile: Device) {
     if (disconnected) renderAgentSettings();
     if (reconnected) retryWorkspace();
   }, code => {
-    listState = 'reconnecting';
+    if (listState !== 'reconnecting' && listState !== 'disconnected') {
+      listState = 'reconnecting';
+      // Keep the last directory snapshot visible until the outage lasts five seconds.
+      disconnectTimer = window.setTimeout(() => {
+        listState = 'disconnected';
+        renderSidebar();
+      }, 5000);
+    }
     if (grantable.size) {
       grantable.clear();
       if (settingsSection === 'users') syncGrantChoices();
     }
-    syncAgents();
     if (code === 1006 && publicSession(profile) && accessSignIn.hidden) {
       // A failed upgrade does not expose the Access login redirect to JavaScript.
       void apiResponse('/api/me').catch(() => {});
     }
   });
+  stopDirectory = () => {
+    clearTimeout(disconnectTimer);
+    stop();
+  };
 }
 
 function clearSettings() {
