@@ -4,24 +4,9 @@
   background: light-dark(#f7f8f6, #141715);
   font: 15px/1.5 system-ui, sans-serif;
 }
-body {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  height: 100vh;
-  height: 100dvh;
-  margin: 0;
-}
-header {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  padding: 6px 12px;
-  border-bottom: 1px solid light-dark(#d6ded7, #373f3a);
-  background: light-dark(#fff, #1c201e);
-}
-header span { flex: none; font-weight: 700; }
-h1 { margin: 0; font-size: inherit; font-weight: 400; overflow-wrap: anywhere; }
+body { margin: 0; }
+main { position: relative; overflow: hidden; height: 100vh; height: 100dvh; }
 p { margin: 12px; }
-main { position: relative; overflow: hidden; }
+p:empty { display: none; }
 iframe { display: block; width: 100%; height: 100%; border: 0; }
 video { position: absolute; background: black; }

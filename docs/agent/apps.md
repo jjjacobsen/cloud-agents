@@ -1,6 +1,6 @@
 # Agent apps
 
-Build read-only dashboards and galleries for **+ → Apps**. Each app opens in a new tab for anyone with agent access. Do not put secrets in pages, URLs or responses. Never request credentials in an app
+Build read-only dashboards and galleries for **+ → Apps**. Each app opens in a new tab for anyone with agent access. The app fills the viewport. Its registered name appears in the browser tab, not in a Cloud Agents header. Do not put secrets in pages, URLs or responses. Never request credentials in an app
 
 1. Run an HTTP server bound to `127.0.0.1` in the VM. No public listener or hostname is needed
 2. As `agent`, register the app name and port in `/home/agent/.cloud-agents-apps.json`. Preserve existing entries. For example, `{"metrics":8787}`. Names start with a lowercase letter followed by up to 47 lowercase letters, digits or hyphens. Use an integer port from 1024 through 65535

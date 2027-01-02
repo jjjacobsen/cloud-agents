@@ -114,9 +114,7 @@ async function request(path: string, signal: AbortSignal) {
 }
 
 function openApp(agentId: string, name: string) {
-  const title = document.querySelector('h1')!;
-  title.textContent = name;
-  title.hidden = false;
+  document.title = name;
   const list = `/api/apps/${agentId}`;
   const endpoint = `${list}/${name}`;
   const page = new URLSearchParams(location.search).get('path') ?? '/';
@@ -176,7 +174,6 @@ function openApp(agentId: string, name: string) {
     frame?.lifetime.abort();
     frame = undefined;
     if (appStatus.textContent !== message) appStatus.textContent = message;
-    appStatus.hidden = false;
   }
 
   function endAccess() {
@@ -204,7 +201,7 @@ function openApp(agentId: string, name: string) {
       node.referrerPolicy = 'no-referrer';
       node.srcdoc = srcdoc(body, page);
       frame = { node, lifetime: new AbortController() };
-      appStatus.hidden = true;
+      appStatus.textContent = '';
       appStatus.after(node);
     } catch (error) {
       if (pending.signal.aborted) return;
@@ -265,7 +262,7 @@ function openApp(agentId: string, name: string) {
   window.addEventListener('pagehide', () => {
     checking?.abort();
     checking = undefined;
-    clearApp(stopped ? 'App is not available' : 'Loading app…');
+    clearApp(stopped ? 'App is not available' : '');
   });
   window.addEventListener('pageshow', event => { if (event.persisted) void refresh(); });
   void refresh();
