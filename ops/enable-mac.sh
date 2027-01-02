@@ -36,12 +36,16 @@ pack() {
   COPYFILE_DISABLE=1 tar --exclude='.*' --exclude=node_modules -cf - "$@"
 }
 
+pack_source() {
+  pack apps/runner/*.ts apps/runner/package*.json packages/protocol images/base docs/agent/*.md "$@"
+}
+
 pack_runner() {
   if [[ ! -s packages/protocol/REVISION ]]; then
     echo 'The host template has no revision.' >&2
     return 1
   fi
-  pack apps/runner/*.ts apps/runner/package*.json packages/protocol images/base
+  pack_source
 }
 
 guest() {
@@ -55,8 +59,8 @@ stage_host() (
   stage=$(mktemp -d "$dir/.template-XXXXXXXX")
   trap 'rm -rf "$stage"' EXIT
   mkdir "$stage/source"
-  pack ops/android-policy.json ops/{allow-sudo,android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh ops/{host,archive,runner-link,relay-key}.ts \
-    images/base apps/runner/*.ts apps/runner/package*.json packages/protocol |
+  pack_source ops/android-policy.json ops/{allow-sudo,android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh \
+    ops/{host,archive,runner-link,relay-key}.ts |
     (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$stage/source")
   if [[ ! -f $stage/source/packages/protocol/REVISION ]]; then
     git rev-parse HEAD > "$stage/source/packages/protocol/REVISION"

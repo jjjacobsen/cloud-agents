@@ -81,8 +81,8 @@ cleanup() {
 }
 trap cleanup EXIT
 tmp=$(mktemp -d "$state/.setup.XXXXXXXX")
-paths=(ops/{enable-kvm,kvm-network,kvm-vm,allow-sudo}.sh ops/{kvm,kvm-machine,runner-link,relay-key,archive}.ts
-  "ops/$template" "ops/$network" apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base)
+paths=(ops/{enable-kvm,kvm-network,kvm-vm,allow-sudo}.sh ops/{kvm,kvm-machine,runner-link,relay-key,archive,runner-archive}.ts
+  "ops/$template" "ops/$network" apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base docs/agent)
 if [[ -s packages/protocol/REVISION ]]; then
   tar --exclude='.*' --exclude=node_modules -cf - -- "${paths[@]}" |
     tar --no-same-owner --no-same-permissions -xf - -C "$release"

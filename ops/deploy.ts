@@ -96,7 +96,7 @@ function deploy() {
   const deployWeb = execFileSync('git', ['show', `${revision}:ops/deploy-web.sh`], { encoding: 'utf8' });
   run(web, deployWeb, [revision], archive('apps/client', 'apps/runner', 'packages/protocol', 'ops', 'mise.toml'));
   if (workers.length) {
-    const source = archive('ops', 'apps/runner', 'images/base', 'packages/protocol', 'mise.toml');
+    const source = archive('ops', 'apps/runner', 'images/base', 'packages/protocol', 'docs/agent', 'mise.toml');
     for (const { id, host, installer } of workers) {
       const output = run(host, `
         set -euo pipefail

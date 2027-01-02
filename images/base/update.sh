@@ -99,6 +99,8 @@ apply_update() {
 base=$source_dir/images/base
 # shellcheck source=images/base/upgrade.sh
 source "$base/upgrade.sh"
+# shellcheck source=images/base/agent-docs.sh
+source "$base/agent-docs.sh"
 check_guest
 tool=$(pi_env)
 check_idle
@@ -125,6 +127,8 @@ if [[ $action == upgrade ]]; then
 fi
 failure_stage=apply-runner
 apply_update >&2
+failure_stage=agent-docs
+sync_agent_docs "$source_dir/docs/agent" "$app" >&2
 
 failure_stage=restart-runner
 listening=$(ss -xHl src /var/lib/cloud-link/client.sock)

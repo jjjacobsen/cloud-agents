@@ -1,5 +1,5 @@
 import { dirname } from 'node:path';
-import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
 import { CodingTools, createBashTool } from '@earendil-works/pi-durable/tools';
 import { Connection, RemoteExecutionEnv } from '@earendil-works/pi-env';
 import { getVariables } from './environment.ts';
@@ -36,6 +36,11 @@ export function makeGuestTools() {
     connection,
     extension,
     env,
+    async androidAttached(ctx: Context) {
+      // Check as agent because cloud-runner cannot traverse the Android state directory.
+      const result = await env().exec(['/usr/bin/test', '-e', '/run/cloud-android/token'], { cwd: '/', timeout: 5 }, ctx);
+      if (result.ok && (result.value.exitCode === 0 || result.value.exitCode === 1)) return result.value.exitCode === 0;
+    },
     async repositoryNames() {
       let output = '';
       const result = await env().exec(['sh', '-c', 'cd /home/agent && { [ ! -d repositories ] || find repositories -mindepth 2 -maxdepth 2 -name .git -printf "%P\\0"; }'], {

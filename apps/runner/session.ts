@@ -185,7 +185,7 @@ function rowMessage({ entry, text, tools }: ChatRow, calls: BashCalls): Message 
   }
   let activity = message.toolName === subagentName ? workerActivity(message.details) : undefined;
   if (activity?.status === 'running' && message.isError) {
-    activity = { ...activity, status: 'failed', detail: 'Worker stopped before returning a summary' };
+    activity = { ...activity, status: 'failed', detail: 'Subagent stopped before returning a summary' };
   }
   // Durable stamps the result when it settles the call, including errors and aborts.
   if (activity?.startedAt !== undefined) activity = { ...activity, endedAt: message.timestamp };
@@ -242,7 +242,10 @@ export async function openSession(path: string, publish: (view: View, thread?: s
   let compaction = guest ? realCompactionSettings(models) : { reserveTokens: 512, keepRecentTokens: 256, backgroundTokens: 768 };
   let configured = initialConfig;
   const runConfig = makeRunConfig(configured, select);
-  const runs = makeRuns(completionFor, runConfig, sendAdmin, sendHandoff);
+  const registry = createRegistry();
+  const mcp = guest ? makeMcp(registry) : undefined;
+  const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
+  const runs = makeRuns(completionFor, runConfig, sendAdmin, sendHandoff, workspace?.androidAttached);
   let repositories: string[] = [];
   let skillCatalog: { turn: string; text: string } | undefined;
   const library = defineExtension({
@@ -264,9 +267,6 @@ export async function openSession(path: string, publish: (view: View, thread?: s
         : '',
     }],
   });
-  const registry = createRegistry();
-  const mcp = guest ? makeMcp(registry) : undefined;
-  const workspace = guest ? (await import('./tools.ts')).makeGuestTools() : undefined;
   const installSkill = workspace && makeSkillInstaller(workspace.cwd);
   const sandbox = workspace && makeCodemodeSandbox(workspace.connection);
   let harness: Harness | undefined;

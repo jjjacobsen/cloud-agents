@@ -45,7 +45,7 @@ stage=$(mktemp -d "$dir/.stage.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/source"
 
-paths=(ops/{enable-proxmox.sh,proxmox.ts,runner-link.ts,relay-key.ts} apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base)
+paths=(ops/enable-proxmox.sh ops/{proxmox,runner-link,relay-key,runner-archive}.ts apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base docs/agent)
 if $refresh; then
   [[ $("$node" -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).host' "$dir/config.json") == "$host" ]]
   [[ -s packages/protocol/REVISION ]]

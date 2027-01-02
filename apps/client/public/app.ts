@@ -747,7 +747,7 @@ function activityParts(status: string, detail: string) {
     const result = detail.slice(separator + 2);
     // The runner prefixes final summaries with completed tools, if any.
     if (tools.split('\n').every(line => /^\S+: (done|failed)$/.test(line)) ||
-        (status === 'failed' && result === 'Worker stopped before returning a summary')) return { tools, result };
+        (status === 'failed' && result === 'Subagent stopped before returning a summary')) return { tools, result };
   }
   return { tools: '', result: detail };
 }

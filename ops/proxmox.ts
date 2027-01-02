@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { linuxAvailableMemory, sampleResources } from '../packages/protocol/resources.ts';
 import { maintenanceLimit, revision } from '../packages/protocol/revision.ts';
+import { runnerArchive } from './runner-archive.ts';
 
 const dir = '/var/lib/cloud-agents-proxmox';
 const source = fileURLToPath(new URL('..', import.meta.url));
@@ -316,13 +317,6 @@ function guestScript(action: 'provision' | 'grant' | 'update' | 'upgrade') {
   `)} -- ${action}`;
 }
 
-async function archive() {
-  // The installed worker tree is staged without dependencies or installation data.
-  return (await exec('/usr/bin/tar', ['-cf', '-', '-C', source, 'apps/runner', 'packages/protocol', 'images/base'], {
-    encoding: 'buffer', timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
-  })).stdout;
-}
-
 async function create(id: string, sizes: Size, storage: unknown, duplicate: boolean) {
   if (state?.id === id) return send(state);
   if (exclusive || maintaining.size) return send({ type: 'state', id, status: 'failed' });
@@ -377,7 +371,7 @@ async function create(id: string, sizes: Size, storage: unknown, duplicate: bool
       return address;
     });
     stage = 'provision guest';
-    await ssh(record, ip, guestScript('provision'), 16 * minute, await archive());
+    await ssh(record, ip, guestScript('provision'), 16 * minute, await runnerArchive());
     await ssh(record, ip, guestScript('grant'));
     await owned(record);
     await qm(['set', vm, '--onboot', '1']);
@@ -399,7 +393,7 @@ async function create(id: string, sizes: Size, storage: unknown, duplicate: bool
 
 async function maintain(record: Record, action: 'update' | 'upgrade') {
   const address = await guestIp(record);
-  const output = await ssh(record, address, guestScript(action), (action === 'upgrade' ? 46 : 16) * minute, await archive());
+  const output = await ssh(record, address, guestScript(action), (action === 'upgrade' ? 46 : 16) * minute, await runnerArchive());
   await save({ ...record, revision });
   return action === 'upgrade' && output.split('\n').includes('reboot-required');
 }

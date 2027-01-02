@@ -12,6 +12,7 @@ import { maintenanceLimit, revision } from '../packages/protocol/revision.ts';
 import { backupMetadata, extractArchive, uploadArchive } from './archive.ts';
 import { createMachine, deleteMachine, enableMachine, guestOptions, machineState, prepareMachineStorage, readMachineConfig,
   resizeMachine, restoreMachine, stampMachineRevision, startMachine, stopMachine, verifyGuest, type KvmConfig } from './kvm-machine.ts';
+import { runnerArchive } from './runner-archive.ts';
 
 const dir = '/var/lib/cloud-agents-kvm';
 const vmsDir = join(dir, 'vms');
@@ -86,12 +87,6 @@ async function ssh(id: string, command: string, timeout = 15_000, input?: Buffer
     result.child.stdin!.end(input);
   } else result.child.stdin!.end();
   return (await result).stdout;
-}
-
-async function runnerArchive() {
-  // The installed tree has no dependencies or installation data.
-  return (await exec('/usr/bin/tar', ['-cf', '-', '-C', sourceDir, 'apps/runner', 'packages/protocol', 'images/base'],
-    { encoding: 'buffer', timeout: 10_000, maxBuffer: 8 * 1024 * 1024 })).stdout;
 }
 
 function guestScript(action: 'provision' | 'grant' | Maintenance) {

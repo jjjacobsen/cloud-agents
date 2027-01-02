@@ -89,7 +89,7 @@ type Completion = (message?: string, thread?: string) => void;
 export type CompletionFor = (id: string) => Completion | undefined;
 export type FinishedRun = { conversation: ConversationId; entry?: EntryId; receipt: RunStats };
 
-export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typeof makeRunConfig>, sendAdmin: AdminSend, sendHandoff?: HandoffSend) {
+export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typeof makeRunConfig>, sendAdmin: AdminSend, sendHandoff?: HandoffSend, checkAndroid?: (ctx: Context) => Promise<boolean | undefined>) {
   let harness: Harness;
   let root: Conversation;
   let cwd: string | null;
@@ -206,9 +206,31 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
     }, ctx);
   }
 
+  let runtime: { turn: string; conversation: ConversationId; mode: string; vm: string } | undefined;
   const extension = defineExtension({
     name: 'cloud-runs',
     tools: [notifyUser],
+    sections: checkAndroid ? [{
+      key: 'cloud-runtime',
+      async render({ conversationId: id }, ctx) {
+        // The orchestrator and its subagents share the same VM for the whole turn.
+        if (!runtime || runtime.turn !== activeRun?.id) {
+          const active = (await read(ctx))?.active;
+          if (!active) return;
+          const android = await checkAndroid(ctx);
+          let mode = 'Main chat';
+          if (active.handoff) mode = 'Main chat with handoff';
+          else if (active.notification !== undefined) mode = active.target ? 'Automation in a fresh thread' : 'Automation in main chat';
+          else if (active.target) {
+            const record = await thread(active.target.thread);
+            mode = record?.thread.automation === manualThreadSource ? 'Manual thread' : 'Automation thread follow-up';
+          }
+          const vm = `VM: ${process.platform}/${process.arch}` + (android === undefined ? '' : `. Android attached: ${android}`);
+          runtime = { turn: active.id, conversation: conversationId(active), mode, vm };
+        }
+        return `Turn: ${id === runtime.conversation ? runtime.mode : 'Subagent'}. ${runtime.vm}`;
+      },
+    }] : [],
     hooks: [hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
         if (!activeRun || api.conversationId !== conversationId(activeRun)) return;
@@ -279,7 +301,7 @@ export function makeRuns(completionFor: CompletionFor, runConfig: ReturnType<typ
       await owner.abort(context, { background: true });
       live = (await harness.snapshot(LiveDoc, owner.id, context))!;
     }
-    // Finish accounting for background compactions, including those in workers, before the next baseline.
+    // Finish accounting for background compactions, including those in subagents, before the next baseline.
     compacting = Boolean(live.compactions?.length) || (!live.run && (active !== undefined || queue.length > 0)
       && (await harness.inspect(context)).tasks.some(({ record }) => record.kind === CompactionTask.definition.name));
     legacyRunning = !active && Boolean(live.run);

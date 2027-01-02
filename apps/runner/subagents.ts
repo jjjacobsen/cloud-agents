@@ -8,8 +8,8 @@ import { displayProvider, brokerMessage, isBrokerProvider } from './broker-model
 export const subagentName = 'subagent';
 const maxSummary = 4000;
 const maxRepeated = 16_384;
-const runawaySummary = 'Worker stopped because the model repeated one character excessively. Retry with a new worker or continue without it.';
-const workerInstructions = 'You are a temporary worker, not the orchestrator. Do only the assigned work, and do it yourself. If asked to implement a change, make the change instead of returning only a plan. Do not delegate or coordinate other tasks. Return a concise summary of results, changes, and blockers. Do not copy raw tool output.';
+const runawaySummary = 'Subagent stopped because the model repeated one character excessively. Retry with a new subagent or continue without it.';
+const workerInstructions = 'You are a temporary subagent, not the orchestrator. Do only the assigned work, and do it yourself. If asked to implement a change, make the change instead of returning only a plan. Do not delegate or coordinate other tasks. Return a concise summary of results, changes, and blockers. Do not copy raw tool output.';
 
 export function workerActivity(details: unknown) {
   const activity = details as WorkerActivity | undefined;
@@ -79,13 +79,13 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
     name: subagentName,
     tools: [defineTool({
       name: subagentName,
-      description: 'Run a self-contained task in a fresh worker with the same instructions and tools, except delegation. Issue one call per task in the same tool round to run independent tasks in parallel. Returns only a short summary.',
-      // Keep delegation on the model tool path so each worker has its own activity card.
+      description: 'Run a self-contained task in a fresh subagent on this VM. The subagent does not get this conversation or parent-only tools. Issue one call per task in the same tool round to run independent tasks in parallel. Returns only a short summary.',
+      // Keep delegation on the model tool path so each subagent has its own activity card.
       callers: ['model'],
       parameters: {
         type: 'object',
         properties: {
-          task: { type: 'string', minLength: 1, maxLength: 4000, description: 'Task and all context the worker needs' },
+          task: { type: 'string', minLength: 1, maxLength: 4000, description: 'Task and all context the subagent needs' },
           label: { type: 'string', minLength: 1, maxLength: 64, description: 'Short title for the task card' },
         },
         required: ['task'],
@@ -135,7 +135,7 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
           previous = live;
           if (taskId !== undefined) {
             runaway = true;
-            // Abort the worker generation, not its owning tool call. Durable settles the submission and records usage.
+            // Abort the subagent generation, not its owning tool call. Durable settles the submission and records usage.
             runaway = await harness.abortTask(taskId, ctx) === 'marked';
             if (runaway) return;
           }
@@ -160,8 +160,8 @@ export function makeSubagents(getHarness: () => Harness, workerModel: () => Agen
             ? brokerMessage(result.detail.replace(/^Summarization failed: /, '')) : undefined;
           const summary = (text.length > maxSummary ? `${text.slice(0, maxSummary - 1)}…` : text) || failure
             || (result.status === 'unanswered'
-              ? runaway && result.reason === 'aborted' ? runawaySummary : `Worker failed: ${result.reason}`
-              : 'Worker ended without a summary');
+              ? runaway && result.reason === 'aborted' ? runawaySummary : `Subagent failed: ${result.reason}`
+              : 'Subagent ended without a summary');
           const recent = await conversation.entries({}, 50, undefined, ctx);
           const entries = [...recent.items].reverse();
           const tools = toolLines(entries, latestBash(entries) ?? bash);

@@ -12,4 +12,10 @@ This repository is public. Use synthetic examples only. Never include private da
 - Use mise for tools and tasks. Keep the web client and agent server independently deployable
 - For a new Linux web host, follow [Set up the web host](README.md#set-up-the-web-host). Run `mise run setup` from the trusted checkout as the intended non-root service user. Do not elevate privileges or create a pairing code on the user's behalf without approval
 
+## Built-in agent help
+
+- Keep `packages/protocol/system.md` small. Keep identity, essential behavior, safety rules and the topic index there. Put procedures in `docs/agent/*.md`. Agents read only relevant guides on demand from `/opt/cloud-agents/docs/agent/`
+- Update affected guides in the same change as features, settings, permissions, defaults or workflows. Check UI labels, commands and links. Update the prompt index when topics change. Provisioning and updates ship this directory to every managed VM
+- Use **subagent** for delegated AI tasks. A **host worker** is the service that manages VMs
+
 These rules apply to development of Cloud Agents. Do not distribute this file as the instructions for deployed agents

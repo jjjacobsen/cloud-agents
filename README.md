@@ -110,7 +110,7 @@ Expand **Queue** above the prompt to read pending messages. Use **Cancel** to re
 
 Use **+ → Target and handoff** to set a time or token target for the next message. A final prompt can specify the deliverable. Targets guide work, not spending limits. The agent can finish early with an explanation. With an empty draft, Send becomes **Stop** during a turn. Stop cancels the current turn, not queued messages or completed tool actions. Type a follow-up to queue it instead
 
-Each turn ends with a short chat message showing elapsed time and token usage across the agent, workers and compaction. The token count matches the target: input, output and cache writes. Repeated cache reads appear separately. Elapsed time starts when execution begins and includes interruptions
+Each turn ends with a short chat message showing elapsed time and token usage across the agent, subagents and compaction. The token count matches the target: input, output and cache writes. Repeated cache reads appear separately. Elapsed time starts when execution begins and includes interruptions
 
 Use **+ → New automation** in a chat or **Settings → Automations** to choose an agent. Members can manage all automations for their assigned agents, including webhook secret rotation. Enter a prompt and select **Schedule**, **Once** or **Webhook**. **Once** uses your browser’s local date and time. **Run once now** replaces the scheduled occurrence. Schedules use local time in the selected time zone. Missed occurrences coalesce into one pending turn. Offline agents wait until they reconnect. Disabling an automation discards undelivered jobs but does not cancel a turn already accepted by the VM
 
@@ -122,17 +122,19 @@ For webhooks, copy the URL and one-time secret. Send a JSON POST (up to 128 KiB)
 
 ## Remote MCP servers
 
-Under **Settings → Agents → MCP**, enter a name, an HTTPS Streamable HTTP endpoint and an optional bearer token. Save, then select **Test** to refresh the tools. Use only trusted servers. URLs are visible in Settings, so keep secrets in the token field. The VM stores tokens and includes them in backups and duplicates. Agents and their workers can call the tools. Local processes and OAuth sign-in are not supported
+Under **Settings → Agents → MCP**, enter a name, an HTTPS Streamable HTTP endpoint and an optional bearer token. Save, then select **Test** to refresh the tools. Use only trusted servers. URLs are visible in Settings, so keep secrets in the token field. The VM stores tokens and includes them in backups and duplicates. Agents and their subagents can call the tools. Local processes and OAuth sign-in are not supported
 
 ## Configure agents
 
 Use **Edit** in the sidebar to organize agents. Administrators save groups, order and short names for the installation. For example, two groups can each have a **Dev** agent. The full name, such as **Atlas - Dev**, must have a unique chat URL. Moving or renaming an agent can change its URL. Collapsed groups stay local to each browser
 
-Use **+ → Agent settings** to open the current agent’s settings. To request a change in chat, send the request from a paired device with access to the agent in the main chat. The agent can list, create, change or delete its own automations and append or replace its own instructions during that turn, with or without a time or token target. Use only trusted input in main chats. Handoffs in either direction, thread turns, automations and workers do not get this permission. The permission ends with the turn, when the runner disconnects or after 24 hours
+Use **+ → Agent settings** to open the current agent’s settings. To request a change in chat, send the request from a paired device with access to the agent in the main chat. The agent can list, create, change or delete its own automations and append or replace its own instructions during that turn, with or without a time or token target. Use only trusted input in main chats. Handoffs in either direction, thread turns, automations and subagents do not get this permission. The permission ends with the turn, when the runner disconnects or after 24 hours
 
-Connect and grant a provider with classifier support to show **Classifier** under **Models**. Select a model and save to let the agent and its workers use structured judgments through Code Mode. Classifier calls use the selected connection
+Connect and grant a provider with classifier support to show **Classifier** under **Models**. Select a model and save to let the agent and its subagents use structured judgments through Code Mode. Classifier calls use the selected connection
 
 In **Settings → Agents**, create an agent or select one to open its settings. New VMs default to 2 CPUs, 3 GiB RAM and 24 GiB disk. Choose a display name under **General**. Changing the name updates the `/c/` address without changing the internal ID, history or device grants. Preview instructions in order: [System](packages/protocol/system.md) → Global → Agent. Members can edit their assigned agents’ instructions in **Settings → Agent instructions**. Only administrators can edit global instructions. Changes apply on the next turn or after an offline runner reconnects
+
+Each managed VM gets [built-in guides](docs/agent/overview.md) with its runner during setup, updates and upgrades. The system prompt lists the guides. Agents read only the relevant files on demand. No skill installation is required
 
 With a real model, agents can delegate work to temporary subagents. Agents have shell and file tools in provisioned VMs. The app detects Git repositories automatically and shows Git status below the composer
 

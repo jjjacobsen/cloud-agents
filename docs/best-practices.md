@@ -14,7 +14,7 @@ Speak naturally with [voice input](../README.md#voice). Describe what you want, 
 
 If useful, keep project context in `docs/PRODUCT.md` for users and goals, `docs/DESIGN.md` for design decisions and conventions, and `docs/SECURITY.md` for trust boundaries and sensitive data
 
-Ask the agent to run independent tasks in parallel with temporary workers and give each worker clear file ownership. They share the VM and workspace. After integration, ask a fresh worker or a separate agent to review the diff and run its own checks. For a different perspective, choose a reviewer from another model family
+Ask the agent to run independent tasks in parallel with temporary subagents and give each subagent clear file ownership. They share the VM and workspace. After integration, ask a fresh subagent or a separate agent to review the diff and run its own checks. For a different perspective, choose a reviewer from another model family
 
 Test the real project flow on the revision you plan to ship. For the order example, start the test backend, trigger a failed payment with synthetic data, retry in the browser or mobile app, and confirm exactly one order exists. Record the revision, the result and any gaps. If your project has a private validation site, post screenshots and short browser or mobile recordings there, not in Git
 
