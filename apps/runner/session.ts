@@ -46,6 +46,7 @@ import { makeSkillInstaller, manageSkills } from './skills.ts';
 import { search } from './search.ts';
 import { makeCodemodeSandbox } from './codemode.ts';
 import { makeModelSelection } from './models.ts';
+import { compactionModels } from './compaction.ts';
 import { makeMcp } from './mcp.ts';
 import { makeRunConfig } from './run-config.ts';
 import { budgetPrefix, earlyEnd, finishPrefix, makeRuns, Prompt, runText, type CompletionFor, type FinishedRun } from './runs.ts';
@@ -215,8 +216,8 @@ function makeView({ docs }: ConversationView, committed: HistoryPage, calls: Bas
   }
   const compactionFailure = live.compactionFailure;
   const compactionError = brokerMessage(compactionFailure?.error.replace(/^Summarization failed: /, ''));
-  if (compactionFailure && compactionError) {
-    messages.push({ id: `compaction:${compactionFailure.taskId}`, role: 'assistant', text: compactionError });
+  if (compactionFailure) {
+    messages.push({ id: `compaction:${compactionFailure.taskId}`, role: 'assistant', text: compactionError ?? 'Compaction failed. Previous context kept' });
   }
   const queue = inbox.items.flatMap(item => {
     if (item.mode === 'write' || item.entry?.kind !== Prompt.kind) return [];
@@ -302,7 +303,7 @@ export async function openSession(path: string, publish: (view: View, thread?: s
     if (classifier) registry.install(classifier);
     await mcp?.load();
     harness = await Harness.open(await openNodeSqliteStorage(path), {
-      models,
+      models: guest ? compactionModels(models) : models,
       registry,
       env: workspace?.env,
       async conversationCreated(tx, conversation) {
