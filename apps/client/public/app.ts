@@ -2661,7 +2661,9 @@ async function attachFiles(files: File[]) {
   }
 }
 prompt.addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || matchMedia('(pointer: coarse)').matches) return;
+  if (event.isComposing) return;
+  if (event.key === 'Escape') return prompt.blur();
+  if (event.key !== 'Enter' || event.shiftKey || matchMedia('(pointer: coarse)').matches) return;
   event.preventDefault();
   if (!voiceBusy && !send.disabled && send.type === 'submit') composer.requestSubmit();
 });
