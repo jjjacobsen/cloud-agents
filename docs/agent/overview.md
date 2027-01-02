@@ -18,7 +18,7 @@ Pairing authorizes one browser profile at one site address, not the entire physi
 - In **Settings → Users**, use **Edit name** to change the name shown on new messages, or the pencil to rename a browser. Administrators can **Edit access** or **Revoke** a device. Clearing all agent grants leaves it paired. New member grants require a running Linux KVM VM with verified network isolation. This does not remove existing grants
 - To join two paired browsers, use **Settings → Users → Link a device to your user**. Select **Create link code** on the browser whose profile you want to keep. Enter it on the other browser within five minutes and select **Link this device**. Both need the same role and either the same verified sign-in email or private pairing. They share provider management and personal usage, not device grants
 
-Share an agent only with people you trust with the entire VM. Its users share history, files, tools and signed-in sessions. Anyone who can prompt the agent can use its tool permissions, which include passwordless `sudo` in a managed VM. Network isolation limits where the VM can connect. It does not separate users of the same VM or remove the need to trust the installation operator
+Share an agent only with people you trust with the entire VM. Its users share history, files, tools and signed-in sessions. Anyone who can prompt the agent can use its tool permissions, which include passwordless `sudo` in a managed VM. Use managed features such as Android instead of requesting SSH access to a VM host or the web host. Network isolation limits where the VM can connect. It does not separate users of the same VM or remove the need to trust the installation operator
 
 ## Key bindings and voice
 

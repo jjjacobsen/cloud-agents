@@ -6,7 +6,7 @@ export PATH="$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/.."
 
 usage() {
-  printf 'Usage: bash ops/enable-proxmox.sh WEB_SSH --host HOST_ID --template VMID --subnet PRIVATE_IPV4_CIDR\n       bash ops/enable-proxmox.sh --refresh-host HOST_ID\n' >&2
+  printf 'Usage: bash ops/enable-proxmox.sh WEB_HOST --host HOST_ID --template VMID --subnet PRIVATE_IPV4_CIDR\n       bash ops/enable-proxmox.sh --refresh-host HOST_ID\n' >&2
   exit 1
 }
 
@@ -45,7 +45,7 @@ stage=$(mktemp -d "$dir/.stage.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/source"
 
-paths=(ops/enable-proxmox.sh ops/{proxmox,runner-link,relay-key,runner-archive}.ts apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base docs/agent)
+paths=(ops/{enable-proxmox,web-tunnel}.sh ops/{proxmox,runner-link,relay-key,runner-archive}.ts apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base docs/agent)
 if $refresh; then
   [[ $("$node" -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).host' "$dir/config.json") == "$host" ]]
   [[ -s packages/protocol/REVISION ]]

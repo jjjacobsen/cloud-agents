@@ -14,6 +14,7 @@ import { runnerArchive } from './runner-archive.ts';
 const dir = '/var/lib/cloud-agents-proxmox';
 const source = fileURLToPath(new URL('..', import.meta.url));
 const runnerLink = join(source, 'ops/runner-link.ts');
+const webTunnel = join(source, 'ops/web-tunnel.sh');
 const socketPath = '/var/lib/cloud-link/client.sock';
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length === 15 && /^ca-[a-f0-9]{12}$/.test(value);
 const validStorage = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9_.-]{0,63}$/i.test(value);
@@ -71,7 +72,7 @@ function guestSubnet(cidr: string) {
 
 const { host, node, web, template, subnet }: { host: string; node: string; web: string; template: number; subnet: string } =
   JSON.parse(await readFile(process.argv[2] === '--check' ? process.argv[3] : join(dir, 'config.json'), 'utf8'));
-if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(host) || host.length > 32 || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(web) ||
+if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(host) || host.length > 32 || typeof web !== 'string' ||
     !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(node) || !Number.isInteger(template) || template < 100 || template > 999999999 ||
     !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(revision)) throw new Error('Invalid Proxmox worker registration or source revision');
 const privateAddress = guestSubnet(subnet);
@@ -97,6 +98,7 @@ async function templateConfig() {
 }
 
 if (process.argv[2] === '--check') {
+  await run('/bin/bash', [webTunnel, 'check', web], 30_000);
   await templateConfig();
   process.exit(0);
 }
@@ -520,9 +522,8 @@ function connect() {
 }
 
 function tunnel() {
-  const child = spawn('/usr/bin/ssh', [...sshOptions, '-N', '-o', 'ExitOnForwardFailure=yes',
-    '-L', '127.0.0.1:4311:127.0.0.1:4310', web], { stdio: 'ignore' });
-  child.on('error', () => {});
+  const child = spawn('/bin/bash', [webTunnel, 'run', web], { stdio: ['ignore', 'ignore', 'inherit'] });
+  child.on('error', console.error);
   child.once('close', () => setTimeout(tunnel, 2500));
 }
 

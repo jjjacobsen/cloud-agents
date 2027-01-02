@@ -7,13 +7,13 @@ Use one worker per Debian or Ubuntu host. It runs native Ubuntu 24.04 guests on 
 1. [Set up the web client](../README.md#set-up-the-web-host). Use a trusted checkout at the deployed commit. The installer uses committed `HEAD`, not working tree edits
 2. Enable hardware virtualization and check that `/dev/kvm` and the `kvm` group exist. Install systemd, nftables, iproute2, `curl`, `git`, OpenSSH client tools, `qemu-utils`, and `genisoimage`. Install `qemu-system-x86` on x86-64 or `qemu-system-arm` and `qemu-efi-aarch64` on ARM64. QEMU needs user-mode networking (libslirp). No libvirt, bridge or host IP forwarding is needed
 3. Use a physical interface with an IPv4 default route via a gateway. Guests need public DNS (`1.1.1.1` by default) and HTTPS for Ubuntu and tool downloads. Allow disk space under `/var/lib/cloud-agents-kvm` for independent qcow2 disks and temporary copies during create, duplicate and restore. Admission accounts for running VM memory and sparse disk growth. It leaves 1 GiB RAM and 2 GiB disk for the host. This is not a hard reservation against other workloads
-4. For a separate web host, configure SSH for root on the KVM host with a dedicated key and a pinned web SSH host key. Limit that key on the web host to local TCP forwarding to `127.0.0.1:4310`, with no session, agent, X11 or Unix socket forwarding. The worker connects without prompts and binds `127.0.0.1:4311`, which must be free. Keep both ports private. Use `local` instead of the SSH destination if the web service runs on the KVM host
+4. For a separate web host, complete the [required remote host tunnel setup](../README.md#set-up-the-remote-host-tunnel) as root on the KVM host. Pass the web host's literal DNS name or IPv4 address. If the web service runs on the KVM host, pass `local` instead. That uses loopback without SSH
 
 From the KVM checkout, run as a trusted administrator. Use a unique host ID of up to 32 lowercase letters, digits and single hyphens. Pass the actual Node 24 executable, not a shim. Review and trust the mise configuration first if you use mise:
 
 ```sh
 sudo NODE_BIN="$(mise exec -- node -p 'process.execPath')" \
-  /bin/bash ops/enable-kvm.sh web-tunnel@web.example.test --host compute-1
+  /bin/bash ops/enable-kvm.sh web.example.test --host compute-1
 ```
 
 The installer downloads and checks the pinned Ubuntu image. To use an offline copy of that exact image, also set `BASE_IMAGE` to its absolute path for initial setup. The installer enables the network, worker and optional tunnel systemd services. Source lives under `/usr/local/lib/cloud-agents-kvm`. The worker keeps VM state and private SSH identities under `/var/lib/cloud-agents-kvm`

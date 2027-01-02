@@ -7,7 +7,7 @@ unset NODE_OPTIONS NODE_PATH TAR_OPTIONS
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-  fail 'Usage: bash ops/enable-kvm.sh {local|WEB_SSH} --host HOST_ID
+  fail 'Usage: bash ops/enable-kvm.sh {local|WEB_HOST} --host HOST_ID
        bash ops/enable-kvm.sh --refresh-host HOST_ID'
 }
 
@@ -18,7 +18,6 @@ if [[ ${1:-} == --refresh-host ]]; then
 else
   [[ $# == 3 && $2 == --host ]] || usage
   web=$1 host=$3
-  [[ $web =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*(@[a-zA-Z0-9][a-zA-Z0-9_.-]*)?$ ]] || usage
 fi
 [[ $host =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#host} -le 32 ]] || usage
 [[ $EUID == 0 ]] || fail 'Run on the KVM host as root. For deployment, configure sudo -n.'
@@ -40,6 +39,7 @@ lib=/usr/local/lib/cloud-agents-kvm
 current=$lib/current
 state=/var/lib/cloud-agents-kvm
 config=$state/config.json
+web_config=$state/web-host
 base=$state/base.img
 units=/etc/systemd/system
 worker=cloud-agents-kvm.service
@@ -51,10 +51,12 @@ for dir in "$lib" "$state" "$state/vms"; do
   [[ ! -L $dir ]] || fail "Expected a directory, not a symbolic link: $dir"
 done
 getent group kvm >/dev/null || fail 'The kvm group is required.'
-getent group cloud-kvm >/dev/null || groupadd --system cloud-kvm
-install -d -o root -g cloud-kvm -m 0750 -- "$lib"
-install -d -o root -g cloud-kvm -m 0710 -- "$state" "$state/vms"
-exec 9>"$state/install.lock"
+if ! $refresh; then
+  getent group cloud-kvm >/dev/null || groupadd --system cloud-kvm
+  install -d -o root -g cloud-kvm -m 0750 -- "$lib"
+  install -d -o root -g cloud-kvm -m 0710 -- "$state" "$state/vms"
+fi
+exec 9>>"$state/install.lock"
 flock -n 9 || fail 'Another KVM setup or refresh is running.'
 
 previous=
@@ -65,8 +67,16 @@ else
   [[ ! -e $current ]] || fail "Expected a managed link: $current"
 fi
 if $refresh; then
-  [[ -f $config && ! -L $config && -n $previous ]] || fail 'Set up the KVM worker before refreshing it.'
+  [[ -f $config && ! -L $config && -n $previous && -f $units/$worker ]] || fail 'Set up the KVM worker before refreshing it.'
   node=$current/node
+  if grep -Fxq 'Environment=CLOUD_KVM_LOCAL=1' "$units/$worker"; then
+    [[ ! -e $units/$tunnel && ! -L $units/$tunnel ]] || fail 'A local KVM worker must not have a web tunnel unit.'
+    web=local
+  else
+    [[ -f $web_config && ! -L $web_config ]] || fail "Save the web DNS name or IPv4 address in $web_config before refreshing this remote KVM worker."
+    web=$(<"$web_config")
+    [[ $web != local ]] || fail "Expected a web DNS name or IPv4 address in $web_config, not 'local'."
+  fi
 else
   [[ ! -e $config && ! -L $config && -z $previous ]] || fail 'This KVM worker is already installed. Use --refresh-host.'
   node=${NODE_BIN:-$(command -v node || :)}
@@ -81,7 +91,7 @@ cleanup() {
 }
 trap cleanup EXIT
 tmp=$(mktemp -d "$state/.setup.XXXXXXXX")
-paths=(ops/{enable-kvm,kvm-network,kvm-vm,allow-sudo}.sh ops/{kvm,kvm-machine,runner-link,relay-key,archive,runner-archive}.ts
+paths=(ops/{enable-kvm,kvm-network,kvm-vm,allow-sudo,web-tunnel}.sh ops/{kvm,kvm-machine,runner-link,relay-key,archive,runner-archive}.ts
   "ops/$template" "ops/$network" apps/runner/*.ts apps/runner/package{,-lock}.json packages/protocol images/base docs/agent)
 if [[ -s packages/protocol/REVISION ]]; then
   tar --exclude='.*' --exclude=node_modules -cf - -- "${paths[@]}" |
@@ -106,6 +116,7 @@ else
   check_config=$tmp/config.json
 fi
 timeout -k 2s 15s "$release/node" "$release/ops/kvm.ts" --check "$check_config"
+if [[ $web != local ]]; then /bin/bash "$release/ops/web-tunnel.sh" check "$web"; fi
 
 lima=$release/images/base/lima.yaml
 if ! grep -Fxq -- "- location: $image_url-arm64.img" "$lima" || ! grep -Fxq -- "  digest: sha256:$arm_digest" "$lima"; then
@@ -141,8 +152,14 @@ if ! $refresh; then
     printf 'UMask=0077\nRestart=on-failure\nRestartSec=3\nTimeoutStopSec=30\n\n[Install]\nWantedBy=multi-user.target\n'
   } > "$tmp/$worker"
   install -o root -g root -m 0644 -- "$tmp/$worker" "$units/$worker"
+  install -o root -g root -m 0600 -- "$check_config" "$config"
   if [[ $web != local ]]; then
-    install -o root -g root -m 0644 /dev/stdin "$units/$tunnel" <<UNIT
+    printf '%s\n' "$web" > "$tmp/web-host"
+    install -o root -g root -m 0600 -- "$tmp/web-host" "$web_config"
+  fi
+fi
+if [[ $web != local ]]; then
+  install -o root -g root -m 0644 /dev/stdin "$units/$tunnel" <<UNIT
 [Unit]
 Description=Cloud Agents KVM web tunnel
 Wants=network-online.target
@@ -150,15 +167,13 @@ After=network-online.target
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/ssh -NT -a -x -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:4311:127.0.0.1:4310 -- $web
+ExecStart=/bin/bash $current/ops/web-tunnel.sh run $web
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-  fi
-  install -o root -g root -m 0600 -- "$check_config" "$config"
 fi
 install -o root -g root -m 0644 -- "$release/ops/$network" "$release/ops/$template" "$units/"
 chown root:cloud-kvm -- "$release"
@@ -171,7 +186,10 @@ ctl daemon-reload
 ctl enable "$network"
 ctl reload-or-restart "$network"
 "$current/ops/kvm-network.sh" check
-if [[ -f $units/$tunnel ]]; then ctl enable --now "$tunnel"; fi
+if [[ $web != local ]]; then
+  ctl enable "$tunnel"
+  ctl restart "$tunnel"
+fi
 # The worker enables each VM only after it verifies startup and isolation.
 ctl enable "$worker"
 ctl restart "$worker"

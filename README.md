@@ -14,7 +14,7 @@ A self-hosted web app for working with Pi agents from a phone or computer. Each 
 
 Use Linux with systemd and logind, mise, and a non-root login account with a systemd user session. The host needs access to Node and npm downloads. FFmpeg for voice and `qrencode` for pairing QR codes are optional
 
-Tailscale is not required on the web host or VM hosts. A separate VM host needs private SSH access to the web host. A KVM worker on the web host can use loopback
+Tailscale is not required on the web host or VM hosts
 
 Stop any manually started web client. On the web host, review the checkout, then run these commands from its root as the account that will own the service:
 
@@ -28,6 +28,20 @@ Setup installs dependencies with the pinned Node version and enables both `cloud
 ## Register a VM host
 
 Use [Linux KVM](docs/linux-kvm.md) on Debian or Ubuntu ARM64 or x86-64. [Lima on Apple silicon](docs/arm64.md) and [Proxmox VE](docs/proxmox.md) are also supported. New member grants require a running Linux KVM VM with verified network isolation. Existing agents and grants do not migrate automatically
+
+### Set up the remote host tunnel
+
+Lima, remote Linux KVM and Proxmox require this tunnel. For KVM on the web host, use `local` at registration and skip SSH. Run the commands from a trusted checkout. On the VM host, run as the non-root Lima owner on Mac or as root on Linux. Replace `WEB_HOST` with the web host's literal DNS name or IPv4 address, not an SSH alias, username or URL. The VM host must reach the web host over private SSH on port 22
+
+1. On the VM host, run `bash ops/web-tunnel.sh key`. This generates a dedicated Ed25519 private key at `~/.ssh/cloud-agents-tunnel` and prints only its public key. Keep the private key on the VM host. Give the public key to a trusted administrator as `host-ed25519.pub`
+2. On the Linux web host, the administrator runs `sudo bash ops/authorize-tunnel.sh < host-ed25519.pub`. This authorizes forwarding through the dedicated `cloud-agents-tunnel` account, not shell access
+3. Get the web host's `/etc/ssh/ssh_host_ed25519_key.pub` through a trusted administrator channel. Save it as `web-host-ed25519.pub`. On the VM host, run `bash ops/web-tunnel.sh pin WEB_HOST < web-host-ed25519.pub`, then `bash ops/web-tunnel.sh check WEB_HOST`
+
+The administrator script requires an active OpenSSH service with PAM. It adds a final `Match User` block to `/etc/ssh/sshd_config`, checks the policy and reloads SSH. It stores public keys in `/etc/ssh/cloud-agents-tunnel.keys`. The client checks that SSH denies sessions and allows the management forward. During recovery the web service can be offline. Keep the pin file `~/.ssh/cloud-agents-tunnel.known_hosts` until you independently verify a host key change
+
+Before updating an existing remote worker, complete the steps above. Keep its host ID. On Mac, register again only if the saved destination is not the literal web host. On remote KVM, put the literal web host on one line in root-owned `/var/lib/cloud-agents-kvm/web-host`. On Proxmox, set `web` in `/var/lib/cloud-agents-proxmox/config.json` to that host. Run the update and verify reconnection before revoking the old key
+
+The tunnel forwards only VM host `127.0.0.1:4311` to web host `127.0.0.1:4310`. Keep port 4311 free on the VM host. Port 4310 is a privileged management and runner endpoint. Keep it on loopback and never expose it to browsers or guests. Never give an agent guest SSH access to a VM host or the web host. Use separate operator SSH accounts and keys for deployment
 
 ### Trust the worker relay
 
@@ -65,7 +79,7 @@ In **Settings → Backups**, make or schedule a [full backup](docs/installation-
 
 ## Connect a runner
 
-Use the [ARM64 VM guide](docs/arm64.md) for an agent with shell and file tools. For a standalone demo, open `ssh -NT -L 127.0.0.1:4311:127.0.0.1:4310 WEB_HOST` from the agent host. In a separate shell on that host, run these commands from the repository root:
+Use the [ARM64 VM guide](docs/arm64.md) for an agent with shell and file tools. For a standalone demo, [set up the remote host tunnel](#set-up-the-remote-host-tunnel) on the trusted host that will run the demo, then run `bash ops/web-tunnel.sh run WEB_HOST` there. In a separate shell on that host, run these commands from the repository root:
 
 ```sh
 mise exec -- npm ci --prefix apps/runner
@@ -78,7 +92,7 @@ The standalone demo uses a simulated model and needs no provider connection. Its
 
 For direct browser access, run a private HTTPS reverse proxy on the web host. Restrict access to your private network and use a certificate that your browsers trust. Set the minimum TLS version to 1.2 or later. Forward to **`http://127.0.0.1:4312`**, preserve the original `Host` header and support WebSocket upgrades. Never expose port 4310 through a reverse proxy or public route. It accepts trusted runner connections without authentication
 
-Alternatively, on the browser device, keep `ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST` open and visit <http://127.0.0.1:4310>. Pair at the URL you will use. Each origin needs its own browser credentials
+Alternatively, on the browser device, keep `ssh -NT -L 127.0.0.1:4312:127.0.0.1:4312 BROWSER_SSH_DEST` open. Use a web host SSH login authorized for browser forwarding, not `cloud-agents-tunnel`. Run a loopback HTTPS reverse proxy on the browser device with `http://127.0.0.1:4312` as its upstream. Pair at the proxy's HTTPS URL. Each origin needs its own browser credentials
 
 If no admin device is paired, run `mise exec -- node ~/.local/share/cloud-agents-client/current/apps/client/auth.ts bootstrap` from the checkout on the web host as the service user. Keep the code private. Enter it with a device name in the browser within 10 minutes. This first device is an administrator. Keep a private admin browser paired for recovery. If no admin browser is usable, see [installation recovery](docs/installation-backups.md#recover-onto-a-clean-installation)
 

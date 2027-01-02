@@ -25,9 +25,8 @@ git archive "$revision" -- apps/client apps/runner packages/protocol ops mise.to
   bash -c "$deploy" -- "$revision"
 
 printf '\n%s\n' \
-  'Browser access through SSH: ssh -NT -L 127.0.0.1:4310:127.0.0.1:4310 WEB_HOST' \
-  'Then open http://127.0.0.1:4310 on the browser device.' \
-  'For direct access, use a private HTTPS reverse proxy to http://127.0.0.1:4312.' \
+  'For browser access, use a private HTTPS reverse proxy to http://127.0.0.1:4312.' \
+  'For remote VM hosts, follow Set up the remote host tunnel in README.md.' \
   'Preserve the Host header and allow WebSocket upgrades. Never expose port 4310.' \
   'Pair at the URL you will use. Browser credentials do not transfer between hosts.' \
   'To enable the broker for configured VM hosts, run mise run update from the operator checkout.' \

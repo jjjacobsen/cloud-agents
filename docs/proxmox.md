@@ -54,16 +54,14 @@ The template must be local to the node, use one `scsi0` root disk and a `virtio`
 
 ## Enable the worker
 
-Set up an outbound SSH alias on the node, such as `web-private`. Use a dedicated tunnel key and pin the web host SSH key. For this key, use `restrict,port-forwarding,permitopen="127.0.0.1:4310",command="/bin/false"` in `authorized_keys`. Configure the tunnel account to allow only local TCP forwarding and no Unix socket forwarding. The worker uses SSH with no remote session and binds `127.0.0.1:4311` on the node. The web service's runner listener stays on loopback at port `4310`. Do not put either listener behind a public proxy
-
-On the private Proxmox console, from the trusted checkout, run:
+Complete the [required remote host tunnel setup](../README.md#set-up-the-remote-host-tunnel) as root on the node. Use the web host's literal DNS name or IPv4 address. On the private Proxmox console, from the trusted checkout, run:
 
 ```sh
-bash ops/enable-proxmox.sh web-private --host compute-1 --template 9000 --subnet 10.20.30.0/24
+bash ops/enable-proxmox.sh web.example.test --host compute-1 --template 9000 --subnet 10.20.30.0/24
 systemctl status cloud-agents-proxmox.service
 ```
 
-Use the private subnet that DHCP assigns to `net0`. Port `4311` must be free on the node. [Trust the worker relay](../README.md#trust-the-worker-relay) on the web host. Verify the host in **Settings → System** before creating an agent. The worker keeps source, VM ownership records, and unique guest SSH identities in `/var/lib/cloud-agents-proxmox`. It pins each guest host key through the guest agent and forwards only that guest's runner and broker WebSockets. Guest SSH does not grant access to the worker's keys or the Proxmox management listener
+Use the private subnet that DHCP assigns to `net0`. [Trust the worker relay](../README.md#trust-the-worker-relay) on the web host. Verify the host in **Settings → System** before creating an agent. The worker keeps source, VM ownership records, and unique guest SSH identities in `/var/lib/cloud-agents-proxmox`. It pins each guest host key through the guest agent and forwards only that guest's runner and broker WebSockets. Guest SSH does not grant access to the worker's keys or the Proxmox management listener
 
 ## Maintain and back up
 

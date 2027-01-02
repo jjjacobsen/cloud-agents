@@ -59,7 +59,7 @@ stage_host() (
   stage=$(mktemp -d "$dir/.template-XXXXXXXX")
   trap 'rm -rf "$stage"' EXIT
   mkdir "$stage/source"
-  pack_source ops/android-policy.json ops/{allow-sudo,android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm}.sh \
+  pack_source ops/android-policy.json ops/{allow-sudo,android,android-guest,cloud-device,build-android,create-vm,duplicate-vm,enable-mac,tunnel,update-vm,web-tunnel}.sh \
     ops/{host,archive,runner-link,relay-key}.ts |
     (umask 022; COPYFILE_DISABLE=1 tar -xf - -C "$stage/source")
   if [[ ! -f $stage/source/packages/protocol/REVISION ]]; then
@@ -92,6 +92,12 @@ tunnel_script() {
   else
     printf '%s\n' "$dir/ops/tunnel.sh"
   fi
+}
+
+stage_standalone() {
+  mkdir -p "$dir/ops"
+  install -m 755 ops/{web-tunnel,tunnel}.sh "$dir/ops/"
+  install -m 644 ops/runner-link.ts "$dir/ops/runner-link.ts"
 }
 
 write_plist() {
@@ -159,15 +165,33 @@ refresh_host() {
     echo 'No matching host worker registration.' >&2
     return 1
   fi
-  local node changed relay refresh=no
+  local web_label=local.cloud-agents.web web
+  local web_plist="$agents/$web_label.plist" web_target="$domain/$web_label"
+  if [[ ! -f $web_plist || $(plutil -extract ProgramArguments.0 raw "$web_plist") != /bin/bash ||
+      $(plutil -extract ProgramArguments.1 raw "$web_plist") != "$dir/current/ops/tunnel.sh" ||
+      $(plutil -extract ProgramArguments.2 raw "$web_plist") != web ]] ||
+      ! web=$(plutil -extract ProgramArguments.3 raw "$web_plist"); then
+    echo 'No matching web tunnel registration. Re-register with WEB_HOST --host HOST_ID.' >&2
+    return 1
+  fi
+  /bin/bash ops/web-tunnel.sh check "$web"
+
+  local node changed relay refresh=no web_changed=no
   export MISE_TRUSTED_CONFIG_PATHS="$PWD"
   mise install node
   node=$(mise where node)/bin/node
-  if [[ ! -f $dir/broker-relay.key ]] || ! cmp -s ops/tunnel.sh "$dir/current/ops/tunnel.sh" ||
-      ! cmp -s ops/runner-link.ts "$dir/current/ops/runner-link.ts"; then
-    refresh=yes
+  if ! cmp -s ops/tunnel.sh "$dir/current/ops/tunnel.sh"; then
+    refresh=yes web_changed=yes
   fi
+  if ! cmp -s ops/web-tunnel.sh "$dir/current/ops/web-tunnel.sh"; then web_changed=yes; fi
+  if [[ ! -f $dir/broker-relay.key ]] || ! cmp -s ops/runner-link.ts "$dir/current/ops/runner-link.ts"; then refresh=yes; fi
   changed=$(stage_host "$node")
+  if [[ -f $dir/ops/tunnel.sh ]]; then stage_standalone; fi
+  if ! launchctl print "$web_target" >/dev/null 2>&1; then
+    launchctl bootstrap "$domain" "$web_plist"
+  elif [[ $web_changed == yes ]]; then
+    launchctl kickstart -k "$web_target"
+  fi
   relay=$("$node" "$dir/current/ops/relay-key.ts" provision "$host" "$dir/broker-relay.key")
   printf '%s\n' "$node" > "$dir/node"
   if [[ $(plutil -extract ProgramArguments.0 raw "$plist") != "$node" || $(plutil -extract ProgramArguments.1 raw "$plist") != "$worker" ]]; then
@@ -211,16 +235,19 @@ main() {
   done
 
   cd "$(dirname "$0")/.."
+  /bin/bash ops/web-tunnel.sh check "$web"
   local node relay
   node=$(node24)
   mac_setup
   if [[ -n $host ]]; then
     stage_host "$node" >/dev/null
+    if [[ -f $dir/ops/tunnel.sh ]]; then stage_standalone; fi
     relay=$("$node" "$dir/current/ops/relay-key.ts" provision "$host" "$dir/broker-relay.key")
-  elif [[ ! -f $dir/current/ops/tunnel.sh ]]; then
-    mkdir -p "$dir/ops"
-    install -m 755 ops/tunnel.sh "$dir/ops/tunnel.sh"
-    install -m 644 ops/runner-link.ts "$dir/ops/runner-link.ts"
+  elif [[ -f $dir/current/ops/tunnel.sh ]]; then
+    echo 'Re-register the managed worker with WEB_HOST --host HOST_ID.' >&2
+    return 1
+  else
+    stage_standalone
   fi
 
   printf '%s\n' "$node" > "$dir/node"

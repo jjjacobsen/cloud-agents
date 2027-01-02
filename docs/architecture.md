@@ -68,13 +68,15 @@ Agent access includes viewing and control of the browser and attached Android em
 
 ## Access without accounts
 
-Networking determines which devices can reach the host. HTTPS authenticates the host and encrypts traffic. Pairing authorizes a browser profile, not the whole physical device. The [web client](../README.md#pair-a-browser) stores credential hashes and grants in its own SQLite database. Only the browser listener goes behind the HTTPS proxy. Runner links still depend on trusted SSH tunnels
+Networking determines which devices can reach the host. HTTPS authenticates the host and encrypts traffic. Pairing authorizes a browser profile, not the whole physical device. The [web client](../README.md#pair-a-browser) stores credential hashes and grants in its own SQLite database. The private HTTPS proxy uses browser port 4312, not the privileged management and runner port 4310. Both listen on web host loopback
 
 [Proxmox VE](proxmox.md) uses a separate privileged worker per node, a local AMD64 template and a per-VM SSH identity. The worker verifies ownership before VM operations. It uses the same scoped runner link as Lima. Proxmox backups stay outside the client
 
 [Linux KVM](linux-kvm.md) uses a privileged worker and native QEMU guests on ARM64 or x86-64. QEMU runs under a dedicated unprivileged account. User-mode NAT and host egress filtering limit guest routes without a shared bridge. The worker checks the installed policy and QEMU process, and uses a pinned per-VM SSH identity before opening the runner link. This is not a guarantee of total isolation. The default Lima configuration does not block all LAN or VPN destinations
 
-The VM host forwards only the WebSocket upgrade for each VM's own runner ID through its guest socket. Host workers use the trusted loopback listener directly or through a private SSH tunnel. The host controller and its staged template stay outside the guest VMs. Only an administrator can request creation, and the worker accepts a generated VM ID and resource sizes, not shell commands, paths or an image URL. An administrator can delete only a stopped VM after confirming its name. The web host retires the ID after success. The web process does not need VM host SSH keys. Ownership is tied to host ID and type. There is no automatic migration or failover
+The VM host forwards only scoped runner and broker WebSocket upgrades through each guest's socket. KVM on the web host uses port 4310 directly. Lima, remote KVM and Proxmox use a [required forwarding-only SSH tunnel](../README.md#set-up-the-remote-host-tunnel) from host loopback port 4311 to web loopback port 4310. The dedicated tunnel key gives access to that privileged endpoint, not a shell. Keep operator deployment SSH separate. Never give agent guests SSH access to either host
+
+The host controller and its staged template stay outside the guest VMs. Only an administrator can request creation, and the worker accepts a generated VM ID and resource sizes, not shell commands, paths or an image URL. An administrator can delete only a stopped VM after confirming its name. The web host retires the ID after success. The web process does not need VM host SSH keys. Ownership is tied to host ID and type. There is no automatic migration or failover
 
 Each installation has its own trust records. No central login, organization directory, or private network required. Before internet access:
 
