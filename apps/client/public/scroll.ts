@@ -48,13 +48,17 @@ export function setupScroll(timeline: HTMLElement) {
 
   // Ignore the tail of a fling until wheel events stop or a new gesture starts.
   function release() {
+    unlock();
+    // Restoring Chrome's scrollbar can rewrap the last message.
+    scrollToBottom();
+  }
+
+  function unlock() {
     clearTimeout(releaseTimer);
     releaseTimer = undefined;
     timeline.style.overflowY = '';
     timeline.removeEventListener('wheel', blockMomentum);
     timeline.removeEventListener('scroll', scrollToBottom);
-    // Restoring Chrome's scrollbar can rewrap the last message.
-    scrollToBottom();
     timeline.removeEventListener('pointerdown', release);
     document.removeEventListener('keydown', release);
   }
@@ -89,5 +93,18 @@ export function setupScroll(timeline: HTMLElement) {
   resize.observe(timeline);
   resize.observe(timeline.querySelector('.thread')!);
 
-  return { update, isFollowing: () => following, followResponse };
+  function reset() {
+    if (releaseTimer !== undefined) unlock();
+    response = null;
+    bypassLimit = false;
+    scrollToBottom();
+  }
+
+  function restore(row: Element, offset: number) {
+    timeline.scrollTop += row.getBoundingClientRect().top - timeline.getBoundingClientRect().top - offset;
+    stoppedAt = timeline.scrollTop;
+    button.hidden = following = false;
+  }
+
+  return { update, reset, restore, isFollowing: () => following, followResponse };
 }

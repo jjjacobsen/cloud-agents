@@ -35,6 +35,8 @@ type Submission = Omit<ClientMessage, 'author' | 'images'> & { feedback?: true; 
 type Outbox = { newThread?: true; recipient?: string; options?: Submission['options']; draft: string; images: DraftImage[]; pending: Submission[]; error: string };
 type Message = View['messages'][number];
 type TimelineMessage = Message & { toolCalls?: Message[] };
+type ReadingPosition = { id: string; entryId?: number; offset: number };
+type RecentChat = { agent: string; view: View };
 
 const pairScreen = document.querySelector<HTMLElement>('#pair-screen')!;
 const pairForm = document.querySelector<HTMLFormElement>('#pair-form')!;
@@ -164,9 +166,15 @@ let inviteRevision = 0;
 let stopDirectory: (() => void) | undefined;
 let stopLive: (() => void) | undefined;
 let live: WebSocket | undefined;
+let liveView: View | undefined;
 let view: View | undefined;
 let timelineMessages: TimelineMessage[] = [];
-const readingPositions = new Map<string, { id: string; offset: number }>();
+const recentChats = new Map<string, RecentChat>();
+const readingPositions = new Map<string, ReadingPosition>();
+let cacheableAgents = new Set<string>();
+let previewChat: RecentChat | undefined;
+let previewScrollTop = 0;
+let historyRestore: AbortController | undefined;
 const outboxes = new Map<string, Outbox>();
 const attaching = new WeakSet<Outbox>();
 let outbox = loadOutbox();
@@ -260,7 +268,7 @@ feedbackButton.onclick = () => {
   if (!agent || !device || voiceBusy) return;
   const dialog = openFeedback(agent, (text, submit) => {
     if (!text || currentDevice?.id !== device.id || feedbackAgent()?.id !== agent.id) return;
-    if (submit && live?.readyState === WebSocket.OPEN && !view?.modelRequired) {
+    if (submit && live?.readyState === WebSocket.OPEN && liveView && !liveView.modelRequired) {
       const request: Submission = { type: 'submit', id: crypto.randomUUID(), text, feedback: true };
       outbox.pending.push(request);
       saveOutbox();
@@ -457,12 +465,12 @@ function resizePrompt() {
 new ResizeObserver(resizePrompt).observe(promptMeasure);
 
 function activeRun() {
-  const run = view?.run;
+  const run = liveView?.run;
   if (run?.status === 'running' || run?.status === 'finishing') return run;
 }
 
 function updateSend() {
-  const connected = live?.readyState === WebSocket.OPEN;
+  const connected = Boolean(liveView) && live?.readyState === WebSocket.OPEN;
   const draft = Boolean(prompt.value.trim() || outbox.images.length);
   const stop = connected && !voiceBusy && !draft && Boolean(activeRun());
   const type = stop ? 'button' : 'submit';
@@ -475,7 +483,7 @@ function updateSend() {
   feedbackButton.disabled = !connected || voiceBusy;
   updateAttachments(prompt.disabled || voiceBusy || preparing, preparing);
   send.disabled = !connected || !stop &&
-    ((!voice.recording && (!draft || voiceBusy)) || view?.modelRequired || preparing ||
+    ((!voice.recording && (!draft || voiceBusy)) || liveView?.modelRequired || preparing ||
       Boolean(outbox.newThread && outbox.pending.length) || Boolean(imageLimit(outbox.images)));
 }
 
@@ -824,6 +832,7 @@ function renderMetadata(next: View) {
   if (next.thread?.name !== view?.thread?.name || next.thread?.started !== view?.thread?.started) renderThreadHeader(next.thread);
   compacting.hidden = !live || !next.compacting;
   if (git.textContent !== (next.gitStatus ?? '')) git.textContent = next.gitStatus ?? '';
+  if (view && next.modelRequired === view.modelRequired && JSON.stringify(next.context) === JSON.stringify(view.context)) return;
   if (next.modelRequired) {
     context.textContent = '';
     if (currentDevice && selected) {
@@ -832,18 +841,17 @@ function renderMetadata(next: View) {
       link.textContent = 'Set model';
       modelInfo.replaceChildren('Model not set · ', link);
     } else modelInfo.textContent = 'Model not set';
-  }
-  if (next.context && JSON.stringify(next.context) !== JSON.stringify(view?.context)) {
+  } else if (next.context) {
     const { usedTokens, contextWindow, provider, modelId, thinking } = next.context;
     const limit = contextWindow % 1000 === 0 ? `${contextWindow / 1000}k` : contextWindow.toLocaleString();
     context.textContent = `${usedTokens.toLocaleString()}/${limit}`;
     context.dataset.warning = String(usedTokens >= 100000);
     modelInfo.textContent = `(${provider}) ${modelId} · ${thinking}`;
-  }
+  } else context.textContent = modelInfo.textContent = '';
 }
 
 let frame = 0;
-let latest: View;
+let latest: View | undefined;
 
 earlier.addEventListener('click', async () => {
   const before = view?.firstEntry;
@@ -889,18 +897,63 @@ earlier.addEventListener('click', async () => {
   }
 });
 
-function rememberReadingPosition(chat: Chat) {
-  if (conversation.hidden) return;
-  const key = chatKey(chat);
-  if (scroll.isFollowing()) {
-    readingPositions.delete(key);
-    return;
-  }
+function readingPosition(): ReadingPosition | undefined {
+  if (conversation.hidden || scroll.isFollowing()) return;
   const top = timeline.getBoundingClientRect().top;
-  const index = Array.from(messages.children).findIndex(row => row.getBoundingClientRect().bottom > top);
-  if (index !== -1) {
-    readingPositions.set(key, { id: timelineMessages[index].id, offset: messages.children[index].getBoundingClientRect().top - top });
+  for (const [index, row] of Array.from(messages.children).entries()) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > top) {
+      const { id, entryId } = timelineMessages[index];
+      return { id, entryId, offset: rect.top - top };
+    }
   }
+}
+
+function matchesPosition(row: Message, position: ReadingPosition) {
+  return row.id === position.id || position.entryId !== undefined && row.entryId !== undefined &&
+    row.entryId <= position.entryId && position.entryId <= (row.toolGroup?.lastEntry ?? row.entryId);
+}
+
+function currentReadingPosition() {
+  if (selected && (!view || previewChat && timeline.scrollTop === previewScrollTop)) return readingPositions.get(chatKey(selected));
+  return readingPosition();
+}
+
+function rememberChat(chat: Chat) {
+  if (conversation.hidden || !cacheableAgents.has(chat.id) || outbox.newThread) return;
+  const key = chatKey(chat);
+  const position = currentReadingPosition();
+  if (position) readingPositions.set(key, position);
+  else readingPositions.delete(key);
+  if (previewChat || !view || live?.readyState !== WebSocket.OPEN) return;
+
+  // Keep a contiguous window near the reader, or the latest rows when following.
+  // Image references are URLs by ID, not image bytes or detached DOM nodes.
+  const rows = view.messages;
+  const anchor = position ? rows.findIndex(row => matchesPosition(row, position)) : -1;
+  const limit = 256 * 1024;
+  let budget = limit;
+  let end = anchor === -1 ? rows.length : anchor;
+  while (end < rows.length && end < anchor + 50) {
+    const size = JSON.stringify(rows[end]).length;
+    if (size > budget || end > anchor && size > budget - limit / 2) break;
+    budget -= size;
+    end++;
+  }
+  let start = end;
+  while (start > 0 && end - start < 100) {
+    const size = JSON.stringify(rows[start - 1]).length;
+    if (size > budget) break;
+    budget -= size;
+    start--;
+  }
+  const { thread, status, context, modelRequired, gitStatus } = view;
+  const snapshot: View = { thread, status, context, modelRequired, gitStatus, queue: [],
+    messages: rows.slice(start, end).filter(row => row.role !== 'tool' || row.entryId !== undefined),
+    firstEntry: rows[start]?.entryId, hasEarlier: start > 0 || view.hasEarlier };
+  recentChats.delete(key);
+  recentChats.set(key, { agent: chat.id, view: snapshot });
+  if (recentChats.size > 5) recentChats.delete(recentChats.keys().next().value!);
 }
 
 function renderQueue(next: View) {
@@ -950,27 +1003,83 @@ function renderQueue(next: View) {
   }
 }
 
-function scheduleView(next: View) {
-  if (frame && latest.threadUpdates) next = { ...next, threadUpdates: [...latest.threadUpdates, ...next.threadUpdates ?? []] };
+function overlaps(previous: View, start: number) {
+  return previous.messages.some(row => row.entryId !== undefined && row.entryId >= start);
+}
+
+function retainEarlier(previous: View, next: View) {
+  const start = next.firstEntry;
+  if (!next.hasEarlier || start === undefined || !overlaps(previous, start)) return next;
+  const prior = previous.messages.filter(row => row.entryId !== undefined && row.entryId < start).map(row => {
+    const update = row.thread && next.threadUpdates?.findLast(item => item.thread.id === row.thread!.id);
+    return update ? { ...row, ...update } : row;
+  });
+  return prior.length ? { ...next, firstEntry: prior[0].entryId, hasEarlier: previous.hasEarlier, messages: [...prior, ...next.messages] } : next;
+}
+
+function retainsPosition(start: number, position: ReadingPosition) {
+  return view && overlaps(view, start) && view.messages.some(row => matchesPosition(row, position));
+}
+
+async function restoreEarlier(next: View, socket: WebSocket, position: ReadingPosition, before: number) {
+  const controller = historyRestore = new AbortController();
+  const chat = selected!;
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  const pages: HistoryPage[] = [];
+  try {
+    // A bounded preview can end before the new snapshot. Fill the gap before replacing it.
+    do {
+      const page = await api<HistoryPage>(historyPath(chat, before), undefined, signal);
+      pages.push(page);
+      if (!page.hasEarlier || !page.firstEntry) break;
+      before = page.firstEntry;
+    } while (pages.length < 10 && !signal.aborted && before > position.entryId! && !retainsPosition(before, position));
+  } catch {
+    // Leave history paging available if the automatic restore cannot finish.
+  }
+  if (historyRestore !== controller) return;
+  historyRestore = undefined;
+  const fresh = latest!;
+  latest = undefined;
+  const oldest = !controller.signal.aborted && pages.at(-1);
+  const restored = oldest ? { ...next, firstEntry: oldest.firstEntry ?? before, hasEarlier: oldest.hasEarlier,
+    messages: [...pages.reverse().flatMap(page => page.messages), ...next.messages] } : next;
+  renderLive(fresh, socket, currentReadingPosition(), fresh === next ? restored : retainEarlier(restored, fresh));
+}
+
+function scheduleView(next: View, socket: WebSocket) {
+  if (latest?.threadUpdates) next = { ...next, threadUpdates: [...latest.threadUpdates, ...next.threadUpdates ?? []] };
   latest = next;
-  if (!frame) frame = requestAnimationFrame(() => {
+  if (!frame && !historyRestore) frame = requestAnimationFrame(() => {
     frame = 0;
-    renderView(latest);
+    const fresh = latest!;
+    const position = liveView ? undefined : currentReadingPosition();
+    const start = fresh.firstEntry;
+    if (position?.entryId !== undefined && fresh.hasEarlier && start !== undefined && start > position.entryId && !retainsPosition(start, position)) {
+      void restoreEarlier(fresh, socket, position, start);
+      return;
+    }
+    latest = undefined;
+    renderLive(fresh, socket, position);
   });
 }
 
-function renderView(next: View) {
-  const following = !view || scroll.isFollowing();
-  // Retain rows the reader has scrolled back to. Drop old rows in batches when following live output.
-  const start = next.firstEntry;
-  if (view && next.hasEarlier && start !== undefined && (!following || timelineMessages.length < 100 || earlier.disabled)
-      && view.messages.some(row => row.entryId !== undefined && row.entryId >= start)) {
-    const prior = view.messages.filter(row => row.entryId !== undefined && row.entryId < start).map(row => {
-      const update = row.thread && next.threadUpdates?.findLast(item => item.thread.id === row.thread!.id);
-      return update ? { ...row, ...update } : row;
-    });
-    next = { ...next, firstEntry: view.firstEntry, hasEarlier: view.hasEarlier, messages: [...prior, ...next.messages] };
+function renderLive(next: View, socket: WebSocket, position?: ReadingPosition, displayed = next) {
+  if (live !== socket) return;
+  const retry = !liveView;
+  liveView = next;
+  previewChat = undefined;
+  threadError.hidden = true;
+  if (retry) {
+    earlier.disabled = false;
+    earlier.textContent = 'Load earlier messages';
   }
+  renderView(displayed, position, retry);
+}
+
+function renderView(next: View, position?: ReadingPosition, reconciling = false) {
+  // Retain rows the reader has scrolled back to. Drop old rows in batches when following live output.
+  if (view && (position || !scroll.isFollowing() || timelineMessages.length < 100 || earlier.disabled)) next = retainEarlier(view, next);
   earlier.hidden = !next.hasEarlier;
   renderMetadata(next);
   // Most streamed frames change only the last row.
@@ -1039,20 +1148,17 @@ function renderView(next: View) {
   const last = next.messages.at(-1);
   const previous = view?.messages.at(-1);
   // The runner appends live text without an entry ID, then commits it with the same message ID.
-  const response = last?.role === 'assistant' && !last.thread &&
+  const response = live && last?.role === 'assistant' && !last.thread &&
     (last.entryId === undefined || previous?.id === last.id && previous.entryId === undefined)
     ? messages.lastElementChild : null;
   const initial = !view;
   view = next;
   updateSend();
-  if (initial || contentChanged) scroll.followResponse(response, initial);
-  const position = initial && readingPositions.get(chatKey(selected!));
+  if (initial || contentChanged || reconciling) scroll.followResponse(response, initial || reconciling && !position);
   if (position) {
-    const index = rows.findIndex(message => message.id === position.id);
-    if (index !== -1) {
-      timeline.scrollTop += messages.children[index].getBoundingClientRect().top - timeline.getBoundingClientRect().top - position.offset;
-      scroll.update();
-    }
+    const index = rows.findIndex(message => matchesPosition(message, position));
+    if (index !== -1) scroll.restore(messages.children[index], position.offset);
+    else if (reconciling) scroll.followResponse(response, true);
   }
   markFinishedRead();
 }
@@ -1173,6 +1279,12 @@ function sendSubmission(request: Submission, socket: WebSocket, agent = selected
 
 function disconnectLive() {
   live = undefined;
+  liveView = undefined;
+  cancelAnimationFrame(frame);
+  frame = 0;
+  latest = undefined;
+  historyRestore?.abort();
+  historyRestore = undefined;
   stopTyping();
   typing.textContent = '';
   earlier.disabled = true;
@@ -1201,32 +1313,29 @@ function receiveLive(data: string, socket: WebSocket) {
     case 'view': {
       const next = chatView(message, selected!, outbox);
       if (!next) return;
-      const retry = !live;
-      live = socket;
-      threadError.hidden = true;
-      if (retry) {
-        earlier.disabled = false;
-        earlier.textContent = 'Load earlier messages';
+      if (!live) {
+        live = socket;
+        // Replay pending sends even when a background tab defers animation frames.
+        for (const request of outbox.pending) sendSubmission(request, socket);
       }
-      scheduleView(next);
-      if (retry) for (const request of outbox.pending) sendSubmission(request, socket);
+      scheduleView(next, socket);
       break;
     }
     case 'controlError':
-      if (view?.run?.id === message.id || view?.queueIds?.includes(message.id)) {
+      if (liveView?.run?.id === message.id || liveView?.queueIds?.includes(message.id)) {
         outbox.error = message.message;
         renderFeedback();
       }
       break;
     case 'threadError':
       if (message.thread !== selected?.thread) return;
-      cancelAnimationFrame(frame);
-      frame = 0;
+      evictRecentChats((_, key) => key === chatKey(selected!));
       threadError.textContent = message.message;
       threadError.hidden = false;
       disconnectLive();
       break;
     case 'offline':
+      clearRecentChats(selected!.id);
       disconnectLive();
       break;
     case 'ack':
@@ -1234,6 +1343,34 @@ function receiveLive(data: string, socket: WebSocket) {
       completeSubmission(message.id, message.type === 'error' ? message.message : undefined);
       break;
   }
+}
+
+function clearChatView() {
+  view = undefined;
+  timelineMessages = [];
+  earlier.hidden = true;
+  scroll.reset();
+  git.textContent = context.textContent = modelInfo.textContent = '';
+  messages.replaceChildren();
+  queuedPrompts.replaceChildren();
+  queue.open = false;
+  compacting.hidden = queue.hidden = empty.hidden = true;
+  renderThreadHeader();
+}
+
+function evictRecentChats(remove: (agent: string, key: string) => boolean) {
+  for (const [key, entry] of recentChats) if (remove(entry.agent, key)) recentChats.delete(key);
+  if (previewChat && remove(previewChat.agent, chatKey(selected!))) {
+    previewChat = undefined;
+    historyRestore?.abort();
+    clearChatView();
+  }
+}
+
+function clearRecentChats(agent?: string) {
+  if (agent === undefined) cacheableAgents.clear();
+  else cacheableAgents.delete(agent);
+  evictRecentChats(id => agent === undefined || id === agent);
 }
 
 function selectChat(agent: Chat | undefined) {
@@ -1257,43 +1394,43 @@ function selectChat(agent: Chat | undefined) {
   chatDialog?.close();
   closeImagePreview();
   stopTyping();
-  typing.textContent = '';
   stopLive?.();
   stopLive = undefined;
-  live = undefined;
+  disconnectLive();
   sending = Promise.resolve();
-  cancelAnimationFrame(frame);
-  frame = 0;
-  view = undefined;
-  timelineMessages = [];
-  earlier.hidden = threadError.hidden = true;
-  scroll.followResponse(null, true);
-  git.textContent = context.textContent = modelInfo.textContent = '';
-  messages.replaceChildren();
-  queuedPrompts.replaceChildren();
-  queue.open = false;
-  compacting.hidden = queue.hidden = empty.hidden = true;
+  previewChat = undefined;
+  threadError.hidden = true;
   outbox = loadOutbox(agent);
-  renderThreadHeader();
+  clearChatView();
   runs.restore(outbox.options, outbox.recipient);
   prompt.value = outbox.draft;
   prompt.disabled = !agent;
   renderAgent();
   updateDraftImages();
-  if (agent) connectChat(agent);
+  if (!agent) return;
+  connectChat(agent);
+  const key = chatKey(agent);
+  const cached = cacheableAgents.has(agent.id) && !outbox.newThread && recentChats.get(key);
+  if (cached) {
+    recentChats.delete(key);
+    recentChats.set(key, cached);
+    previewChat = cached;
+    renderView(cached.view, readingPositions.get(key));
+    previewScrollTop = timeline.scrollTop;
+  }
 }
 
 function connectChat(agent: Chat) {
   stopLive?.();
   disconnectLive();
   stopLive = connect(livePath(agent, outbox), receiveLive, code => {
+    disconnectLive();
     if (code === 4003) {
+      clearRecentChats(agent.id);
       agents = agents.filter(item => item.id !== agent.id);
       syncAgents();
       if (currentDevice && !currentDevice.admin) syncMemberSettings(currentDevice);
-      return;
-    }
-    disconnectLive();
+    } else evictRecentChats(id => id === agent.id);
   });
 }
 
@@ -1315,7 +1452,7 @@ function markFinishedRead() {
   const key = readRunPrefix() + id;
   // The directory and conversation use separate sockets. Wait until the receipt is rendered.
   if (localStorage.getItem(key) === finishedRunId ||
-      !view?.messages.some(row => row.run?.id === finishedRunId && row.run.status === 'finished')) return;
+      !liveView?.messages.some(row => row.run?.id === finishedRunId && row.run.status === 'finished')) return;
   localStorage.setItem(key, finishedRunId);
   renderSidebar();
   return true;
@@ -1330,7 +1467,7 @@ function syncAgents(fromRoute = false) {
   const thread = settingsSection || !fromRoute && current ? selected?.thread
     : new URLSearchParams(location.search).get('thread') || undefined;
   const next = agent && { ...agent, thread };
-  if (selected && (settingsSection || selected.id !== next?.id || selected.thread !== next?.thread)) rememberReadingPosition(selected);
+  if (selected && (settingsSection || selected.id !== next?.id || selected.thread !== next?.thread)) rememberChat(selected);
   home.hidden = Boolean(settingsSection || next);
   conversation.hidden = Boolean(settingsSection || !next);
   selectChat(next);
@@ -1428,6 +1565,7 @@ function publicSession(device: Device) {
 }
 
 async function apiResponse(path: string, body?: unknown, signal?: AbortSignal) {
+  const device = currentDevice;
   const response = await fetch(path, {
     redirect: 'manual', signal,
     ...(body === undefined ? {} : {
@@ -1439,7 +1577,12 @@ async function apiResponse(path: string, body?: unknown, signal?: AbortSignal) {
   if ((!currentDevice || publicSession(currentDevice)) && (response.type === 'opaqueredirect' ||
       (response.status === 401 || response.status === 403) && !response.headers.get('content-type')?.startsWith('application/json'))) {
     accessSignIn.hidden = false;
+    if (currentDevice === device) clearRecentChats();
     throw new Error('Sign in to Cloudflare again');
+  }
+  if (currentDevice === device) {
+    if (response.status === 401) clearRecentChats();
+    else if (response.status === 403 && path.startsWith('/api/history/')) clearRecentChats(decodeURIComponent(path.split('/')[3]));
   }
   if (response.ok) accessSignIn.hidden = true;
   return response;
@@ -1485,6 +1628,7 @@ function showPairing(error = '') {
   }
   outboxes.clear();
   readingPositions.clear();
+  clearRecentChats();
   agents = [];
   grantable.clear();
   agentLayout = undefined;
@@ -1519,6 +1663,7 @@ function showPairing(error = '') {
 }
 
 function startSession(profile: Device) {
+  clearRecentChats();
   currentDevice = profile;
   accessSignIn.hidden = true;
   inviteDevice.hidden = !profile.admin;
@@ -1562,6 +1707,8 @@ function startSession(profile: Device) {
     for (const agent of message.agents) {
       if (agent.status === 'offline') updateAgentCatalog(agent.id, undefined);
     }
+    cacheableAgents = new Set(message.agents.filter(agent => agent.status !== 'offline').map(agent => agent.id));
+    evictRecentChats(id => !cacheableAgents.has(id));
     agents = message.agents;
     agentLayout = message.layout;
     pendingJobs = message.pending ?? [];
@@ -1580,6 +1727,7 @@ function startSession(profile: Device) {
     if (disconnected) renderAgentSettings();
     if (reconnected) retryWorkspace();
   }, code => {
+    clearRecentChats();
     if (listState !== 'reconnecting' && listState !== 'disconnected') {
       listState = 'reconnecting';
       // Keep the last directory snapshot visible until the outage lasts five seconds.
@@ -2582,6 +2730,7 @@ document.addEventListener('visibilitychange', () => {
   else markFinishedRead();
 });
 window.addEventListener('focus', markFinishedRead);
+window.addEventListener('offline', () => clearRecentChats());
 window.addEventListener('storage', event => {
   if (currentDevice && event.storageArea === localStorage && (event.key === null || event.key.startsWith(readRunPrefix()))) renderSidebar();
 });
