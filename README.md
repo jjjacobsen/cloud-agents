@@ -92,7 +92,7 @@ For optional email sign-in on a public subdomain, see [Share through Cloudflare 
 
 ## Voice
 
-Install FFmpeg on the web host. In **Settings → Voice**, an administrator downloads the English Parakeet model once. Use HTTPS or localhost for microphone access. The microphone and optional keyboard shortcut apply only to this browser
+Install FFmpeg on the web host. In **Settings → Voice**, an administrator downloads the English Parakeet model once. Use HTTPS or localhost for microphone access. Choose shortcuts in **Settings → Key bindings**. The microphone and key bindings apply only to this browser
 
 On iPhone, open the site in Safari and select **Page Menu → More → Website Settings → Microphone → Allow**. A Home Screen web app may ask again after a restart. Keep it in the foreground for uninterrupted recording. If iOS interrupts the microphone, check the recovered draft for missing words. Closing or reloading the page loses unsaved audio
 

@@ -1,24 +1,12 @@
 import { enhanceSelect, refreshSelect } from './controls.ts';
 
-const shortcutKey = 'cloud-agents-voice-shortcut';
 const deviceKey = 'cloud-agents-voice-device';
 const maxBytes = 64 * 1024 * 1024;
 export const maxDuration = 60 * 60 * 1000;
 const formats = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
 
-const getVoiceShortcut = () => localStorage.getItem(shortcutKey) ?? '';
 const getVoiceDevice = () => localStorage.getItem(deviceKey) ?? '';
-const setVoiceShortcut = (shortcut: string) => localStorage.setItem(shortcutKey, shortcut);
 const setVoiceDevice = (deviceId: string) => localStorage.setItem(deviceKey, deviceId);
-
-function shortcutFor(event: KeyboardEvent): string {
-  const { ctrlKey, altKey, shiftKey, metaKey } = event;
-  if (!(ctrlKey || altKey || metaKey) || event.isComposing || event.getModifierState('AltGraph')) return '';
-  const key = event.key === ' ' ? 'Space' : /^(?:Key|Digit)([A-Z0-9])$/.exec(event.code)?.[1]
-    ?? (event.key.length === 1 ? event.key.toUpperCase() : event.key);
-  if (!/^(?:[A-Z0-9]|Space|Enter|Escape|F(?:[1-9]|1\d|2[0-4])|Arrow(?:Up|Down|Left|Right))$/.test(key)) return '';
-  return [ctrlKey && 'Ctrl', altKey && 'Alt', shiftKey && 'Shift', metaKey && 'Meta', key].filter(Boolean).join('+');
-}
 
 type VoiceDraft = { agentId: string; insert: (text: string, send: boolean) => void };
 
@@ -519,7 +507,9 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
     }
   }
 
-  function activate() {
+  function toggleRecording() {
+    if (!visibleAgent) return;
+    if (active && active.draft.agentId !== visibleAgent) return returnToOrigin();
     if (stage === 'idle') void start();
     else if (stage === 'recording') stop(active!);
     else if (stage === 'opening') cancel();
@@ -542,27 +532,16 @@ export function setupVoice(prompt: HTMLTextAreaElement, send: HTMLButtonElement,
   }
   prompt.addEventListener('input', dismissWarning);
   send.addEventListener('click', dismissWarning);
-  toggle.addEventListener('click', activate);
+  toggle.addEventListener('click', toggleRecording);
   discard.addEventListener('click', cancel);
   returnButton.addEventListener('click', returnToOrigin);
-  document.addEventListener('keydown', event => {
-    if (!visibleAgent || event.defaultPrevented || document.querySelector('.feedback-dialog[open]')) return;
-    const focus = document.activeElement;
-    if (focus !== prompt && focus instanceof HTMLElement && (focus.isContentEditable || focus.matches('input, textarea, select, [role="textbox"]'))) return;
-    const shortcut = shortcutFor(event);
-    if (!shortcut || shortcut !== getVoiceShortcut()) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.repeat) return;
-    if (active && active.draft.agentId !== visibleAgent) returnToOrigin();
-    else activate();
-  }, { capture: true });
   window.addEventListener('pagehide', event => {
     if (!event.persisted) cancel();
   });
   return {
     cancel() { interruptedDrafts.clear(); cancel(); },
     showAgent,
+    toggleRecording,
     send() { if (recordingHere) stop(active!, true); },
     get recording() { return recordingHere; },
     get agentId() { return active?.draft.agentId; },
@@ -575,8 +554,6 @@ function bindVoiceSettings() {
   const microphone = document.querySelector<HTMLSelectElement>('#voice-device')!;
   const detect = document.querySelector<HTMLButtonElement>('#voice-detect')!;
   const deviceError = document.querySelector<HTMLElement>('#voice-device-error')!;
-  const shortcut = document.querySelector<HTMLButtonElement>('#voice-shortcut')!;
-  const clear = document.querySelector<HTMLButtonElement>('#voice-clear')!;
   const download = document.querySelector<HTMLButtonElement>('#voice-download')!;
   const modelStatus = document.querySelector<HTMLElement>('#voice-model')!;
   enhanceSelect(microphone);
@@ -601,31 +578,6 @@ function bindVoiceSettings() {
 
   detect.onclick = () => void listMicrophones(true);
   microphone.onchange = () => setVoiceDevice(microphone.value);
-
-  function renderShortcut() {
-    shortcut.textContent = getVoiceShortcut() || 'Set shortcut';
-    clear.hidden = !getVoiceShortcut();
-  }
-
-  shortcut.onclick = () => {
-    shortcut.focus();
-    shortcut.textContent = 'Press Ctrl, Alt or Meta + a key';
-    shortcut.onkeydown = event => {
-      if (event.key === 'Tab') return;
-      event.preventDefault();
-      const value = shortcutFor(event);
-      if (value && !event.repeat) setVoiceShortcut(value);
-      if (value || event.key === 'Escape') shortcut.blur();
-    };
-  };
-  shortcut.onblur = () => {
-    shortcut.onkeydown = null;
-    renderShortcut();
-  };
-  clear.onclick = () => {
-    setVoiceShortcut('');
-    renderShortcut();
-  };
 
   type VoiceState = 'missing' | 'ready' | 'downloading' | 'unavailable';
   let poll: number | undefined;
@@ -653,7 +605,6 @@ function bindVoiceSettings() {
 
   download.onclick = () => void modelState(true, true);
   return (admin: boolean) => {
-    renderShortcut();
     void listMicrophones(false);
     void modelState(admin);
   };

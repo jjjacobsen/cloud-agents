@@ -85,7 +85,6 @@ button.voice-return {
   overflow-wrap: anywhere;
 }
 @media (max-width: 620px) {
-  #model-info { margin-inline-start: 0; }
   button.voice-return { inset-block: auto max(10px, env(safe-area-inset-bottom)); }
   body:has(#conversation:not([hidden])) button.voice-return { inset-block: 62px auto; }
 }

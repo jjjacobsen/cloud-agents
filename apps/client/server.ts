@@ -90,6 +90,7 @@ const files = new Map([
   ['/provisioning.ts', ['text/javascript', stripTypeScriptTypes(asset('provisioning.ts'))]],
   ['/voice-processor.js', ['text/javascript', asset('voice-processor.js')]],
   ['/voice.css', ['text/css', asset('voice.css')]],
+  ['/keybindings.ts', ['text/javascript', stripTypeScriptTypes(asset('keybindings.ts'))]],
   ['/voice.ts', ['text/javascript', stripTypeScriptTypes(asset('voice.ts'))]],
   ['/style.css', ['text/css', asset('style.css')]],
   ['/app.ts', ['text/javascript', stripTypeScriptTypes(asset('app.ts'))]],
@@ -460,7 +461,7 @@ function serve(req: IncomingMessage, res: ServerResponse) {
     return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(appShell);
   }
   if (path === '/icon.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(icon);
-  const page = /^\/(?:c\/[^/]+|settings\/(?:users|global|agents|instructions|automations|providers|usage|resources|hosts|backups|system|voice|notifications))\/?$/.test(path);
+  const page = /^\/(?:c\/[^/]+|settings\/(?:users|global|agents|instructions|automations|providers|usage|resources|hosts|backups|system|voice|keybindings|notifications))\/?$/.test(path);
   const file = files.get(page ? '/' : path);
   if (!file) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': file[0] + '; charset=utf-8' });

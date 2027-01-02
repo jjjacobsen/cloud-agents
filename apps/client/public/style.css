@@ -602,15 +602,37 @@ button:where(:not([data-route])) {
 button svg { width: 17px; }
 button:where(:not([data-route])):is(:hover, :focus-visible):not(:disabled) { background: var(--accent-hover); }
 button:disabled { background: var(--hover); color: var(--muted); cursor: default; }
-.composer-meta { min-block-size: calc(2lh + 4px); padding: 4px 3px 0; color: var(--muted); font-size: 12px; }
-.composer-stats { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
-.composer-stats, #git { font-family: var(--mono); }
-#git:empty, #context:empty, #model-info:empty { display: none; }
-#feedback:empty { display: none; }
-#model-info { margin-inline-start: auto; }
-#model-info { overflow-wrap: anywhere; }
+.composer-meta {
+  display: grid;
+  grid-template: 1lh / 19ch minmax(8ch, 1fr) minmax(0, max-content);
+  column-gap: 8px;
+  padding: 4px 3px 0;
+  color: var(--muted);
+  font: 12px/1.5 var(--mono);
+}
+:is(#context, #git, #model-info) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#context { grid-area: 1 / 1; }
 #context[data-warning="true"] { color: var(--warning); }
-#git { max-width: 100%; overflow-wrap: anywhere; }
+#git { grid-area: 1 / 2; }
+#model-info { grid-area: 1 / 3; justify-self: end; max-inline-size: 100%; }
+:where(#git:empty) + #model-info { grid-column: 2 / -1; }
+#model-info:has(> a) { display: flex; justify-content: end; gap: 1ch; }
+#model-info > a { flex: none; }
+#feedback:empty { display: none; }
+#feedback {
+  justify-self: end;
+  pointer-events: auto;
+  font-size: 12px;
+  color: var(--muted);
+  max-inline-size: min(100%, 28rem);
+  max-block-size: 28dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 6px 9px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--surface);
+}
 #feedback[data-error], .error, .save-status[data-error] { color: var(--error); overflow-wrap: anywhere; }
 
 .secondary:not(:disabled) { border: 1px solid var(--line); background: var(--surface); color: var(--accent); }
@@ -721,6 +743,16 @@ body.pairing { display: block; height: auto; }
 }
 form.settings-card { display: grid; gap: 12px; }
 .settings-card h3 { font-size: 16px; overflow-wrap: anywhere; }
+#keybindings { display: grid; gap: 12px; container-type: inline-size; }
+.keybindings-row { display: grid; grid-template-columns: 9rem minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; }
+.keybindings-value { color: var(--muted); font: 13px/1.5 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.keybindings-actions { display: flex; gap: 6px; }
+.keybindings-edit[aria-pressed="true"] { background: var(--accent-wash); }
+.keybindings-reset { justify-self: start; }
+@container (width < 32rem) {
+  .keybindings-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .keybindings-actions { grid-area: 1 / 2 / 3 / 3; }
+}
 #notifications .settings-card { margin-top: 20px; }
 #notifications ol { display: grid; gap: 6px; margin: 10px 0 0; padding-left: 22px; line-height: 1.5; }
 .settings-card label { display: grid; gap: 4px; min-width: 0; }
@@ -892,6 +924,8 @@ form.settings-card { display: grid; gap: 12px; }
   #scroll-to-bottom { width: 44px; min-height: 44px; }
   .queue > summary { min-height: 34px; }
   .queue li button { min-height: 44px; }
+  .composer-meta { grid-template: repeat(2, 1lh) / 19ch minmax(0, 1fr); }
+  #model-info { grid-area: 2 / 1 / 3 / -1; justify-self: start; }
   #thread-header time { display: none; }
   .thread-card { grid-template-columns: minmax(0, 1fr) 9ch auto; gap: 0 8px; }
   .thread-card time { grid-area: 2 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

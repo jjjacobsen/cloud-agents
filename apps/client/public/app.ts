@@ -6,6 +6,7 @@ import { clearPeople, refreshPeopleDevices, setupPeople, type UserDevice } from 
 import { setupResources } from './resources.ts';
 import { appendFeedback, openFeedback } from './feedback.ts';
 import { openViewer } from './viewer.ts';
+import { setupKeybindings, bindingFor } from './keybindings.ts';
 import { setupVoice, showVoiceSettings } from './voice.ts';
 import { renderMarkdown, type MarkdownImage } from './markdown.ts';
 import { closeBackups, setupBackups } from './backups.ts';
@@ -74,7 +75,7 @@ const initializedAgentTabs = new WeakSet<HTMLElement>();
 const noSettingsAgents = document.querySelector<HTMLElement>('#no-settings-agents')!;
 const deviceRow = document.querySelector<HTMLTemplateElement>('#device-row')!;
 const usersError = document.querySelector('#users-error')!;
-const memberSections = new Set(['users', 'agents', 'instructions', 'automations', 'providers', 'usage', 'voice', 'notifications']);
+const memberSections = new Set(['users', 'agents', 'instructions', 'automations', 'providers', 'usage', 'voice', 'keybindings', 'notifications']);
 const instructionsList = document.querySelector('#instructions-list')!;
 const instructionsTemplate = document.querySelector<HTMLTemplateElement>('#instructions-form')!;
 const instructionsStatus = document.querySelector<HTMLElement>('#instructions-status')!;
@@ -117,8 +118,8 @@ const threadError = document.querySelector<HTMLElement>('#thread-error')!;
 const threadCard = document.querySelector<HTMLTemplateElement>('#thread-card')!;
 const threadDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const context = document.querySelector<HTMLElement>('#context')!;
-const modelInfo = document.querySelector('#model-info')!;
-const git = document.querySelector('#git')!;
+const modelInfo = document.querySelector<HTMLElement>('#model-info')!;
+const git = document.querySelector<HTMLElement>('#git')!;
 const timeline = document.querySelector<HTMLElement>('#timeline')!;
 const scroll = setupScroll(timeline);
 const earlier = document.querySelector<HTMLButtonElement>('#load-history')!;
@@ -831,8 +832,12 @@ function updateMessage(group: Element, message: TimelineMessage, image: Markdown
 function renderMetadata(next: View) {
   if (next.thread?.name !== view?.thread?.name || next.thread?.started !== view?.thread?.started) renderThreadHeader(next.thread);
   compacting.hidden = !live || !next.compacting;
-  if (git.textContent !== (next.gitStatus ?? '')) git.textContent = next.gitStatus ?? '';
+  if (git.textContent !== (next.gitStatus ?? '')) {
+    git.textContent = next.gitStatus ?? '';
+    git.title = next.gitStatus ? `${next.gitStatus}\n${git.dataset.legend}` : '';
+  }
   if (view && next.modelRequired === view.modelRequired && JSON.stringify(next.context) === JSON.stringify(view.context)) return;
+  modelInfo.title = '';
   if (next.modelRequired) {
     context.textContent = '';
     if (currentDevice && selected) {
@@ -846,7 +851,7 @@ function renderMetadata(next: View) {
     const limit = contextWindow % 1000 === 0 ? `${contextWindow / 1000}k` : contextWindow.toLocaleString();
     context.textContent = `${usedTokens.toLocaleString()}/${limit}`;
     context.dataset.warning = String(usedTokens >= 100000);
-    modelInfo.textContent = `(${provider}) ${modelId} · ${thinking}`;
+    modelInfo.textContent = modelInfo.title = `(${provider}) ${modelId} · ${thinking}`;
   } else context.textContent = modelInfo.textContent = '';
 }
 
@@ -1350,7 +1355,7 @@ function clearChatView() {
   timelineMessages = [];
   earlier.hidden = true;
   scroll.reset();
-  git.textContent = context.textContent = modelInfo.textContent = '';
+  git.title = modelInfo.title = git.textContent = context.textContent = modelInfo.textContent = '';
   messages.replaceChildren();
   queuedPrompts.replaceChildren();
   queue.open = false;
@@ -2748,16 +2753,27 @@ function canFocusPrompt(event: Event) {
     !document.querySelector('dialog[open], :popover-open, .picker-menu:not([hidden])');
 }
 
+setupKeybindings();
 document.addEventListener('keydown', event => {
-  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey) return;
-  if (event.altKey) {
-    if (event.shiftKey || (event.code !== 'KeyJ' && event.code !== 'KeyK') || !currentDevice || settingsSection ||
-        document.querySelector('dialog[open], :popover-open, .picker-menu:not([hidden])')) return;
-    event.preventDefault();
-    navigate(agentSidebar.keyboardRoute(event.code === 'KeyJ' ? 1 : -1));
-    return;
+  if (!currentDevice || settingsSection) return;
+  const action = bindingFor(event);
+  if (!action || document.querySelector('dialog[open], :popover-open, .picker-menu:not([hidden])')) return;
+  if (action === 'record' || action === 'send') {
+    const focus = document.activeElement;
+    if (conversation.hidden || (focus !== prompt && focus instanceof HTMLElement &&
+        (focus.isContentEditable || focus.matches('input, textarea, select, [role="textbox"]')))) return;
   }
-  if (event.key.length !== 1) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.repeat && (action === 'record' || action === 'send')) return;
+  if (action === 'record') voice.toggleRecording();
+  else if (action === 'send') {
+    if (send.type === 'submit' && !send.disabled) send.click();
+  } else navigate(agentSidebar.keyboardRoute(action === 'next' ? 1 : -1));
+}, { capture: true });
+
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) return;
   if (event.key === ' ' && (event.target as HTMLElement).closest('button, a, summary, [role="button"], #queued-prompts')) return;
   if (canFocusPrompt(event)) prompt.focus({ preventScroll: true });
 });

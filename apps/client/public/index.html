@@ -163,6 +163,7 @@
                   <span id="compacting" hidden>Compacting…</span>
                   <span id="typing"></span>
                 </div>
+                <span id="feedback" role="status"></span>
                 <div class="chat-overlay-actions">
                   <button id="scroll-to-bottom" type="button" aria-label="Scroll to bottom" title="Scroll to bottom" aria-controls="timeline" hidden>
                     <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 5v10m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -226,12 +227,9 @@
             </button>
           </div>
           <div class="composer-meta">
-            <div id="git" title="↑ ahead · ↓ behind · * unstaged · ? untracked · + staged"></div>
-            <div class="composer-stats">
-              <span id="context"></span>
-              <span id="feedback" role="status"></span>
-              <span id="model-info"></span>
-            </div>
+            <span id="context"></span>
+            <span id="git" data-legend="↑ ahead · ↓ behind · * unstaged · ? untracked · + staged"></span>
+            <span id="model-info"></span>
           </div>
         </form>
       </footer>
@@ -291,6 +289,7 @@
           <button type="button" data-route="/settings/backups">Backups</button>
           <button type="button" data-route="/settings/system">System</button>
           <button type="button" data-route="/settings/voice">Voice</button>
+          <button type="button" data-route="/settings/keybindings">Key bindings</button>
           <button type="button" data-route="/settings/notifications">Notifications</button>
         </nav>
         <nav id="agent-settings-nav" aria-label="Agent settings" hidden>
@@ -379,13 +378,12 @@
               <label>Microphone<select id="voice-device" data-select-search><option value="">System default</option></select></label>
               <button class="secondary" id="voice-detect">Detect microphones</button>
               <p id="voice-device-error" role="alert" class="error" hidden></p>
-              <div class="save-actions">
-                <span>Record shortcut</span>
-                <button class="secondary" id="voice-shortcut">Set shortcut</button>
-                <button class="secondary" id="voice-clear" hidden>Clear</button>
-              </div>
             </section>
           </div>
+        </section>
+        <section data-section="keybindings" aria-labelledby="keybindings-title" hidden>
+          <h2 id="keybindings-title">Key bindings</h2>
+          <div id="keybindings" class="settings-card"></div>
         </section>
         <section data-section="users" aria-labelledby="users-title" hidden>
           <header class="users-heading">
