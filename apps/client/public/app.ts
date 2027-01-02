@@ -2600,7 +2600,15 @@ function canFocusPrompt(event: Event) {
 }
 
 document.addEventListener('keydown', event => {
-  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) return;
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey) return;
+  if (event.altKey) {
+    if (event.shiftKey || (event.code !== 'KeyJ' && event.code !== 'KeyK') || !currentDevice || settingsSection ||
+        document.querySelector('dialog[open], :popover-open, .picker-menu:not([hidden])')) return;
+    event.preventDefault();
+    navigate(agentSidebar.keyboardRoute(event.code === 'KeyJ' ? 1 : -1));
+    return;
+  }
+  if (event.key.length !== 1) return;
   if (event.key === ' ' && (event.target as HTMLElement).closest('button, a, summary, [role="button"], #queued-prompts')) return;
   if (canFocusPrompt(event)) prompt.focus({ preventScroll: true });
 });

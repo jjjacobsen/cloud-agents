@@ -602,7 +602,7 @@ button:where(:not([data-route])) {
 button svg { width: 17px; }
 button:where(:not([data-route])):is(:hover, :focus-visible):not(:disabled) { background: var(--accent-hover); }
 button:disabled { background: var(--hover); color: var(--muted); cursor: default; }
-.composer-meta { padding: 4px 3px 0; color: var(--muted); font-size: 12px; }
+.composer-meta { min-block-size: calc(2lh + 4px); padding: 4px 3px 0; color: var(--muted); font-size: 12px; }
 .composer-stats { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
 .composer-stats, #git { font-family: var(--mono); }
 #git:empty, #context:empty, #model-info:empty { display: none; }

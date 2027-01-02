@@ -210,6 +210,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
       const name = agent ? shortName(id, shared) : job!.name;
       const fullName = (job ?? agent)!.name;
       link.dataset.route = job ? provisioningPath(id) : agentPath(agent!);
+      link.toggleAttribute('data-pending', Boolean(job));
       link.setAttribute('aria-label', `${fullName}: ${label}${job ? '. View progress' : ''}`);
       link.setAttribute('aria-current', String(!job && id === selected));
       link.querySelector('.avatar')!.textContent = name.charAt(0).toUpperCase();
@@ -535,8 +536,23 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
     if (dialog.open) dialog.close();
   }
 
+  function keyboardRoute(direction: 1 | -1): string {
+    const ordered = Array.from(navLinks.querySelectorAll<HTMLButtonElement>('.agent:not([data-pending])'));
+    // Keep the selected agent's position even if its row is hidden.
+    const current = ordered.findIndex(link => link.getAttribute('aria-current') === 'true');
+    const start = current === -1 && direction === -1 ? ordered.length : current;
+    for (let index = start + direction; index >= 0 && index < ordered.length; index += direction) {
+      const link = ordered[index];
+      if (link.closest('[hidden]')) continue;
+      link.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      return link.dataset.route!;
+    }
+    return '/';
+  }
+
   return {
     close,
+    keyboardRoute,
     render(device: { id: string; admin: boolean } | undefined, entries: Agent[], nextLayout: AgentLayout | undefined, selected: string | undefined,
         state?: ListState, pendingJobs: PendingProvisioning[] = []) {
       const nextKey = device ? `cloud-agents-sidebar:${device.id}` : '';
