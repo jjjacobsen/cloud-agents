@@ -517,7 +517,8 @@ function renderMessage(message: TimelineMessage) {
   row.className = `message ${message.role}`;
   avatar.className = message.role === 'assistant' ? 'avatar agent-avatar' : 'avatar';
   avatar.setAttribute('aria-hidden', 'true');
-  avatar.textContent = { user: 'D', assistant: selected!.name.charAt(0).toUpperCase(), tool: '›_' }[message.role];
+  const author = message.role === 'user' ? message.author ?? 'User' : selected!.name;
+  avatar.textContent = message.role === 'tool' ? '›_' : Array.from(author)[0]?.toUpperCase() ?? '';
   content.className = 'message-content';
   if (message.activity) {
     row.classList.add('worker');
@@ -528,7 +529,7 @@ function renderMessage(message: TimelineMessage) {
   } else {
     const heading = document.createElement('h2');
     const text = document.createElement('div');
-    heading.textContent = message.role === 'user' ? message.author ?? 'Device' : selected!.name;
+    heading.textContent = author;
     text.className = message.role === 'user' ? 'message-text' : 'message-text markdown';
     content.append(heading, text);
   }
@@ -2303,7 +2304,7 @@ function renderGrantChoices(list: Element, existing: string[] = [], checked = se
     const blocked = !available && !granted && !input.checked;
     input.ariaDisabled = String(blocked);
     input.tabIndex = blocked ? -1 : 0;
-    const name = available ? agent.name : `${agent.name} · ${granted ? 'Existing access' : 'New access unavailable'}`;
+    const name = available ? agent.name : `${agent.name} · ${granted ? 'Existing access' : 'Requires verified isolation'}`;
     if (label.lastChild!.textContent !== name) label.lastChild!.textContent = name;
     if (list.children[index] !== label) list.insertBefore(label, list.children[index] ?? null);
   });

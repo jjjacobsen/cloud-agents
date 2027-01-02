@@ -43,8 +43,12 @@
 .device-grants fieldset { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .device-grants .choice { display: flex; gap: 6px; }
 .revoke:not(:disabled) { color: var(--error); }
-.people-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-start: 6px; }
-.people-code { display: flex; flex: 1 1 12rem; gap: 6px; min-width: 0; }
-.people-fields input { flex: 1 1 12rem; }
+.people-fields, .people-code { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.people-fields { margin-block-start: 6px; }
+.people-code { max-inline-size: 100%; }
+.people-code input { inline-size: 12ch; padding-inline: 6px; }
+.people-code input[data-code] { inline-size: 10ch; }
+.people-code button { min-height: 42px; padding-inline: 8px; }
+.people-code .secondary:disabled { border: 1px solid transparent; }
 .people-status { margin-top: 4px; }
 [data-section="users"] button[aria-disabled="true"] { opacity: .55; cursor: default; }

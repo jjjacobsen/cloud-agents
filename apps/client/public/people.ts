@@ -30,18 +30,18 @@ export function setupPeople(
   const tools = document.querySelector('#link-device')!;
   tools.innerHTML = `
     <details class="users-details">
-      <summary>Link a paired device</summary>
+      <summary>Link a device to your user</summary>
       <div class="people-fields">
-        <button type="button" class="secondary" data-issue>Create link code</button>
         <div class="people-code">
+          <button type="button" class="secondary" data-issue>Create link code</button>
           <input data-code readonly placeholder="Link code" aria-label="Link code" disabled>
           <button type="button" class="secondary" data-copy-code disabled aria-label="Copy link code">Copy</button>
         </div>
+        <form class="people-code" method="post">
+          <input name="code" placeholder="4-digit code" aria-label="4-digit code from your other device" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off">
+          <button type="submit">Link this device</button>
+        </form>
       </div>
-      <form class="people-fields" method="post">
-        <input name="code" placeholder="4-digit code" aria-label="4-digit code from your other device" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off">
-        <button type="submit">Link this device</button>
-      </form>
       <p class="save-status people-status" role="status"></p>
     </details>`;
 
