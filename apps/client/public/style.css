@@ -105,8 +105,8 @@ a { color: var(--accent); }
 .agent-group-toggle[aria-expanded="true"]::before { transform: translateY(-2px) rotate(45deg); }
 .agent-group-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent { min-height: 42px; line-height: 1.25; }
-.agent[aria-current="true"], #settings-nav a[aria-current], #open-settings[aria-current="page"] { background: var(--accent-wash); }
-:is(.brand, .agent, #open-settings, #settings-nav a):is(:hover, :focus-visible) { background: var(--hover); }
+.agent[aria-current="true"], #settings-nav button[aria-current], #open-settings[aria-current="page"] { background: var(--accent-wash); }
+:is(.brand, .agent, #open-settings, #settings-nav button):is(:hover, :focus-visible) { background: var(--hover); }
 .agent .dot { margin-inline: auto 4px; }
 .agent-label { min-width: 0; }
 .agent-label strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -209,7 +209,8 @@ body.loading #home { grid-area: 1 / 1 / -1 / -1; }
   padding-block: 5px;
   border-bottom: 1px solid var(--line);
 }
-#thread-back { flex: none; padding-block: 10px; font-size: 13px; font-weight: 650; white-space: nowrap; }
+#thread-back { flex: none; padding-block: 10px; color: var(--accent); font-size: 13px; font-weight: 650; white-space: nowrap; }
+:is(#thread-back, #settings-back, #agent-settings-back) { text-decoration: underline; }
 #thread-header h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
 #thread-header time, .thread-card time, .thread-status { color: var(--muted); font-size: 12px; }
 #thread-header time { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -576,7 +577,17 @@ footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   & > :is(.voice-activity, button) { grid-row: 3; }
 }
 textarea::placeholder { color: var(--muted); }
-button {
+button { cursor: pointer; }
+button:where([data-route]) {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+button:where(:not([data-route])) {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -586,11 +597,10 @@ button {
   border-radius: 8px;
   background: var(--accent);
   color: var(--accent-ink);
-  cursor: pointer;
   font: 600 13px/1.1 system-ui, sans-serif;
 }
 button svg { width: 17px; }
-button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent-hover); }
+button:where(:not([data-route])):is(:hover, :focus-visible):not(:disabled) { background: var(--accent-hover); }
 button:disabled { background: var(--hover); color: var(--muted); cursor: default; }
 .composer-meta { padding: 4px 3px 0; color: var(--muted); font-size: 12px; }
 .composer-stats { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
@@ -694,11 +704,10 @@ body.pairing { display: block; height: auto; }
 }
 .settings-sidebar header { padding: 4px 8px 14px; }
 .settings-sidebar h1 { margin-top: 14px; font-size: 23px; }
-.settings-sidebar a { color: inherit; }
-#settings-back { color: var(--muted); font-size: 13px; }
+#settings-back, #agent-settings-back { color: var(--muted); font-size: 13px; }
 #settings-nav { display: grid; gap: 4px; }
-#settings-nav a { padding: 8px 10px; border-radius: 6px; text-decoration: none; }
-#settings-nav a[aria-current] { font-weight: 600; }
+#settings-nav button { padding: 8px 10px; border-radius: 6px; }
+#settings-nav button[aria-current] { font-weight: 600; }
 .settings-content { min-height: 0; overflow-y: auto; padding: clamp(16px, 4vw, 38px); }
 .settings-content > section, #settings-status { max-width: 780px; }
 .settings-content h2 { margin-bottom: 14px; font-size: 23px; letter-spacing: -.025em; }
@@ -893,7 +902,7 @@ form.settings-card { display: grid; gap: 12px; }
   .settings-sidebar header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 0 5px; }
   .settings-sidebar h1 { margin: 0; font-size: 20px; }
   #settings-nav { display: flex; flex-wrap: wrap; }
-  #settings-nav a { padding: 5px 7px; font-size: 13px; }
+  #settings-nav button { padding: 5px 7px; font-size: 13px; }
 }
 @media (max-width: 420px) {
   .message { --message-avatar-size: 30px; gap: 8px; }

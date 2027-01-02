@@ -44,15 +44,16 @@ const pairSubmit = document.querySelector<HTMLButtonElement>('#pair-submit')!;
 const pairError = document.querySelector('#pair-error')!;
 const sidebar = document.querySelector<HTMLElement>('#sidebar')!;
 const conversation = document.querySelector<HTMLElement>('#conversation')!;
-const openSettings = document.querySelector<HTMLAnchorElement>('#open-settings')!;
+const openSettings = document.querySelector<HTMLButtonElement>('#open-settings')!;
 const settingsPage = document.querySelector<HTMLElement>('#settings')!;
-const settingsBack = document.querySelector<HTMLAnchorElement>('#settings-back')!;
+const settingsBack = document.querySelector<HTMLButtonElement>('#settings-back')!;
 const settingsTitle = document.querySelector<HTMLElement>('#settings-title')!;
 const settingsNav = document.querySelector<HTMLElement>('#settings-nav')!;
+const settingsButtons = settingsNav.querySelectorAll<HTMLButtonElement>('button[data-route]');
 const agentSettingsListPath = '/settings/agents';
-const agentSettingsBack = document.querySelector<HTMLAnchorElement>('#agent-settings-back')!;
+const agentSettingsBack = document.querySelector<HTMLButtonElement>('#agent-settings-back')!;
 const agentSettingsNav = document.querySelector<HTMLElement>('#agent-settings-nav')!;
-const agentTabs = [...agentSettingsNav.querySelectorAll<HTMLAnchorElement>('a')];
+const agentTabs = [...agentSettingsNav.querySelectorAll<HTMLButtonElement>('button[data-tab]')];
 const agentSettingsTitle = document.querySelector<HTMLElement>('#agents-title')!;
 const agentOverview = document.querySelector<HTMLElement>('#settings-agent-overview')!;
 const agentSettingsList = document.querySelector<HTMLElement>('#settings-agent-list')!;
@@ -107,7 +108,7 @@ const home = document.querySelector<HTMLElement>('#home')!;
 const accessSignIn = document.querySelector<HTMLElement>('#access-sign-in')!;
 const retrySession = document.querySelector<HTMLButtonElement>('#retry-session')!;
 const threadHeader = document.querySelector<HTMLElement>('#thread-header')!;
-const threadBack = threadHeader.querySelector('a')!;
+const threadBack = threadHeader.querySelector<HTMLButtonElement>('#thread-back')!;
 const threadTitle = threadHeader.querySelector('h1')!;
 const threadTime = threadHeader.querySelector('time')!;
 const threadError = document.querySelector<HTMLElement>('#thread-error')!;
@@ -420,7 +421,7 @@ function renderAgent() {
     row.querySelector('h2')!.textContent = name;
   }
   if (!selected) return;
-  threadBack.href = agentPath(selected);
+  threadBack.dataset.route = agentPath(selected);
   for (const card of messages.querySelectorAll<HTMLAnchorElement>('.thread-card')) {
     card.href = chatPath({ ...selected, thread: card.dataset.thread });
   }
@@ -1337,7 +1338,7 @@ function syncAgents(fromRoute = false) {
   voice.showAgent(!settingsSection && next ? chatKey(next) : undefined);
   const path = next ? chatPath(next) : '/';
   if (!settingsSection && !listState && location.pathname + location.search !== path) history.replaceState(null, '', path);
-  settingsBack.href = path;
+  if (settingsBack.dataset.route !== path) settingsBack.dataset.route = path;
   if (settingsSection === 'agents') {
     const params = new URLSearchParams(location.search);
     const id = params.get('agent');
@@ -1345,7 +1346,7 @@ function syncAgents(fromRoute = false) {
     const originAgent = origin ? agents.find(agent => agent.id === id) : undefined;
     const back = origin && (originAgent || listState)
       ? chatPath({ ...origin, slug: originAgent?.slug ?? origin.slug }) : agentSettingsListPath;
-    if (agentSettingsBack.getAttribute('href') !== back) agentSettingsBack.href = back;
+    if (agentSettingsBack.dataset.route !== back) agentSettingsBack.dataset.route = back;
   }
   if (!markFinishedRead()) renderSidebar();
 }
@@ -1371,7 +1372,7 @@ function syncRoute() {
   syncAgents(true);
   if (previous !== settingsSection) {
     for (const panel of settingsPanels) panel.hidden = panel.dataset.section !== settingsSection;
-    for (const link of settingsNav.querySelectorAll('a')) setCurrentPage(link, link.pathname === location.pathname);
+    for (const button of settingsButtons) setCurrentPage(button, button.dataset.route === location.pathname);
     settingsContent.scrollTop = 0;
     settingsStatus.hidden = settingsSection !== 'agents' && settingsSection !== 'global';
     resources.show(settingsSection === 'resources');
@@ -1533,8 +1534,8 @@ function startSession(profile: Device) {
   pairScreen.hidden = true;
   document.body.classList.remove('loading', 'pairing');
   openSettings.hidden = false;
-  for (const link of settingsNav.querySelectorAll('a')) link.hidden = !sectionAllowed(link.pathname.split('/').at(-1)!, profile);
-  settingsNav.querySelector('a[href="/settings/agents"]')!.textContent = profile.admin ? 'Agents' : 'Models';
+  for (const button of settingsButtons) button.hidden = !sectionAllowed(button.dataset.route!.split('/').at(-1)!, profile);
+  settingsNav.querySelector(`[data-route="${agentSettingsListPath}"]`)!.textContent = profile.admin ? 'Agents' : 'Models';
   agentSettingsButton.querySelector('span')!.textContent = profile.admin ? 'Agent settings' : 'Models';
   syncRoute();
   let disconnectTimer: number | undefined;
@@ -1660,12 +1661,12 @@ function agentSettingsTab(params: URLSearchParams) {
   // GitHub manifest redirects do not include a tab.
   if (['code', 'state', 'error'].some(key => params.has(key))) return 'workspace';
   const tab = params.get('tab');
-  return agentTabs.find(link => link.dataset.tab === tab)?.dataset.tab ?? 'general';
+  return agentTabs.find(button => button.dataset.tab === tab)?.dataset.tab ?? 'general';
 }
 
-function setCurrentPage(link: HTMLAnchorElement, current: boolean) {
-  if (current) link.setAttribute('aria-current', 'page');
-  else link.removeAttribute('aria-current');
+function setCurrentPage(button: HTMLButtonElement, current: boolean) {
+  if (current) button.setAttribute('aria-current', 'page');
+  else button.removeAttribute('aria-current');
 }
 
 function showAgentNavigation(id?: string, tab?: string, name = 'Agent settings', chat?: ChatLocation) {
@@ -1674,11 +1675,12 @@ function showAgentNavigation(id?: string, tab?: string, name = 'Agent settings',
   const title = id ? name : 'Settings';
   if (settingsTitle.textContent !== title) settingsTitle.textContent = title;
   if (!id) return;
-  for (const link of agentTabs) {
-    link.hidden = !currentDevice?.admin && link.dataset.tab !== 'models' && link.dataset.tab !== 'threads';
-    const path = agentSettingsPath(id, link.dataset.tab!, chat);
-    if (link.getAttribute('href') !== path) link.href = path;
-    setCurrentPage(link, link.dataset.tab === tab);
+  for (const button of agentTabs) {
+    const tabName = button.dataset.tab!;
+    button.hidden = !currentDevice?.admin && tabName !== 'models' && tabName !== 'threads';
+    const path = agentSettingsPath(id, tabName, chat);
+    if (button.dataset.route !== path) button.dataset.route = path;
+    setCurrentPage(button, tabName === tab);
   }
 }
 
@@ -1701,14 +1703,15 @@ function renderAgentList(next: AgentModels[]) {
     let row = agentRows.get(id);
     if (!row) {
       row = document.createElement('li');
-      const link = document.createElement('a');
-      link.href = agentSettingsPath(id, currentDevice!.admin ? 'general' : 'models');
-      row.append(link);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.route = agentSettingsPath(id, currentDevice!.admin ? 'general' : 'models');
+      row.append(button);
       agentRows.set(id, row);
       agentSettingsList.append(row);
     }
-    const link = row.firstElementChild!;
-    if (link.textContent !== name) link.textContent = name;
+    const button = row.firstElementChild!;
+    if (button.textContent !== name) button.textContent = name;
   }
   noSettingsAgents.hidden = Boolean(next.length);
 }
@@ -1751,7 +1754,7 @@ function renderAgentSettings(routeChanged = false) {
   agentOverview.hidden = nested;
   settingsAgentNotFound.hidden = !settings || !id || nested;
   showAgentNavigation(nested ? id! : undefined, tab, agent?.name, agentSettingsChat(params));
-  const title = nested ? agentTabs.find(link => link.dataset.tab === tab)!.textContent : currentDevice!.admin ? 'Agents' : 'Models';
+  const title = nested ? agentTabs.find(button => button.dataset.tab === tab)!.textContent : currentDevice!.admin ? 'Agents' : 'Models';
   if (agentSettingsTitle.textContent !== title) agentSettingsTitle.textContent = title;
   if (focusTitle) agentSettingsTitle.focus({ preventScroll: true });
   if (currentDevice!.admin) setupMachine(machine, tab === 'vm' ? agent?.id ?? '' : '', returnToAgents);
@@ -2715,10 +2718,16 @@ function navigate(path: string) {
 }
 
 document.addEventListener('click', event => {
-  if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const link = (event.target as Element).closest<HTMLAnchorElement>(
-    '#brand, #agents a, #thread-back, .thread-card, #settings a[href^="/c/"], #settings a[href^="/settings/"], #settings-back, #open-settings, #model-info a',
-  );
+  if (event.defaultPrevented || event.button) return;
+  const target = event.target as Element;
+  const route = target.closest<HTMLButtonElement>('button[data-route]')?.dataset.route;
+  if (route) {
+    if (event.ctrlKey || event.metaKey) window.open(route, '_blank', 'noopener');
+    else navigate(route);
+    return;
+  }
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = target.closest<HTMLAnchorElement>('.thread-card, #settings a[href^="/c/"], #settings a[href^="/settings/"], #model-info a');
   if (!link) return;
   event.preventDefault();
   navigate(link.pathname + link.search);

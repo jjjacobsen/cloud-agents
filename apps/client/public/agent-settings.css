@@ -1,12 +1,12 @@
-#agent-settings-back { color: var(--muted); font-size: 13px; flex: none; }
+#agent-settings-back { flex: none; }
 #settings-title { min-width: 0; overflow-wrap: anywhere; }
 #agent-settings-nav { display: grid; gap: 4px; }
-#agent-settings-nav a, #settings-agent-list a { border-radius: 6px; color: inherit; text-decoration: none; }
-#agent-settings-nav a { padding: 8px 10px; }
-#agent-settings-nav a[aria-current] { background: var(--accent-wash); }
-:is(#agent-settings-nav, #settings-agent-list) a:is(:hover, :focus-visible) { background: var(--hover); }
+:is(#agent-settings-nav, #settings-agent-list) button { border-radius: 6px; }
+#agent-settings-nav button { padding: 8px 10px; }
+#agent-settings-nav button[aria-current] { background: var(--accent-wash); }
+:is(#agent-settings-nav, #settings-agent-list) button:is(:hover, :focus-visible) { background: var(--hover); }
 #settings-agent-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
-#settings-agent-list a { display: block; padding: 12px; border: 1px solid var(--line); overflow-wrap: anywhere; }
+#settings-agent-list button { display: block; width: 100%; padding: 12px; border: 1px solid var(--line); overflow-wrap: anywhere; }
 #settings-agent-overview:has(#provisioning[data-focused]) > :not(#provisioning) { display: none; }
 #machine { margin-top: 0; }
 .model-catalog-status { color: var(--muted); }
@@ -19,5 +19,5 @@
 }
 @media (max-width: 620px) {
   #agent-settings-nav { display: flex; flex-wrap: wrap; }
-  #agent-settings-nav a { padding: 7px; font-size: 13px; }
+  #agent-settings-nav button { padding: 7px; font-size: 13px; }
 }

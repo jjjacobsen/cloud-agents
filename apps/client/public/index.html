@@ -44,10 +44,10 @@
     </main>
     <aside class="sidebar" id="sidebar" aria-label="Sidebar" hidden>
       <div class="sidebar-panel">
-        <a class="brand" id="brand" href="/" aria-label="Cloud Agents home" title="Cloud Agents home">
+        <button class="brand" id="brand" type="button" data-route="/" aria-label="Cloud Agents home">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Zm0 9 8-4m-8 4L4 8m8 4v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
           <span class="rail-label">Cloud Agents</span>
-        </a>
+        </button>
         <div class="sidebar-heading">
           <h2>Agents</h2>
           <button class="select-trigger" id="mobile-agents" type="button" popovertarget="agents" aria-controls="agents" aria-expanded="false"><span>Agents</span><span class="dot" id="mobile-status" aria-hidden="true"></span></button>
@@ -89,18 +89,18 @@
               </div>
             </div>
           </div>
-          <a id="open-settings" href="/settings/users" aria-label="Settings" title="Settings" hidden>
+          <button id="open-settings" type="button" data-route="/settings/users" aria-label="Settings" title="Settings" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M10 3h4l.6 2.4 1.7 1 2.4-.7 2 3.5-1.8 1.7V13l1.8 1.7-2 3.5-2.4-.7-1.7 1L14 21h-4l-.6-2.5-1.7-1-2.4.7-2-3.5L5.1 13v-2.1L3.3 9.2l2-3.5 2.4.7 1.7-1L10 3Z"/><circle cx="12" cy="12" r="3"/></svg>
             <span class="rail-label">Settings</span>
-          </a>
+          </button>
         </div>
       </div>
       <template id="agent-link">
-        <a class="agent">
+        <button class="agent" type="button">
           <span class="avatar agent-avatar" aria-hidden="true"></span>
           <span class="agent-label rail-label"><strong></strong><span class="agent-status"></span></span>
           <span class="dot" aria-hidden="true"></span>
-        </a>
+        </button>
       </template>
     </aside>
     <dialog id="sidebar-organizer" aria-labelledby="sidebar-organizer-title">
@@ -128,7 +128,7 @@
     </main>
     <main id="conversation" hidden>
       <header class="column" id="thread-header" hidden>
-        <a id="thread-back" href="/">← Back to agent</a>
+        <button id="thread-back" type="button" data-route="/">← Back to agent</button>
         <h1>Thread</h1>
         <time hidden></time>
       </header>
@@ -274,36 +274,36 @@
     <main class="settings" id="settings" aria-labelledby="settings-title" hidden>
       <aside class="settings-sidebar">
         <header>
-          <a id="settings-back" href="/">← Back to chat</a>
-          <a id="agent-settings-back" href="/settings/agents" hidden>← Back</a>
+          <button id="settings-back" type="button" data-route="/">← Back to chat</button>
+          <button id="agent-settings-back" type="button" data-route="/settings/agents" hidden>← Back</button>
           <h1 id="settings-title">Settings</h1>
         </header>
         <nav id="settings-nav" aria-label="Settings">
-          <a href="/settings/users">Users</a>
-          <a href="/settings/global">Global instructions</a>
-          <a href="/settings/agents">Agents</a>
-          <a href="/settings/instructions" hidden>Agent instructions</a>
-          <a href="/settings/automations">Automations</a>
-          <a href="/settings/providers">Providers</a>
-          <a href="/settings/usage">Usage</a>
-          <a href="/settings/resources">Resources</a>
-          <a href="/settings/hosts">Hosts</a>
-          <a href="/settings/backups">Backups</a>
-          <a href="/settings/system">System</a>
-          <a href="/settings/voice">Voice</a>
-          <a href="/settings/notifications">Notifications</a>
+          <button type="button" data-route="/settings/users">Users</button>
+          <button type="button" data-route="/settings/global">Global instructions</button>
+          <button type="button" data-route="/settings/agents">Agents</button>
+          <button type="button" data-route="/settings/instructions" hidden>Agent instructions</button>
+          <button type="button" data-route="/settings/automations">Automations</button>
+          <button type="button" data-route="/settings/providers">Providers</button>
+          <button type="button" data-route="/settings/usage">Usage</button>
+          <button type="button" data-route="/settings/resources">Resources</button>
+          <button type="button" data-route="/settings/hosts">Hosts</button>
+          <button type="button" data-route="/settings/backups">Backups</button>
+          <button type="button" data-route="/settings/system">System</button>
+          <button type="button" data-route="/settings/voice">Voice</button>
+          <button type="button" data-route="/settings/notifications">Notifications</button>
         </nav>
         <nav id="agent-settings-nav" aria-label="Agent settings" hidden>
-          <a data-tab="general">General</a>
-          <a data-tab="models">Models</a>
-          <a data-tab="threads">Threads</a>
-          <a data-tab="automations">Automations</a>
-          <a data-tab="environment">Environment</a>
-          <a data-tab="skills">Skills</a>
-          <a data-tab="mcp">MCP</a>
-          <a data-tab="workspace">Workspace</a>
-          <a data-tab="vm">Virtual machine</a>
-          <a data-tab="backups">Backups</a>
+          <button type="button" data-tab="general">General</button>
+          <button type="button" data-tab="models">Models</button>
+          <button type="button" data-tab="threads">Threads</button>
+          <button type="button" data-tab="automations">Automations</button>
+          <button type="button" data-tab="environment">Environment</button>
+          <button type="button" data-tab="skills">Skills</button>
+          <button type="button" data-tab="mcp">MCP</button>
+          <button type="button" data-tab="workspace">Workspace</button>
+          <button type="button" data-tab="vm">Virtual machine</button>
+          <button type="button" data-tab="backups">Backups</button>
         </nav>
       </aside>
       <div class="settings-content" id="settings-content">

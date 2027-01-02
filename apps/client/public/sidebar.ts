@@ -47,7 +47,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
   const editor = document.querySelector<HTMLElement>('#sidebar-editor')!;
   const status = document.querySelector<HTMLElement>('#sidebar-status')!;
   const mobile = matchMedia('(max-width: 620px)');
-  const links = new Map<string, HTMLAnchorElement>();
+  const links = new Map<string, HTMLButtonElement>();
   let agents = new Map<string, Agent>();
   let pending = new Map<string, PendingProvisioning>();
   let key = '';
@@ -115,7 +115,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
       const toggle = element.querySelector('button')!;
       const children = element.querySelector<HTMLElement>('.agent-group-links')!;
       const expanded = Boolean(query) || !collapsed.has(id);
-      element.hidden = Boolean(query) && !children.querySelector('a:not([hidden])');
+      element.hidden = Boolean(query) && !children.querySelector('.agent:not([hidden])');
       toggle.disabled = Boolean(query);
       toggle.setAttribute('aria-expanded', String(expanded));
       children.hidden = !expanded;
@@ -158,7 +158,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
     const agentLink = (id: string) => {
       let link = links.get(id);
       if (!link) {
-        link = template.content.firstElementChild!.cloneNode(true) as HTMLAnchorElement;
+        link = template.content.firstElementChild!.cloneNode(true) as HTMLButtonElement;
         links.set(id, link);
       }
       if (link === active) focus = link;
@@ -209,8 +209,7 @@ export function setupSidebar(agentPath: (agent: Agent) => string, saveLayout: (b
       const label = job?.status === 'creating' ? 'Creating' : statusLabels[current];
       const name = agent ? shortName(id, shared) : job!.name;
       const fullName = (job ?? agent)!.name;
-      link.href = job ? provisioningPath(id) : agentPath(agent!);
-      link.title = job ? `View progress for ${fullName}` : fullName;
+      link.dataset.route = job ? provisioningPath(id) : agentPath(agent!);
       link.setAttribute('aria-label', `${fullName}: ${label}${job ? '. View progress' : ''}`);
       link.setAttribute('aria-current', String(!job && id === selected));
       link.querySelector('.avatar')!.textContent = name.charAt(0).toUpperCase();
