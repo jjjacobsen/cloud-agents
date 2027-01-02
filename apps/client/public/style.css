@@ -604,7 +604,7 @@ button:where(:not([data-route])):is(:hover, :focus-visible):not(:disabled) { bac
 button:disabled { background: var(--hover); color: var(--muted); cursor: default; }
 .composer-meta {
   display: grid;
-  grid-template: 1lh / 19ch minmax(8ch, 1fr) minmax(0, max-content);
+  grid-template: 1lh / max-content minmax(8ch, 1fr) minmax(0, max-content);
   column-gap: 8px;
   padding: 4px 3px 0;
   color: var(--muted);
@@ -924,7 +924,7 @@ form.settings-card { display: grid; gap: 12px; }
   #scroll-to-bottom { width: 44px; min-height: 44px; }
   .queue > summary { min-height: 34px; }
   .queue li button { min-height: 44px; }
-  .composer-meta { grid-template: repeat(2, 1lh) / 19ch minmax(0, 1fr); }
+  .composer-meta { grid-template: repeat(2, 1lh) / max-content minmax(0, 1fr); }
   #model-info { grid-area: 2 / 1 / 3 / -1; justify-self: start; }
   #thread-header time { display: none; }
   .thread-card { grid-template-columns: minmax(0, 1fr) 9ch auto; gap: 0 8px; }
